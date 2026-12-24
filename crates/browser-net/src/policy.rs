@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use browser_core::BrowserConfig;
 use url::Url;
 
+use crate::blocker::{AdblockPolicy, ContentBlocker};
 use crate::request::{RequestInfo, ResourceKind, is_loopback, is_private_network};
 use crate::stats::{Counters, PolicyStats};
 
@@ -79,9 +80,22 @@ impl fmt::Debug for PolicyEngine {
 impl PolicyEngine {
     /// The built-in policies, as configured by the user.
     pub fn from_config(config: &BrowserConfig) -> Self {
+        Self::build(config, None)
+    }
+
+    /// Like [`from_config`](Self::from_config), and also blocks ads and trackers.
+    pub fn with_blocker(config: &BrowserConfig, blocker: ContentBlocker) -> Self {
+        Self::build(config, Some(blocker))
+    }
+
+    fn build(config: &BrowserConfig, blocker: Option<ContentBlocker>) -> Self {
         let mut engine = Self::default();
         engine.push(HostBlocklist::new(&config.blocked_hosts));
         engine.push(PrivateNetworkGuard);
+        // Before the upgrade, which would otherwise let plain-HTTP ads through.
+        if let Some(blocker) = blocker {
+            engine.push(AdblockPolicy(blocker));
+        }
         if config.https_only {
             engine.push(HttpsUpgrade);
         }
@@ -311,6 +325,15 @@ mod tests {
         };
         assert!(matches!(engine.decide(&script), Decision::Respond { .. }));
         assert_eq!(engine.stats(), PolicyStats { allowed: 1, blocked: 2, upgraded: 1 });
+    }
+
+    #[test]
+    fn ads_are_blocked_rather_than_upgraded() {
+        let engine = PolicyEngine::with_blocker(&BrowserConfig::default(), ContentBlocker::new());
+        let ad = subresource("https://news.example/", "http://ad.doubleclick.net/x");
+        assert!(matches!(engine.decide(&ad), Decision::Block(BlockReason::Filter(_))));
+        let other = subresource("https://news.example/", "http://cdn.example/x");
+        assert!(matches!(engine.decide(&other), Decision::Upgrade(_)));
     }
 
     #[test]
