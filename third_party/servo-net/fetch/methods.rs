@@ -847,6 +847,10 @@ pub async fn main_fetch(
         response
     };
 
+    // Not part of the specification: files are handed to the browser.
+    let mut response =
+        crate::browser_hooks::inspect_page_load(request, response, done_chan, context).await;
+
     // Step 20.
     if request.synchronous {
         // process_response is not supposed to be used
@@ -1087,10 +1091,19 @@ fn handle_allowcert_request(request: &mut Request, context: &FetchContext) -> io
         Err(_) => return error("Could not decode certificate base64"),
     };
 
+    // The page that asks is the error page of the host in question, so its origin says
+    // which host the user has agreed to.
+    let host = match &request.origin {
+        Origin::Origin(origin) => origin.host().map(ToString::to_string),
+        Origin::Client => None,
+    };
+    let Some(host) = host else {
+        return error("The request does not come from a host");
+    };
     context
         .state
         .override_manager
-        .add_override(&CertificateDer::from_slice(&cert_bytes).into_owned());
+        .add_override(&host, &CertificateDer::from_slice(&cert_bytes).into_owned());
     Ok(())
 }
 

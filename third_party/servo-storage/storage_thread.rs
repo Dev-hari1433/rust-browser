@@ -34,6 +34,7 @@ fn new_storage_thread_group(
         mem_profiler_chan,
         format!("storage-reporter-{label}"),
     );
+    crate::browser_hooks::set_web_storage(web_storage.clone(), label == "private");
     let cache_storage: CacheStorageThreadHandle =
         CacheStorageThreadFactory::new(config_dir, temporary_storage);
 
@@ -52,7 +53,8 @@ pub fn new_storage_threads(
 ) -> (StorageThreads, StorageThreads) {
     let private_storage_threads = new_storage_thread_group(
         mem_profiler_chan.clone(),
-        config_dir.clone(),
+        // Without a directory everything stays in memory, apart from the public tabs.
+        None,
         temporary_storage,
         "private",
     );

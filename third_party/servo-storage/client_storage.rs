@@ -429,6 +429,12 @@ impl RegistryEngine for SqliteEngine {
         bottle_id: i64,
         name: String,
     ) -> Result<(PathBuf, bool), ClientStorageErrorr<Self::Error>> {
+        // An engine in memory has nowhere to put databases.
+        if self.base_dir.as_os_str().is_empty() {
+            return Err(ClientStorageErrorr::DirectoryCreationFailed(
+                std::io::ErrorKind::Unsupported.into(),
+            ));
+        }
         let tx = self.connection.transaction()?;
 
         // TODO: combine this into a single query (utilizing WITH and a join).
@@ -673,42 +679,39 @@ impl ClientStorageThreadFactory for ClientStorageThreadHandle {
     fn new(config_dir: Option<PathBuf>, temporary_storage: bool) -> ClientStorageThreadHandle {
         let (generic_sender, generic_receiver) = generic_channel::channel().unwrap();
         let mut temp_dir: Option<tempfile::TempDir> = None;
-        let has_config_dir = config_dir.is_some();
-        let base_dir = config_dir
-            .unwrap_or_else(|| {
-                let tmp_dir = tempfile::tempdir().unwrap();
-                let path = tmp_dir.path().to_path_buf();
-                temp_dir = Some(tmp_dir);
-                path
-            })
-            .join("clientstorage");
-        let storage_dir = match (has_config_dir, temporary_storage) {
-            (true, true) => {
+        // `None` keeps the registry in memory, and databases are refused: private tabs
+        // must not leave anything on the disk, not even for a while.
+        let storage_dir = config_dir.map(|config_dir| {
+            let base_dir = config_dir.join("clientstorage");
+            let storage_dir = if temporary_storage {
                 let tmp_base = base_dir.join("temporary");
                 std::fs::create_dir_all(&tmp_base).unwrap();
                 let tmp_dir = tempfile::tempdir_in(tmp_base).unwrap();
                 let path = tmp_dir.path().to_path_buf();
                 temp_dir = Some(tmp_dir);
                 path
-            },
-            (false, true) => {
-                let unique_id = uuid::Uuid::new_v4().to_string();
-                base_dir.join("temporary").join(unique_id)
-            },
-            (_, false) => base_dir.join("default_v1"),
-        };
-        std::fs::create_dir_all(&storage_dir)
-            .expect("Failed to create ClientStorage storage directory");
+            } else {
+                base_dir.join("default_v1")
+            };
+            std::fs::create_dir_all(&storage_dir)
+                .expect("Failed to create ClientStorage storage directory");
+            storage_dir
+        });
         let sender_clone = generic_sender.clone();
         thread::Builder::new()
             .name("ClientStorageThread".to_owned())
             .spawn(move || {
                 // Keep temp_dir alive while the thread runs.
                 let _ = temp_dir;
-                let engine = SqliteEngine::new(storage_dir).unwrap_or_else(|error| {
-                    warn!("Failed to initialize ClientStorage engine into storage dir: {error:?}");
-                    SqliteEngine::memory().unwrap()
-                });
+                let engine = match storage_dir {
+                    Some(storage_dir) => SqliteEngine::new(storage_dir).unwrap_or_else(|error| {
+                        warn!(
+                            "Failed to initialize ClientStorage engine into storage dir: {error:?}"
+                        );
+                        SqliteEngine::memory().unwrap()
+                    }),
+                    None => SqliteEngine::memory().unwrap(),
+                };
                 ClientStorageThread::new(sender_clone, generic_receiver, engine).start();
             })
             .expect("Thread spawning failed");

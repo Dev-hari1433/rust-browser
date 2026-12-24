@@ -733,10 +733,12 @@ async fn obtain_response(
         })
         .map_err(move |error| {
             warn!("network error: {error:?}");
-            NetworkError::from_hyper_error(
-                &error,
-                override_manager.remove_certificate_failing_verification(host.as_str()),
-            )
+            match override_manager.remove_certificate_failing_verification(host.as_str()) {
+                Some((certificate, reason)) => {
+                    NetworkError::SslValidation(reason.to_owned(), certificate.to_vec())
+                },
+                None => NetworkError::from_hyper_error(&error, None),
+            }
         });
 
     #[cfg(feature = "tracing")]

@@ -11,6 +11,7 @@
 //! over events from the network and events from the DOM, using async/await to avoid
 //! the need for a dedicated thread per websocket.
 
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -28,7 +29,6 @@ use net_traits::{CookieSource, MessageData, WebSocketDomAction, WebSocketNetwork
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use servo_base::generic_channel::CallbackSetter;
 use servo_url::ServoUrl;
-use tokio::net::TcpStream;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio_rustls::TlsConnector;
@@ -36,9 +36,10 @@ use tungstenite::error::{Error, ProtocolError, UrlError};
 use tungstenite::handshake::client::Response;
 use tungstenite::protocol::CloseFrame;
 use tungstenite::{ClientRequestBuilder, Message};
+use tower::Service;
 
 use crate::async_runtime::spawn_task;
-use crate::connector::TlsConfig;
+use crate::connector::{ProxyConnector, TlsConfig};
 use crate::cookie::ServoCookie;
 use crate::hosts::replace_host;
 use crate::http_loader::HttpState;
@@ -338,8 +339,19 @@ pub(crate) async fn start_websocket(
     // Race the entire connection attempt (including DNS, TCP and TLS) against
     // cancellation, so a stalled handshake cannot retain the DOM callback.
     let connection = async {
-        let try_socket = TcpStream::connect((&*domain.to_string(), port)).await;
-        let socket = try_socket.map_err(Error::Io)?;
+        // Through the same proxy as everything else. For this purpose both kinds of
+        // WebSocket count as `https`: the proxy only ever sees a tunnel.
+        let destination = http::Uri::builder()
+            .scheme("https")
+            .authority(format!("{domain}:{port}"))
+            .path_and_query("/")
+            .build()
+            .map_err(|error| Error::Io(io::Error::other(error)))?;
+        let socket = ProxyConnector::new()
+            .call(destination)
+            .await
+            .map_err(|error| Error::Io(io::Error::other(error)))?
+            .into_inner();
         let connector = TlsConnector::from(Arc::new(tls_config));
 
         // TODO(pylbrecht): move request conversion to a separate function

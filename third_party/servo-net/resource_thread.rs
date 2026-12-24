@@ -228,6 +228,13 @@ fn create_http_states(
     };
 
     let override_manager = CertificateErrorOverrideManager::new();
+    let mut private_tls_config = create_tls_config(
+        ca_certificates,
+        ignore_certificate_errors,
+        override_manager.clone(),
+    );
+    // Session tickets would let servers link one private session to the next.
+    private_tls_config.resumption = rustls::client::Resumption::disabled();
     let private_http_state = HttpState {
         hsts_list: RwLock::new(HstsList::default()),
         cookie_jar: RwLock::new(CookieStorage::new(150)),
@@ -235,11 +242,7 @@ fn create_http_states(
         cors_cache: RwLock::new(CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: HttpCache::new(HttpCacheAssignment::Private),
-        client: create_http_client(create_tls_config(
-            ca_certificates,
-            ignore_certificate_errors,
-            override_manager.clone(),
-        )),
+        client: create_http_client(private_tls_config),
         override_manager,
         embedder_proxy,
     };
@@ -265,6 +268,8 @@ impl ResourceChannelManager {
             self.ignore_certificate_errors,
             embedder_proxy,
         );
+
+        crate::browser_hooks::set_states(&public_http_state, &private_http_state);
 
         let mut rx_set = GenericReceiverSet::new();
         let private_id = rx_set.add(private_receiver);

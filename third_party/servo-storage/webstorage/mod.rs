@@ -108,6 +108,12 @@ impl StorageOrigins {
             let url =
                 ServoUrl::parse(&descriptor.name).expect("Should always be able to parse origins.");
 
+            // See `browser_hooks::clear_web_storage`.
+            if sites.is_empty() {
+                result.push(url.origin());
+                return false;
+            }
+
             let Some(domain) = registered_domain_name(&url) else {
                 warn!("Failed to get a registered domain name for: {url}");
                 return true;

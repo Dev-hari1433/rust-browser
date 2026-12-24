@@ -305,10 +305,12 @@ pub type TlsConfig = ClientConfig;
 struct CertificateErrorOverrideManagerInternal {
     /// A mapping of certificates and their hosts, which have seen certificate errors.
     /// This is used to later create an override in this [CertificateErrorOverrideManager].
-    certificates_failing_to_verify: HashMap<ServerName<'static>, CertificateDer<'static>>,
+    /// Together with the reason, in plain English.
+    certificates_failing_to_verify:
+        HashMap<ServerName<'static>, (CertificateDer<'static>, &'static str)>,
     /// A list of certificates that should be accepted despite encountering verification
-    /// errors.
-    overrides: Vec<CertificateDer<'static>>,
+    /// errors, each only from the host it was accepted for.
+    overrides: Vec<(ServerName<'static>, CertificateDer<'static>)>,
 }
 
 /// This data structure is used to track certificate verification errors and overrides.
@@ -324,9 +326,27 @@ impl CertificateErrorOverrideManager {
     }
 
     /// Add a certificate to this manager's list of certificates for which to ignore
-    /// validation errors.
-    pub fn add_override(&self, certificate: &CertificateDer<'static>) {
-        self.0.lock().overrides.push(certificate.clone());
+    /// validation errors when `host` presents it.
+    pub fn add_override(&self, host: &str, certificate: &CertificateDer<'static>) {
+        let Ok(server_name) = ServerName::try_from(host) else {
+            return warn!("Could not convert host string into RustTLS ServerName");
+        };
+        self.0
+            .lock()
+            .overrides
+            .push((server_name.to_owned(), certificate.clone()));
+    }
+
+    /// Whether any certificate was accepted for `host` despite an error.
+    pub(crate) fn has_override(&self, host: &str) -> bool {
+        ServerName::try_from(host).is_ok_and(|server_name| {
+            let internal = self.0.lock();
+            internal.overrides.iter().any(|(name, _)| *name == server_name)
+        })
+    }
+
+    pub(crate) fn clear(&self) {
+        *self.0.lock() = Default::default();
     }
 
     /// Given the a string representation of a sever host name, remove information about
@@ -335,7 +355,7 @@ impl CertificateErrorOverrideManager {
     pub(crate) fn remove_certificate_failing_verification(
         &self,
         host: &str,
-    ) -> Option<CertificateDer<'static>> {
+    ) -> Option<(CertificateDer<'static>, &'static str)> {
         let server_name = match ServerName::try_from(host) {
             Ok(name) => name.to_owned(),
             Err(error) => {
@@ -446,6 +466,27 @@ pub fn prewarm_tls() {
         .spawn(prewarm_tls_impl)
     {
         warn!("Failed to spawn thread to prewarm TLS: {error:?}");
+    }
+}
+
+/// Says what is wrong with a certificate in words the user can judge.
+fn describe(error: &rustls::Error) -> &'static str {
+    use rustls::CertificateError::*;
+    let rustls::Error::InvalidCertificate(error) = error else {
+        return "The certificate could not be checked.";
+    };
+    match error {
+        Expired | ExpiredContext { .. } => "The certificate has expired.",
+        NotValidYet | NotValidYetContext { .. } => {
+            "The certificate is not valid yet. Check that the date and time are right."
+        },
+        NotValidForName | NotValidForNameContext { .. } => {
+            "The certificate belongs to a different site."
+        },
+        Revoked => "The certificate has been revoked.",
+        UnknownIssuer => "The certificate was not issued by an authority this browser trusts.",
+        BadEncoding => "The certificate is damaged.",
+        _ => "The certificate is not acceptable.",
     }
 }
 
@@ -568,8 +609,8 @@ impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverr
         }
 
         // If there's an override for this certificate, just accept it.
-        for cert_with_exception in &*self.override_manager.0.lock().overrides {
-            if *end_entity == *cert_with_exception {
+        for (host, cert_with_exception) in &*self.override_manager.0.lock().overrides {
+            if *host == *server_name && *end_entity == *cert_with_exception {
                 return Ok(rustls::client::danger::ServerCertVerified::assertion());
             }
         }
@@ -577,7 +618,10 @@ impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverr
             .0
             .lock()
             .certificates_failing_to_verify
-            .insert(server_name.to_owned(), end_entity.clone().into_owned());
+            .insert(
+                server_name.to_owned(),
+                (end_entity.clone().into_owned(), describe(&error)),
+            );
         Err(error)
     }
 }
@@ -618,7 +662,7 @@ pub struct ProxyConnector {
 }
 
 impl ProxyConnector {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let matcher_builder = hyper_util::client::proxy::matcher::Matcher::builder()
             .http(servo_config::pref!(network_http_proxy_uri))
             .https(servo_config::pref!(network_https_proxy_uri))

@@ -3211,6 +3211,7 @@ where
             return warn!("failed pipeline is missing");
         };
         let opener = pipeline.opener;
+        let is_private = browsing_context.is_private;
 
         let old_pipeline_id = pipeline_id;
         let Some(old_load_data) = self.refresh_load_data(pipeline_id) else {
@@ -3241,7 +3242,6 @@ where
             ..old_load_data.clone()
         };
 
-        let is_private = false;
         self.new_pipeline(
             new_pipeline_id,
             browsing_context_id,
@@ -3485,8 +3485,14 @@ where
     ) {
         let pipeline_id = PipelineId::new();
         let browsing_context_id = BrowsingContextId::from(webview_id);
-        let load_data = LoadData::new_for_new_unrelated_webview(url);
-        let is_private = false;
+        // The embedding API has no way to ask for a private webview. Only the embedder can
+        // send this message, so pages cannot use the prefix.
+        let private_url = url
+            .as_str()
+            .strip_prefix("browser-private:")
+            .map(|url| ServoUrl::parse(url).unwrap_or_else(|_| ServoUrl::parse("about:blank").unwrap()));
+        let is_private = private_url.is_some();
+        let load_data = LoadData::new_for_new_unrelated_webview(private_url.unwrap_or(url));
 
         // Register this new top-level browsing context id as a webview and set
         // its focused browsing context to be itself.
