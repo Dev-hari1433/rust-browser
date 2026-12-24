@@ -12,6 +12,7 @@ license = "MIT"
 [workspace.dependencies]
 browser-core = { path = "crates/browser-core" }
 browser-net = { path = "crates/browser-net" }
+browser-reader = { path = "crates/browser-reader" }
 browser-engine = { path = "crates/browser-engine" }
 browser-storage = { path = "crates/browser-storage" }
 # Pinned exactly: Servo's embedding API still changes between minor releases.
