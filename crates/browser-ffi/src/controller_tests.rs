@@ -453,6 +453,20 @@ fn tabs_out_of_sight_give_up_their_pages() {
 }
 
 #[test]
+fn a_search_ends_even_if_a_result_comes_late() {
+    let fixture = Fixture::started();
+    let result = EngineEvent::FindResult { tab: TabId(1), current: 1, total: 3 };
+    fixture.send(Input::Find("whale".into()));
+    fixture.engine(result.clone());
+    fixture.wait_for_state(|state| state.find.is_some_and(|find| find.total == 3));
+    fixture.send(Input::Find(String::new()));
+    fixture.engine(result);
+    fixture.send(Input::OpenInTab { text: "a.test".into(), private: false, background: true });
+    let state = fixture.wait_for_state(|state| state.tabs.len() == 2);
+    assert_eq!(state.find, None);
+}
+
+#[test]
 fn closed_tabs_come_back() {
     let fixture = Fixture::started();
     fixture.arrive(1, "https://home.test/");

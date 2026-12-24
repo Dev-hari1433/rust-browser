@@ -169,6 +169,7 @@ impl Controller {
             download_list,
             notices,
             save_at: None,
+            finding: false,
             find: None,
             page: PageFacts::default(),
         };
@@ -205,6 +206,8 @@ struct Running {
     download_list: watch::Sender<Vec<DownloadInfo>>,
     notices: UnboundedSender<Notice>,
     save_at: Option<Instant>,
+    /// Whether the user is searching the page. Results may still arrive after that.
+    finding: bool,
     find: Option<FindState>,
     page: PageFacts,
 }
@@ -347,6 +350,7 @@ impl Running {
             Input::ReaderReady { tab, url, html } => self.show_article(tab, &url, html),
             Input::Find(text) => {
                 self.find = None;
+                self.finding = !text.is_empty();
                 self.send(EngineCommand::Find(text));
             }
             Input::FindNext { forward } => self.send(EngineCommand::FindNext { forward }),
@@ -455,7 +459,7 @@ impl Running {
                 self.download(Request { url, file_name, mime, page, private }).await;
             }
             EngineEvent::FindResult { tab, current, total } => {
-                if self.session.active_id() == Some(tab) {
+                if self.finding && self.session.active_id() == Some(tab) {
                     self.find = Some(FindState { current, total });
                 }
             }

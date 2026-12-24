@@ -34,11 +34,15 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
+import org.junit.rules.TestName
 
 /** What the tests of the whole app share. They use it the way a person does. */
 abstract class AppTest {
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()
+
+    @get:Rule
+    val testName = TestName()
 
     protected val instrumentation = InstrumentationRegistry.getInstrumentation()
     protected val engine get() = (compose.activity.application as BrowserApplication).engine
@@ -116,7 +120,7 @@ abstract class AppTest {
         val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
         while (!condition()) {
             if (SystemClock.elapsedRealtime() > deadline) {
-                screenshot("failure")
+                screenshot("failure-${testName.methodName}")
                 throw AssertionError("Timed out until $what; tab: $tab; failure: ${engine.failure.value}")
             }
             compose.waitForIdle()

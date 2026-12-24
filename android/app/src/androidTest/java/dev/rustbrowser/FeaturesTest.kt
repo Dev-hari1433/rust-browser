@@ -95,7 +95,8 @@ class FeaturesTest : AppTest() {
     @Test
     fun blocksAdsUnlessTheShieldIsOff() {
         visit("/ads", "ads")
-        waitUntil("two trackers are blocked") { tab?.blockedOnPage == 2u }
+        // Servo may ask for a script twice: to fetch it early, and to run it.
+        waitUntil("both trackers are blocked") { (tab?.blockedOnPage ?: 0u) >= 2u }
 
         compose.onNode(hasContentDescription(string(R.string.site_info), substring = true)).performClick()
         screenshot("site")
@@ -114,7 +115,8 @@ class FeaturesTest : AppTest() {
     fun updatesTheBlockLists() {
         query { updateFilters() }
         visit("/ads", "ads")
-        waitUntil("two trackers are blocked") { tab?.blockedOnPage == 2u }
+        // Servo may ask for a script twice: to fetch it early, and to run it.
+        waitUntil("both trackers are blocked") { (tab?.blockedOnPage ?: 0u) >= 2u }
     }
 
     @Test
