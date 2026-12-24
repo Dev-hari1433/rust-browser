@@ -4,32 +4,64 @@ A privacy-first web browser for Android. Rust does the work, [Servo](https://ser
 0.9.0 renders the pages, and a small Jetpack Compose shell draws the controls.
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): threads, ownership across the FFI, surface lifecycle
-- [PROGRESS.md](PROGRESS.md): what works, what does not yet, and the plan for Phase 2
+- [PROGRESS.md](PROGRESS.md): what works, and what does not yet
 
 ## Layout
 
 ```
 Cargo.toml                 Rust workspace
 crates/
-  browser-core/            tabs, history, sessions, configuration, event bus
-  browser-net/             request policy, DNS-over-HTTPS messages, HTTP cache rules
+  browser-core/            tabs, sessions, hibernation, configuration, event bus
+  browser-net/             request policy, ad blocker, DNS over HTTPS, local proxy, downloads
+  browser-storage/         SQLite: bookmarks, history, choices per site
+  browser-reader/          finds the article of a page and renders it
   browser-engine/          RenderBackend trait and its Servo implementation
   browser-ffi/             the API Kotlin sees: UniFFI, plus one JNI function
   uniffi-bindgen/          generates the Kotlin bindings
-third_party/servo-fonts/   Servo's font crate with a fix for Android, see its README
+third_party/               Servo crates with small fixes
 android/                   Gradle project, Kotlin and Compose
 .github/workflows/         native builds, APK, emulator tests
 ```
 
-## Get an APK without building
+## Put it on a phone
 
-Every push to `main` builds a debug APK for `arm64-v8a` and `x86_64` devices. Open the
-newest run of the **Android** workflow under *Actions*, download the `apk` artifact,
-unzip it, and install it:
+**Without building.** Each run of the **Android** workflow under *Actions* has a `phone-apk`
+artifact: 64-bit ARM, optimised, signed with a debug key. Download and unzip it.
+
+**Or build it** (see below for the tools):
 
 ```sh
-adb install -r app-debug.apk
+cd android
+./gradlew :app:assemblePhone -PrustAbis=arm64-v8a
 ```
+
+The result is `android/app/build/outputs/apk/phone/app-phone.apk`. Turn on *USB debugging* in
+the phone's developer options, connect it, and install:
+
+```sh
+adb install -r android/app/build/outputs/apk/phone/app-phone.apk
+adb shell am start -n dev.rustbrowser.phone/dev.rustbrowser.MainActivity
+```
+
+It is called `dev.rustbrowser.phone`, so it does not replace a debug build or a later
+release. Two APKs from different computers have different debug keys; if Android refuses
+the update, uninstall the old one first, which also deletes its data.
+
+## Measure speed on a phone
+
+*Settings → Speed and memory* shows live figures. The same figures go to the log every 30
+seconds while something is drawn:
+
+```sh
+adb logcat -s RustBrowser | grep performance
+```
+
+- **Start**: from the start of the app to the first frame of a page. Close the app first with
+  `adb shell am force-stop dev.rustbrowser.phone`.
+- **Frames**: at 60 Hz a frame has 16.7 ms, at 120 Hz 8.3 ms. "Late" counts frames that came
+  at least half a refresh too late. Scroll a long article for ten seconds and compare.
+- **Memory**: compare with one tab and with many, before and after
+  `adb shell am send-trim-memory dev.rustbrowser.phone RUNNING_CRITICAL`.
 
 ## Build it yourself
 
@@ -79,7 +111,8 @@ Emulators need Android 8 (API 26) or newer and OpenGL ES 3.
 ## Test
 
 ```sh
-cargo test -p browser-core -p browser-net     # seconds, no Servo
+# Seconds, no Servo:
+cargo test -p browser-core -p browser-net -p browser-storage -p browser-reader
 cargo test --workspace                        # also renders pages with Servo; Linux
 cargo clippy --workspace --all-targets -- -D warnings
 
@@ -96,18 +129,16 @@ Logs: `adb logcat -s RustBrowser`.
 
 ## Settings
 
-There is no settings screen yet. Settings are read at launch from
-`files/browser/config.json` in the app's private storage; fields left out keep their
-defaults. In a debug build:
+The settings screen changes `files/browser/config.json` in the app's private storage. One
+field is only in the file: `blocked_hosts`, a list of hosts to block besides the filter
+lists. In a debug build:
 
 ```sh
-echo '{"homepage": "https://example.com/", "blocked_hosts": ["doubleclick.net"]}' |
-  adb shell "run-as dev.rustbrowser sh -c 'cat > files/browser/config.json'"
-adb shell am force-stop dev.rustbrowser
+adb shell run-as dev.rustbrowser cat files/browser/config.json
 ```
 
 `crates/browser-core/src/config.rs` lists every field.
 
 ## License
 
-[MIT](LICENSE). Servo, including `third_party/servo-fonts`, is under the Mozilla Public License 2.0.
+[MIT](LICENSE). Servo, including the copies in `third_party`, is under the Mozilla Public License 2.0.

@@ -14,39 +14,42 @@
 - [ ] Try it on real phones. So far it has only run on emulators, which draw in software, so
       nothing is known yet about speed, battery use or graphics drivers
 
+## Phase 2
+
+- [x] `browser-net`: DNS over HTTPS enforced by a local `CONNECT` proxy, which also stops DNS
+      rebinding; ad and tracker blocker with list updates; resumable downloads; certificate
+      details
+- [x] `browser-storage`: bookmarks with folders and tags, history with full-text search,
+      choices per site, a private overlay that is never written to disk
+- [x] `browser-core`: hibernation of tabs, private tabs, undo, download state, checks for links
+      to other apps
+- [x] `browser-reader`: finds the article of a page and renders it
+- [x] `browser-engine`: dialogs, `<select>`, file picker, permissions, context menu, find in
+      page, zoom, desktop site, private storage, certificate errors, accessibility tree,
+      frame times
+- [x] `browser-ffi`: all of it for Kotlin, and a performance line in logcat
+EMULATOR
+- [ ] Try it on real phones, and measure frame times at 60 and 120 Hz. README.md says how
+- [ ] A release signed with a key of your own, and crash reports that ask first
+
 ## Known limits
 
 Limits of Servo 0.9.0 that the embedder cannot fix:
 
-- No sound or video on Android; media elements do nothing.
+- No sound or video on Android; media elements do nothing. Sites can ask for the camera and
+  microphone, but Servo has nothing on Android to record with, so they get no picture or
+  sound even if you agree.
 - Certificates installed by the user or an administrator are ignored. Only the public web
   authorities count.
 - `navigator.globalPrivacyControl` is set, but the `Sec-GPC` header is not sent.
-- A restored tab reopens its last page, without its back list.
+- A restored or hibernated tab reopens its last page, without its back list.
 - The progress bar is an estimate: Servo reports stages, not bytes.
 - Servo is young. Expect some sites to look or work wrong.
 
-Not built yet (requests for these are declined, so pages do not hang):
+Limits of the app:
 
-- `<select>` menus, file and colour pickers, `alert`/`confirm`/`prompt`, context menus
-- permission prompts, downloads, `tel:`, `mailto:` and `intent:` links
-
-## Phase 2
-
-- [ ] **Enforce DNS over HTTPS.** Run a `CONNECT` proxy inside the process that resolves
-      names with `browser-net::doh`, and point Servo's proxy preferences at it. It also lets
-      `PrivateNetworkGuard` see resolved addresses, which stops DNS rebinding.
-- [ ] **Ad and tracker blocking.** A `RequestPolicy` on top of filter lists (`adblock`
-      crate), with updates, cosmetic filters through `UserContentManager`, and a per-site
-      switch.
-- [ ] Dialogs, menus, pickers and permission prompts in Compose
-- [ ] Tab switcher; the session manager already handles many tabs
-- [ ] Private tabs, with storage that is never written to disk
-- [ ] Settings screen for what is in `config.json`
-- [ ] Bookmarks, history screen, address suggestions
-- [ ] Downloads and links to other apps
-- [ ] Find in page, page zoom, desktop site
-- [ ] Accessibility: expose the page to TalkBack
-- [ ] Certificate details and an explicit way past certificate errors
-- [ ] Release build: signing, size, start-up time, crash reports that ask first
-- [ ] Measure frame times on real phones at 60 and 120 Hz
+- All tabs share one process, because Servo can only run once in each.
+- A crash of the engine means restarting the app.
+- Colour and date pickers do not open.
+- The screen reader support covers text, headings, links, buttons and form fields, not
+  tables or live regions.

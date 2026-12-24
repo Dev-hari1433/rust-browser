@@ -21,7 +21,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 
 /** Shows the progress of downloads, and so keeps Android from stopping them. */
@@ -43,7 +42,7 @@ class DownloadService : Service() {
         ServiceCompat.startForeground(this, ID, notification(downloads.value.filter { it.isActive }), type)
         updates?.cancel()
         updates = scope.launch {
-            downloads.conflate().collect { all ->
+            downloads.collect { all ->
                 val active = all.filter { it.isActive }
                 if (active.isEmpty()) {
                     stopSelf()
