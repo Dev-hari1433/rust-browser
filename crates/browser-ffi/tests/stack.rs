@@ -42,7 +42,15 @@ fn wait_for_title(states: &Receiver<BrowserState>, title: &str) -> BrowserState 
     }
 }
 
-#[test]
+fn main() {
+    opens_pages_and_saves_the_session();
+    println!("opens_pages_and_saves_the_session ... ok");
+    // Servo leaves SpiderMonkey's helper threads waiting on global locks, so
+    // the C++ destructors that a normal exit runs would crash. Android never
+    // runs them either: it kills the process.
+    unsafe { libc::_exit(0) }
+}
+
 fn opens_pages_and_saves_the_session() {
     // Every path is a page whose title is the path and whose colour is green.
     let server = TcpListener::bind("127.0.0.1:0").unwrap();

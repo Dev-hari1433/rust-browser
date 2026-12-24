@@ -26,7 +26,13 @@ android_logger = { version = "0.15", default-features = false, features = ["rege
 jni-sys = "0.3"
 
 [dev-dependencies]
+libc = "0.2"
 tempfile = { workspace = true }
+
+# Has its own `main`, see there.
+[[test]]
+name = "stack"
+harness = false
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
