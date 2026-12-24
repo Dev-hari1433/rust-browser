@@ -8,7 +8,11 @@
 - [x] `browser-ffi`: UniFFI API, JNI surface handoff, panic containment
 - [x] `android/`: address bar, progress, back, forward, reload, stop, touch, keyboard, links
       from other apps
-- [ ] VERIFICATION
+- [x] Emulator tests on Android 8 and 14 for every push: address bar, back, forward, reload,
+      scrolling, tapping, typing, going to the background, links from other apps, text in
+      Indian and other non-Latin scripts, and real sites over HTTPS
+- [ ] Try it on real phones. So far it has only run on emulators, which draw in software, so
+      nothing is known yet about speed, battery use or graphics drivers
 
 ## Known limits
 

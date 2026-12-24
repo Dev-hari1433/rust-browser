@@ -144,9 +144,15 @@ class BrowserTest {
     fun drawsTheWorldsScripts() {
         open(site.url("/scripts"))
         waitUntil("the page measured its text") { tab?.title.orEmpty().startsWith("missing:") }
-        SystemClock.sleep(500) // Only for the screenshot.
-        screenshot("scripts")
         assertEquals("missing:", tab?.title)
+        waitUntil("the emoji is on screen") {
+            val pixels = capture() ?: return@waitUntil false
+            (0 until pixels.width * pixels.height step 7).any {
+                val color = pixels.getPixel(it % pixels.width, it / pixels.width)
+                Color.red(color) > 200 && Color.green(color) > 150 && Color.blue(color) < 100
+            }
+        }
+        screenshot("scripts")
     }
 
     @Test

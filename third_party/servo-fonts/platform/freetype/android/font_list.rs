@@ -13,7 +13,7 @@ use style::values::computed::font::GenericFontFamily;
 use style::values::computed::{
     FontStyle as StyleFontStyle, FontWeight as StyleFontWeight, FontWidth as StyleFontWidth,
 };
-use unicode_script::Script;
+use unicode_script::{Script, UnicodeScript};
 
 use super::xml::{Attribute, Node};
 use crate::{
@@ -516,15 +516,18 @@ fn add_language_families(
             families.push("ja");
         }
         families.extend(["zh-Hans", "zh-Hant", "ja", "ko"]);
-    } else if !matches!(script, Script::Common | Script::Inherited | Script::Unknown) {
-        let script = script.short_name();
-        families.extend(
-            FONT_LIST
-                .families
-                .iter()
-                .map(|family| family.name.as_str())
-                .find(|name| name.strip_prefix("und-") == Some(script)),
-        );
+    } else {
+        // Punctuation such as the Devanagari danda belongs to several scripts.
+        for script in options.character.script_extension().iter() {
+            let script = script.short_name();
+            families.extend(
+                FONT_LIST
+                    .families
+                    .iter()
+                    .map(|family| family.name.as_str())
+                    .find(|name| name.strip_prefix("und-") == Some(script)),
+            );
+        }
     }
 
     families.extend(["und-Zsym", "und-Zsye"]);
