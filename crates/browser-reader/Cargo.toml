@@ -1,0 +1,19 @@
+[package]
+name = "browser-reader"
+description = "Reader mode: finds the article in a page and rebuilds it as a safe, plain document"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ammonia = "4.2"
+dom_query = { version = "0.30", default-features = false }
+dom_smoothie = "0.20"
+html5ever = "0.40"
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true
