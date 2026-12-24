@@ -347,7 +347,9 @@ async fn notify(
     }
 }
 
-fn notify_event(event: BrowserEvent, call: &dyn Fn(&dyn Fn(&dyn BrowserListener))) {
+type Notification<'a> = &'a dyn Fn(&dyn BrowserListener);
+
+fn notify_event(event: BrowserEvent, call: &dyn Fn(Notification)) {
     match event {
         BrowserEvent::KeyboardRequested { multiline, .. } => {
             call(&|listener| listener.on_keyboard_requested(multiline));

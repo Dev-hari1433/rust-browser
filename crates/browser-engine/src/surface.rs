@@ -99,11 +99,9 @@ impl Surface {
 
     /// Releases the window, but keeps the GL context and its resources.
     pub fn detach(&mut self) {
-        if !std::mem::replace(&mut self.attached, false) {
-            return;
-        }
+        self.attached = false;
         #[cfg(target_os = "android")]
-        if let Context::Window { context, window } = &mut self.context {
+        if let Context::Window { context, window: window @ Some(_) } = &mut self.context {
             if let Err(error) = context.take_window() {
                 tracing::warn!(?error, "could not release the window surface");
             }

@@ -287,8 +287,7 @@ pub struct ServoBackend {
 
 impl ServoBackend {
     pub fn new(options: EngineOptions, waker: EngineWaker, events: EventSink) -> Self {
-        let mut preferences = Preferences::default();
-        preferences.viewport_meta_enabled = true;
+        let preferences = Preferences { viewport_meta_enabled: true, ..Default::default() };
 
         let servo = ServoBuilder::default()
             .opts(Opts { config_dir: Some(options.data_dir), ..Default::default() })

@@ -69,6 +69,8 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.jna) { artifact { type = "aar" } }
 
+    testImplementation(libs.junit)
+
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.ext.junit)
@@ -81,7 +83,8 @@ dependencies {
 
 /** Compiles `libbrowser_ffi.so` for every ABI with cargo-ndk. */
 abstract class CargoNdkBuild @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
-    @get:Input abstract val abis: ListProperty<String>
+    /** ABI name to Rust target. */
+    @get:Input abstract val targets: MapProperty<String, String>
     @get:Input abstract val minSdk: Property<Int>
     @get:Internal abstract val workspace: DirectoryProperty
     @get:Internal abstract val ndk: DirectoryProperty
@@ -92,14 +95,26 @@ abstract class CargoNdkBuild @Inject constructor(private val exec: ExecOperation
         val output = jniLibs.get().asFile
         // Drop libraries of ABIs that are no longer being built.
         output.deleteRecursively()
+        val ndkHome = ndk.get().asFile
+        val sysroot = ndkHome.resolve("toolchains/llvm/prebuilt").listFiles().orEmpty()
+            .single(File::isDirectory).resolve("sysroot").invariantSeparatorsPath
         exec.exec {
             workingDir = workspace.get().asFile
-            environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
+            environment("ANDROID_NDK_HOME", ndkHome.path)
+            // cargo-ndk does not tell bindgen the API level, and without it the C++
+            // headers use functions that Android 8 does not have. bindgen prefers
+            // this spelling of the variable to the one that cargo-ndk sets.
+            targets.get().values.forEach { target ->
+                environment(
+                    "BINDGEN_EXTRA_CLANG_ARGS_$target",
+                    "--target=$target${minSdk.get()} --sysroot=$sysroot -I$sysroot/usr/include/$target",
+                )
+            }
             commandLine(
                 buildList {
                     addAll(listOf("cargo", "ndk", "--platform", minSdk.get().toString()))
-                    abis.get().forEach { addAll(listOf("--target", it)) }
-                    addAll(listOf("--output-dir", output.path))
+                    targets.get().keys.forEach { addAll(listOf("--target", it)) }
+                    addAll(listOf("--output-dir", output.path, "--link-libcxx-shared"))
                     addAll(listOf("build", "--package", "browser-ffi", "--profile", "mobile", "--locked"))
                 },
             )
@@ -138,7 +153,7 @@ val prebuiltJniLibs = providers.gradleProperty("prebuiltJniLibs")
 val cargoNdkBuild = tasks.register<CargoNdkBuild>("cargoNdkBuild") {
     group = "rust"
     description = "Builds the native library with cargo-ndk."
-    abis = rustAbis
+    targets = rustTargets.filterKeys(rustAbis::contains)
     minSdk = android.defaultConfig.minSdk
     workspace = rustWorkspace
     ndk = androidComponents.sdkComponents.ndkDirectory

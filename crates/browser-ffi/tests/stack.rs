@@ -1,5 +1,7 @@
 //! The whole native stack, from the API Kotlin uses down to Servo's pixels.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::mpsc::{self, Receiver, Sender};
