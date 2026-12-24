@@ -3,6 +3,7 @@ package dev.rustbrowser
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.Looper
 import android.os.SystemClock
 import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.test.assertIsEnabled
@@ -11,6 +12,13 @@ import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.rustbrowser.ffi.LoadState
+import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -153,6 +161,24 @@ class BrowserTest : AppTest() {
         // Going back from a tab without history returns to the page before it.
         instrumentation.runOnMainSync { compose.activity.onBackPressedDispatcher.onBackPressed() }
         waitForPage("red")
+    }
+
+    /** Changing the screen from another thread can break it while it is being drawn. */
+    @Test
+    fun answersReachTheScreenOnTheMainThread() {
+        val main = Looper.getMainLooper().thread
+        runBlocking(Dispatchers.Unconfined) {
+            engine.query { settings() }
+            assertEquals(main, Thread.currentThread())
+        }
+        val receiver = CompletableDeferred<Thread>()
+        val receiving = CoroutineScope(Dispatchers.Unconfined).launch {
+            engine.messages.collect { receiver.complete(Thread.currentThread()) }
+        }
+        instrumentation.waitForIdleSync()
+        thread { engine.showMessage("Hello from the background") }
+        assertEquals(main, runBlocking { withTimeout(TIMEOUT_MS) { receiver.await() } })
+        receiving.cancel()
     }
 
     /** Needs the internet: covers DNS, TLS and a real page. */

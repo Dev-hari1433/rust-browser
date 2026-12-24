@@ -35,7 +35,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.rustbrowser.R
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.engine.BrowserSurfaceView
@@ -50,9 +49,9 @@ private enum class Sheet { MENU, SITE_INFO }
 
 @Composable
 fun BrowserScreen(engine: BrowserEngine) {
-    val state by engine.state.collectAsStateWithLifecycle()
-    val settings by engine.settings.collectAsStateWithLifecycle()
-    val failure by engine.failure.collectAsStateWithLifecycle()
+    val state by engine.state.collectOnMainThread()
+    val settings by engine.settings.collectOnMainThread()
+    val failure by engine.failure.collectOnMainThread()
     val snackbar = remember { SnackbarHostState() }
     var page by remember { mutableStateOf<BrowserSurfaceView?>(null) }
     var screen by rememberSaveable { mutableStateOf(Screen.PAGE) }
@@ -64,10 +63,10 @@ fun BrowserScreen(engine: BrowserEngine) {
     var finding by remember { mutableStateOf(false) }
     val tab = state.activeTab
 
-    LaunchedEffect(engine) { 
+    LaunchedEffect(engine) {
         // A new message replaces an older one, instead of waiting behind it.
         engine.messages.collectLatest { snackbar.showSnackbar(it) }
-     }
+    }
     HidePrivateTabs(tab?.private == true || (screen == Screen.TABS && privateTabs))
 
     fun stopEditing() {

@@ -26,6 +26,7 @@ import dev.rustbrowser.ui.PROMPT_FIELD
 import dev.rustbrowser.ui.TABS_BUTTON
 import dev.rustbrowser.ui.tabTag
 import java.io.File
+import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -105,10 +106,7 @@ class FeaturesTest : AppTest() {
         waitUntil("the shield is down") { tab?.shieldEnabled == false }
         pressBack()
         button(R.string.reload).performClick()
-        waitUntil("nothing is blocked") { tab?.blockedOnPage == 0u && tab?.title == "ads" }
-
-        query { setShield(true) }
-        waitUntil("the shield is up again") { tab?.shieldEnabled == true }
+        waitUntil("nothing is blocked") { tab?.blockedOnPage == 0u && tab?.title == "ads" && !loading() }
     }
 
     /** Needs the internet: downloads the lists that a person gets. */
@@ -248,9 +246,6 @@ class FeaturesTest : AppTest() {
         waitForColor(Color.GREEN)
         val bar = compose.onNodeWithTag(ADDRESS_BAR).fetchSemanticsNode().boundsInWindow
         assertTrue("above the page: $bar", bar.bottom < compose.activity.window.decorView.height / 2)
-
-        query { updateSettings(settings().copy(toolbarPosition = ToolbarPosition.BOTTOM, theme = Theme.SYSTEM)) }
-        waitUntil("the settings are as before") { engine.settings.value?.theme == Theme.SYSTEM }
     }
 
     @Test
@@ -270,11 +265,12 @@ class FeaturesTest : AppTest() {
     fun showsArticlesInReaderMode() {
         visit("/article", "Tides")
         menu(R.string.reader_mode)
-        waitUntil("the article is shown") { tab?.readerActive == true && !loading() }
+        // The reader has its own background, unlike the page, which is white.
+        waitUntil("the reader is on screen") { tab?.readerActive == true && Color.red(cornerColor()) in 246..253 }
         waitForText()
         screenshot("reader")
         menu(R.string.reader_mode)
-        waitUntil("the page is back") { tab?.readerActive == false && !loading() }
+        waitUntil("the page is back") { tab?.readerActive == false && Color.red(cornerColor()) == 255 }
     }
 
     @Test
@@ -350,6 +346,17 @@ class FeaturesTest : AppTest() {
         waitForPage("green")
     }
 
+    /** A test that fails halfway must not change the outcome of the next one. */
+    @After
+    fun restoreChoices() {
+        query { updateSettings(settings().copy(toolbarPosition = ToolbarPosition.BOTTOM, theme = Theme.SYSTEM)) }
+        waitUntil("the settings are as before") { engine.settings.value?.theme == Theme.SYSTEM }
+        if (tab?.shieldEnabled == false) {
+            query { setShield(true) }
+            waitUntil("the shield is up again") { tab?.shieldEnabled == true }
+        }
+    }
+
     // --- Helpers ---
 
     private fun openPath(path: String) = open(site.url(path))
@@ -364,6 +371,8 @@ class FeaturesTest : AppTest() {
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.waitForIdle()
     }
+
+    private fun cornerColor() = capture()?.getPixel(5, 5) ?: Color.BLACK
 
     private fun loading() = tab?.state != LoadState.COMPLETE
 

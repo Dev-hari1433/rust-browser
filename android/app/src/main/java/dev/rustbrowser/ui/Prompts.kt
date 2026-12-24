@@ -43,7 +43,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.rustbrowser.BrowserApplication
 import dev.rustbrowser.R
 import dev.rustbrowser.device.DeviceServices
@@ -69,7 +68,7 @@ val Permission.label: Int
 /** Shows what pages ask, one at a time. */
 @Composable
 fun Prompts(engine: BrowserEngine) {
-    val prompts by engine.prompts.collectAsStateWithLifecycle()
+    val prompts by engine.prompts.collectOnMainThread()
     val prompt = prompts.firstOrNull() ?: return
     key(prompt.id) {
         val answer: (PromptAnswer) -> Unit = { engine.answer(prompt, it) }

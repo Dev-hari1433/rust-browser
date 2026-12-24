@@ -110,6 +110,13 @@ pub enum Security {
     CertificateBypassed,
 }
 
+impl Security {
+    /// Whether a page came from the network, rather than an error message.
+    pub fn is_page(self) -> bool {
+        matches!(self, Self::Insecure | Self::Secure | Self::CertificateBypassed)
+    }
+}
+
 /// What the interface shows about a tab besides its load state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TabDetails {

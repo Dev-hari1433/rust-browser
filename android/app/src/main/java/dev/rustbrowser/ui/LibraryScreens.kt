@@ -44,7 +44,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.rustbrowser.BrowserApplication
 import dev.rustbrowser.R
 import dev.rustbrowser.device.Downloads
@@ -234,7 +233,7 @@ private const val PAGE = 100u
 
 @Composable
 fun DownloadsScreen(engine: BrowserEngine, onBack: () -> Unit) {
-    val downloads by engine.downloads.collectAsStateWithLifecycle()
+    val downloads by engine.downloads.collectOnMainThread()
     FullScreen(stringResource(R.string.downloads), onBack) {
         if (downloads.isEmpty()) EmptyNotice(stringResource(R.string.no_downloads))
         LazyColumn {
@@ -310,7 +309,7 @@ private fun DownloadItem(engine: BrowserEngine, download: DownloadInfo) {
 fun DownloadPermissions(engine: BrowserEngine) {
     val context = LocalContext.current
     val app = context.applicationContext as BrowserApplication
-    val downloads by engine.downloads.collectAsStateWithLifecycle()
+    val downloads by engine.downloads.collectOnMainThread()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         engine.downloads.value.filter { it.state == DownloadState.FINISHED }.forEach(app.downloads::save)
     }

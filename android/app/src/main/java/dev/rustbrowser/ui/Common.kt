@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -31,7 +32,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.rustbrowser.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Rust threads update the flows of the engine. The app collects them on the main thread
+ * anyway, but Compose's test rule would do so on the thread of the update, and the
+ * screen could then change in the middle of being drawn.
+ */
+@Composable
+fun <T> StateFlow<T>.collectOnMainThread(): State<T> =
+    collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
 
 /** A screen that covers the page. */
 @OptIn(ExperimentalMaterial3Api::class)

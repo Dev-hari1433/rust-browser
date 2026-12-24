@@ -7,11 +7,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.ffi.Theme
 import dev.rustbrowser.ui.BrowserScreen
 import dev.rustbrowser.ui.BrowserTheme
+import dev.rustbrowser.ui.collectOnMainThread
 import dev.rustbrowser.ui.isDark
 
 class MainActivity : ComponentActivity() {
@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
         // When recreated, the link was already opened the first time.
         if (savedInstanceState == null) openLink(intent)
         setContent {
-            val settings by engine.settings.collectAsStateWithLifecycle()
+            val settings by engine.settings.collectOnMainThread()
             val theme = settings?.theme ?: Theme.SYSTEM
             val dark = isDark(theme)
             LaunchedEffect(dark) { engine.send { setDarkTheme(dark) } }

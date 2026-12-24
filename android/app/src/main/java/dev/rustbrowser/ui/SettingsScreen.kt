@@ -30,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.rustbrowser.R
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.ffi.BrowserState
@@ -53,7 +52,7 @@ private val SEARCH_ENGINES = listOf(
 /** Shows and changes `config.json`. */
 @Composable
 fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onStatus: () -> Unit) {
-    val current by engine.settings.collectAsStateWithLifecycle()
+    val current by engine.settings.collectOnMainThread()
     var clearing by remember { mutableStateOf(false) }
     val updating = stringResource(R.string.updating_filters)
     val updated = stringResource(R.string.filters_updated)

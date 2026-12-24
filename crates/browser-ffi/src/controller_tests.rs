@@ -204,10 +204,11 @@ impl Fixture {
         let (tab, url) = (TabId(tab), url(address));
         self.engine(EngineEvent::Load { tab, phase: LoadPhase::Started });
         self.engine(EngineEvent::UrlChanged { tab, url: url.clone() });
-        self.engine(EngineEvent::HistoryChanged { tab, urls: vec![url], current: 0 });
+        self.engine(EngineEvent::HistoryChanged { tab, urls: vec![url.clone()], current: 0 });
         self.engine(EngineEvent::TitleChanged { tab, title: Some("Title".into()) });
-        self.engine(EngineEvent::SecurityChanged { tab, security: Security::Secure });
+        self.engine(EngineEvent::SecurityChanged { tab, security: browser_core::Security::Secure });
         self.engine(EngineEvent::Load { tab, phase: LoadPhase::Finished });
+        self.engine(EngineEvent::Visited { tab, url, title: Some("Title".into()) });
     }
 
     fn expect_commands(&self, expected: &[&str]) {
@@ -450,6 +451,21 @@ fn tabs_out_of_sight_give_up_their_pages() {
     fixture.expect_commands(&["close tab-2"]);
     fixture.send(Input::Switch { forward: false });
     fixture.expect_commands(&["activate tab-2", "load tab-2 https://b.test/"]);
+}
+
+/// Servo's threads report the end of a load and the new address in either order.
+#[test]
+fn visits_count_even_if_the_address_comes_late() {
+    let fixture = Fixture::started();
+    let (tab, url) = (TabId(1), url("https://lighthouse.test/north"));
+    fixture.engine(EngineEvent::Load { tab, phase: LoadPhase::Started });
+    fixture.engine(EngineEvent::Load { tab, phase: LoadPhase::Finished });
+    fixture.engine(EngineEvent::Visited { tab, url: url.clone(), title: Some("North".into()) });
+    fixture.engine(EngineEvent::UrlChanged { tab, url: url.clone() });
+    fixture.wait_for_tab(|tab| tab.url.as_deref() == Some(url.as_str()));
+    let found = fixture.services.storage.suggestions("north", 5).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].title.as_deref(), Some("North"));
 }
 
 #[test]

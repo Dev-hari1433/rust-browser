@@ -28,7 +28,10 @@
       page, zoom, desktop site, private storage, certificate errors, accessibility tree,
       frame times
 - [x] `browser-ffi`: all of it for Kotlin, and a performance line in logcat
-EMULATOR
+- [x] `android/`: tab switcher, private tabs, address bar with suggestions at the top or bottom,
+      dialogs, reader, library and settings screens. Tests drive the app on emulators with
+      Android 8 and 14: ad blocking, tabs, private tabs, history, bookmarks, dialogs,
+      `<select>`, settings, find, reader, downloads, permissions, other apps, screen readers
 - [ ] Try it on real phones, and measure frame times at 60 and 120 Hz. README.md says how
 - [ ] A release signed with a key of your own, and crash reports that ask first
 

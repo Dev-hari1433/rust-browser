@@ -62,6 +62,24 @@ fn wait_for_title(states: &Receiver<BrowserState>, title: &str) -> BrowserState 
     }
 }
 
+fn wait_for_picture(
+    browser: &Browser,
+    matches: impl Fn(&browser_engine::RgbaImage) -> bool,
+) -> browser_engine::RgbaImage {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let (reply, image) = mpsc::channel();
+        let reply = Box::new(move |result| reply.send(result).unwrap());
+        browser.engine().send(EngineCommand::Capture { reply }).unwrap();
+        let image = image.recv_timeout(TIMEOUT).unwrap().unwrap();
+        if matches(&image) {
+            return image;
+        }
+        assert!(Instant::now() < deadline, "the page never looked as expected");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn main() {
     opens_pages_and_saves_the_session();
     println!("opens_pages_and_saves_the_session ... ok");
@@ -83,8 +101,13 @@ fn opens_pages_and_saves_the_session() {
             while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
             let path = request.split(' ').nth(1).unwrap_or("/");
             let script = if path == "/alert" { "<script>alert('Hello')</script>" } else { "" };
+            let article = if path == "/article" {
+                format!("<article><h1>Tides</h1>{}</article>", "<p>The sea rises and falls twice a day, because the moon pulls at it, and so does the sun, if less.".repeat(12))
+            } else {
+                String::new()
+            };
             let body = format!(
-                "<!doctype html><title>{path}</title><style>html{{background:#0f0}}</style>{script}"
+                "<!doctype html><title>{path}</title><style>html{{background:#0f0}}</style>{script}{article}"
             );
             let _ = write!(
                 stream,
@@ -116,17 +139,7 @@ fn opens_pages_and_saves_the_session() {
     assert!(tab.can_go_back && !tab.can_go_forward);
     assert_eq!(tab.progress, 100);
 
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        let (reply, image) = mpsc::channel();
-        let reply = Box::new(move |result| reply.send(result).unwrap());
-        browser.engine().send(EngineCommand::Capture { reply }).unwrap();
-        if image.recv_timeout(TIMEOUT).unwrap().unwrap().get_pixel(5, 5).0 == [0, 255, 0, 255] {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the page never appeared");
-        thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_picture(&browser, |image| image.get_pixel(5, 5).0 == [0, 255, 0, 255]);
 
     browser.go_back();
     let tab = wait_for_title(&states, "/home").active_tab.unwrap();
@@ -136,6 +149,20 @@ fn opens_pages_and_saves_the_session() {
     let found = browser.suggestions("nex".to_owned(), 5);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].title.as_deref(), Some("/next"));
+
+    // Servo reports the end of a load and its address in either order.
+    for number in 0..20 {
+        browser.new_tab(false);
+        browser.open(format!("{address}/visit{number}x"));
+        wait_for_title(&states, &format!("/visit{number}x"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while browser.suggestions(format!("visit{number}x"), 5).is_empty() {
+            assert!(Instant::now() < deadline, "visit {number} was forgotten");
+            thread::sleep(Duration::from_millis(5));
+        }
+        browser.close_tab();
+        wait_for_title(&states, "/home");
+    }
 
     browser.open(format!("{address}/alert"));
     let prompt = prompts.recv_timeout(TIMEOUT).unwrap();
@@ -152,13 +179,28 @@ fn opens_pages_and_saves_the_session() {
     browser.open(format!("{address}/next"));
     wait_for_title(&states, "/next");
 
+    // The reader replaces the green page with dark text on its own background.
+    browser.open(format!("{address}/article"));
+    wait_for_title(&states, "/article");
+    browser.toggle_reader();
+    let image = wait_for_picture(&browser, |image| {
+        image.get_pixel(5, 5).0 == [250, 250, 250, 255]
+            && image.pixels().filter(|pixel| pixel[0] < 90).count() > 1000
+    });
+    if let Some(directory) = std::env::var_os("SCREENSHOTS") {
+        image.save(std::path::Path::new(&directory).join("reader.png")).unwrap();
+    }
+    browser.toggle_reader();
+    wait_for_picture(&browser, |image| image.get_pixel(5, 5).0 == [0, 255, 0, 255]);
+
     let performance = browser.performance();
     assert!(performance.startup_millis.is_some_and(|millis| millis > 100), "{performance:?}");
     assert!(performance.frames > 0 && performance.resident_megabytes > 0, "{performance:?}");
 
     browser.set_visible(false);
     let session = directory.path().join("session.json");
-    while !fs::read_to_string(&session).is_ok_and(|saved| saved.contains("/next")) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !fs::read_to_string(&session).is_ok_and(|saved| saved.contains("/article")) {
         assert!(Instant::now() < deadline, "the session was not saved");
         thread::sleep(Duration::from_millis(20));
     }

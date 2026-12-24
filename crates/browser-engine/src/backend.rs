@@ -288,6 +288,12 @@ pub enum EngineEvent {
         tab: TabId,
         reason: String,
     },
+    /// A page was opened that belongs in the history.
+    Visited {
+        tab: TabId,
+        url: Url,
+        title: Option<String>,
+    },
     SecurityChanged {
         tab: TabId,
         security: Security,

@@ -90,6 +90,7 @@ class BrowserEngine(private val dataDir: File) {
     val failure: StateFlow<String?> = _failure.asStateFlow()
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    /** Arrive on the main thread. */
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private val _keyboard = MutableSharedFlow<KeyboardRequest>(extraBufferCapacity = 8)
@@ -186,10 +187,15 @@ class BrowserEngine(private val dataDir: File) {
         if (browser != null) browser.action() else if (_failure.value == null) waiting += action
     }
 
-    /** Calls one of the functions of [Browser] that may take a while. */
-    suspend fun <T> query(block: Browser.() -> T): T {
+    /**
+     * Calls one of the functions of [Browser] that may take a while.
+     *
+     * Ends on the main thread even for callers without a thread of their own, such as
+     * effects under Compose's test rule, which would go on in the background.
+     */
+    suspend fun <T> query(block: Browser.() -> T): T = withContext(Dispatchers.Main.immediate) {
         val browser = started.await()
-        return withContext(Dispatchers.IO) { browser.block() }
+        withContext(Dispatchers.IO) { browser.block() }
     }
 
     /**
@@ -212,7 +218,7 @@ class BrowserEngine(private val dataDir: File) {
     }
 
     fun showMessage(message: String) {
-        _messages.tryEmit(message)
+        scope.launch { _messages.emit(message) }
     }
 
     fun attachSurface(surface: Surface, width: Int, height: Int, density: Float) = send {

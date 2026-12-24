@@ -525,12 +525,12 @@ impl PageDelegate {
         self.shared.active.get() == Some(self.state.tab)
     }
 
-    fn update_security(&self, url: &Url) {
+    fn security_of(&self, url: &Url) -> Security {
         let tab = self.state.tab;
         let failure = self.shared.network.lock().failures.get(&tab).cloned();
         let failure = failure.filter(|(failed, _)| *failed == without_fragment(url));
         let host = url.host_str().unwrap_or_default();
-        let security = match (failure, url.scheme()) {
+        match (failure, url.scheme()) {
             (Some((_, true)), _) => Security::CertificateError,
             (Some((_, false)), _) => Security::None,
             (None, "http") => Security::Insecure,
@@ -543,10 +543,35 @@ impl PageDelegate {
                 }
             }
             _ => Security::None,
-        };
-        if self.state.security.replace(security) != security {
-            self.emit(EngineEvent::SecurityChanged { tab, security });
         }
+    }
+
+    fn update_security(&self, url: &Url) {
+        let security = self.security_of(url);
+        if self.state.security.replace(security) != security {
+            self.emit(EngineEvent::SecurityChanged { tab: self.state.tab, security });
+        }
+    }
+
+    /// Asks the page itself for its address and title. Servo reports that a page is complete and
+    /// that the address changed from different threads, so either can come first, and
+    /// `WebView::url` may still be that of the page before.
+    fn report_visit(&self, view: &WebView) {
+        let page = Self { shared: self.shared.clone(), state: self.state.clone() };
+        view.evaluate_javascript("[location.href, document.title]", move |answer| {
+            let Ok(JSValue::Array(answer)) = answer else { return };
+            let mut answer = answer.into_iter();
+            let Some(JSValue::String(address)) = answer.next() else { return };
+            let title = match answer.next() {
+                Some(JSValue::String(title)) => Some(title),
+                _ => None,
+            };
+            let Ok(url) = Url::parse(&address) else { return };
+            // Error messages are not pages that anyone wants to go back to.
+            if page.security_of(&url).is_page() {
+                page.emit(EngineEvent::Visited { tab: page.state.tab, url, title });
+            }
+        });
     }
 
     /// Applies the rules that go by the classes and ids of the page.
@@ -595,6 +620,9 @@ impl WebViewDelegate for PageDelegate {
             self.hide_named_ads(&view);
         }
         self.emit(EngineEvent::Load { tab: self.state.tab, phase });
+        if status == LoadStatus::Complete {
+            self.report_visit(&view);
+        }
     }
 
     fn notify_url_changed(&self, _: WebView, url: Url) {

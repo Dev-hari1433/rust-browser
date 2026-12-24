@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use browser_core::{
     BrowserConfig, BrowserEvent, ConfigError, DownloadId, EventBus, MemoryPressure, Navigation,
-    Security, SessionError, SessionManager, SessionSnapshot, Tab, TabId, TabIdAllocator, TabInput,
-    TabState, Url, classify, resolve_input, site_of,
+    SessionError, SessionManager, SessionSnapshot, Tab, TabId, TabIdAllocator, TabInput, TabState,
+    Url, classify, resolve_input, site_of,
 };
 use browser_engine::{EngineCommand, EngineEvent, EngineHandle, LoadPhase, PageOptions};
 use browser_reader::ReaderTheme;
@@ -397,9 +397,9 @@ impl Running {
                     LoadPhase::Stopped => TabInput::LoadStopped,
                 };
                 self.apply(tab, input);
-                if phase == LoadPhase::Finished {
-                    self.remember_visit(tab);
-                }
+            }
+            EngineEvent::Visited { tab, url, title } => {
+                self.remember_visit(tab, &url, title.as_deref());
             }
             EngineEvent::UrlChanged { tab, url } => {
                 self.apply(tab, TabInput::UrlChanged(url));
@@ -786,15 +786,10 @@ impl Running {
         }
     }
 
-    /// Adds the page to the history, if it is one and not an error message.
-    fn remember_visit(&self, tab: TabId) {
+    fn remember_visit(&self, tab: TabId, url: &Url, title: Option<&str>) {
         let Some(tab) = self.tab(tab).filter(|tab| self.is_remembered(tab)) else { return };
-        let is_page = matches!(
-            tab.details().security,
-            Security::Secure | Security::Insecure | Security::CertificateBypassed
-        );
-        if let (Some(url), true, false) = (tab.url(), is_page, tab.details().reader_active)
-            && let Err(error) = self.services.storage.record_visit(url.as_str(), tab.title())
+        if !tab.details().reader_active
+            && let Err(error) = self.services.storage.record_visit(url.as_str(), title)
         {
             tracing::error!(%error, "could not record a visit");
         }
