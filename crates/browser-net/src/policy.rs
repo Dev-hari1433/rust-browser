@@ -1,0 +1,309 @@
+//! The decision made for every request, and the policies that make it.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::fmt;
+use std::sync::atomic::Ordering;
+
+use browser_core::BrowserConfig;
+use url::Url;
+
+use crate::request::{RequestInfo, ResourceKind, is_loopback, is_private_network};
+use crate::stats::{Counters, PolicyStats};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BlockReason {
+    /// The host, or a parent domain of it, is on a blocklist.
+    BlockedHost(String),
+    /// A public page tried to reach a device on the local network.
+    PrivateNetwork,
+    /// A filter-list rule matched (used by Phase 2 content blocking).
+    Filter(String),
+}
+
+impl fmt::Display for BlockReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BlockedHost(host) => write!(formatter, "{host} is on your blocklist"),
+            Self::PrivateNetwork => {
+                formatter.write_str("a public site tried to reach your local network")
+            },
+            Self::Filter(rule) => write!(formatter, "blocked by filter {rule}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Decision {
+    Allow,
+    Block(BlockReason),
+    /// Load this URL instead.
+    Upgrade(Url),
+    /// Answer locally, for example with an inert stand-in for a tracking script.
+    Respond { content_type: Cow<'static, str>, body: Cow<'static, [u8]> },
+}
+
+/// One rule in the chain. Runs synchronously for every request, so it must be
+/// fast and must not block.
+pub trait RequestPolicy: Send + Sync {
+    fn name(&self) -> &'static str;
+
+    /// Returns `None` to leave the decision to the next policy.
+    fn evaluate(&self, request: &RequestInfo) -> Option<Decision>;
+}
+
+/// Runs policies in order; the first one with an opinion wins.
+#[derive(Default)]
+pub struct PolicyEngine {
+    policies: Vec<Box<dyn RequestPolicy>>,
+    counters: Counters,
+}
+
+impl fmt::Debug for PolicyEngine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<_> = self.policies.iter().map(|policy| policy.name()).collect();
+        formatter
+            .debug_struct("PolicyEngine")
+            .field("policies", &names)
+            .field("counters", &self.counters)
+            .finish()
+    }
+}
+
+impl PolicyEngine {
+    /// The built-in policies, as configured by the user.
+    pub fn from_config(config: &BrowserConfig) -> Self {
+        let mut engine = Self::default();
+        engine.push(HostBlocklist::new(&config.blocked_hosts));
+        engine.push(PrivateNetworkGuard);
+        if config.https_only {
+            engine.push(HttpsUpgrade);
+        }
+        engine
+    }
+
+    /// Adds a policy that runs after the existing ones.
+    pub fn push(&mut self, policy: impl RequestPolicy + 'static) {
+        self.policies.push(Box::new(policy));
+    }
+
+    pub fn decide(&self, request: &RequestInfo) -> Decision {
+        let decided = self
+            .policies
+            .iter()
+            .find_map(|policy| policy.evaluate(request).map(|decision| (policy.name(), decision)));
+        let Some((policy, decision)) = decided else {
+            self.counters.allowed.fetch_add(1, Ordering::Relaxed);
+            return Decision::Allow;
+        };
+        let counter = match decision {
+            Decision::Allow => &self.counters.allowed,
+            Decision::Block(_) | Decision::Respond { .. } => &self.counters.blocked,
+            Decision::Upgrade(_) => &self.counters.upgraded,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        // Hosts only: full URLs do not belong in the device log.
+        tracing::debug!(policy, host = request.url.host_str(), ?request.kind, "request decided");
+        decision
+    }
+
+    pub fn stats(&self) -> PolicyStats {
+        self.counters.snapshot()
+    }
+}
+
+/// Blocks listed hosts and all of their subdomains.
+#[derive(Debug, Default)]
+pub struct HostBlocklist {
+    hosts: HashSet<String>,
+}
+
+impl HostBlocklist {
+    /// Entries are normalised the way URLs are; ones that are not hosts are skipped.
+    pub fn new<S: AsRef<str>>(hosts: impl IntoIterator<Item = S>) -> Self {
+        let hosts = hosts
+            .into_iter()
+            .filter_map(|host| {
+                let host = host.as_ref().trim().trim_start_matches("*.").trim_matches('.');
+                match url::Host::parse(host) {
+                    Ok(parsed) => Some(parsed.to_string()),
+                    Err(error) => {
+                        tracing::warn!(host, %error, "ignoring invalid blocklist entry");
+                        None
+                    },
+                }
+            })
+            .collect();
+        Self { hosts }
+    }
+
+    fn matching(&self, url: &Url) -> Option<&str> {
+        let mut candidate = url.host_str()?.trim_end_matches('.');
+        loop {
+            if let Some(found) = self.hosts.get(candidate) {
+                return Some(found);
+            }
+            // Walking up the labels of an IP address would be meaningless, but
+            // also harmless: no suffix of one is a valid blocklist entry.
+            candidate = candidate.split_once('.')?.1;
+        }
+    }
+}
+
+impl RequestPolicy for HostBlocklist {
+    fn name(&self) -> &'static str {
+        "host-blocklist"
+    }
+
+    fn evaluate(&self, request: &RequestInfo) -> Option<Decision> {
+        self.matching(&request.url)
+            .map(|host| Decision::Block(BlockReason::BlockedHost(host.to_owned())))
+    }
+}
+
+/// Upgrades plain-HTTP requests to HTTPS. Local addresses are exempt because
+/// routers and development servers usually have no certificate.
+#[derive(Debug)]
+pub struct HttpsUpgrade;
+
+impl RequestPolicy for HttpsUpgrade {
+    fn name(&self) -> &'static str {
+        "https-upgrade"
+    }
+
+    fn evaluate(&self, request: &RequestInfo) -> Option<Decision> {
+        if request.url.scheme() != "http" || is_private_network(&request.url) {
+            return None;
+        }
+        let mut upgraded = request.url.clone();
+        upgraded.set_scheme("https").ok()?;
+        Some(Decision::Upgrade(upgraded))
+    }
+}
+
+/// Stops public pages from probing routers, printers and services on this phone.
+///
+/// Only literal addresses and `localhost`/`.local` names are recognised. A public
+/// name that resolves to a private address (DNS rebinding) needs a resolver hook.
+#[derive(Debug)]
+pub struct PrivateNetworkGuard;
+
+impl RequestPolicy for PrivateNetworkGuard {
+    fn name(&self) -> &'static str {
+        "private-network-guard"
+    }
+
+    fn evaluate(&self, request: &RequestInfo) -> Option<Decision> {
+        // Typing or following a link to a local address is the user's choice.
+        if request.kind == ResourceKind::Document {
+            return None;
+        }
+        let page = request.first_party.as_ref()?;
+        let page_is_public = matches!(page.scheme(), "http" | "https") && !is_private_network(page);
+        // A LAN page may use the LAN, but not services on this device.
+        let crosses_boundary = (page_is_public && is_private_network(&request.url)) ||
+            (!is_loopback(page) && is_loopback(&request.url));
+        crosses_boundary.then_some(Decision::Block(BlockReason::PrivateNetwork))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(url: &str) -> RequestInfo {
+        RequestInfo::document(Url::parse(url).unwrap())
+    }
+
+    fn subresource(page: &str, url: &str) -> RequestInfo {
+        RequestInfo {
+            kind: ResourceKind::Fetch,
+            first_party: Some(Url::parse(page).unwrap()),
+            ..request(url)
+        }
+    }
+
+    #[test]
+    fn blocklist_matches_whole_labels_only() {
+        let list = HostBlocklist::new(["Ads.Example", "*.tracker.test", "bücher.example", "a b"]);
+        for blocked in [
+            "https://ads.example/x.js",
+            "https://cdn.ads.example/",
+            "https://ads.example./",
+            "https://tracker.test/",
+            "https://xn--bcher-kva.example/",
+        ] {
+            assert!(list.evaluate(&request(blocked)).is_some(), "{blocked}");
+        }
+        for allowed in ["https://badads.example/", "https://example/", "data:text/plain,ads.example"]
+        {
+            assert!(list.evaluate(&request(allowed)).is_none(), "{allowed}");
+        }
+    }
+
+    #[test]
+    fn https_upgrade_keeps_everything_but_the_scheme() {
+        assert_eq!(
+            HttpsUpgrade.evaluate(&request("http://example.com/a?b=c#d")),
+            Some(Decision::Upgrade(Url::parse("https://example.com/a?b=c#d").unwrap()))
+        );
+        for exempt in
+            ["https://example.com/", "http://localhost:8080/", "http://192.168.0.1/", "about:blank"]
+        {
+            assert_eq!(HttpsUpgrade.evaluate(&request(exempt)), None, "{exempt}");
+        }
+    }
+
+    #[test]
+    fn private_network_boundaries() {
+        let guard = |page, url| PrivateNetworkGuard.evaluate(&subresource(page, url)).is_some();
+        assert!(guard("https://example.com/", "http://192.168.1.1/admin"));
+        assert!(guard("https://example.com/", "http://printer.local/"));
+        assert!(guard("https://example.com/", "http://[::ffff:127.0.0.1]/"));
+        assert!(guard("https://example.com/", "http://[fe80::1]/"));
+        assert!(guard("http://192.168.1.1/", "http://localhost:5555/"));
+        assert!(!guard("http://192.168.1.1/", "http://192.168.1.2/"));
+        assert!(!guard("http://localhost:3000/", "http://127.0.0.1:4000/"));
+        assert!(!guard("https://example.com/", "https://cdn.example.net/"));
+        assert!(PrivateNetworkGuard.evaluate(&request("http://192.168.1.1/")).is_none());
+    }
+
+    #[test]
+    fn first_opinion_wins_and_is_counted() {
+        struct Stub;
+        impl RequestPolicy for Stub {
+            fn name(&self) -> &'static str {
+                "stub"
+            }
+            fn evaluate(&self, request: &RequestInfo) -> Option<Decision> {
+                (request.kind == ResourceKind::Script).then_some(Decision::Respond {
+                    content_type: "text/javascript".into(),
+                    body: Cow::Borrowed(b""),
+                })
+            }
+        }
+        let mut engine = PolicyEngine::from_config(&BrowserConfig {
+            blocked_hosts: vec!["ads.example".into()],
+            ..Default::default()
+        });
+        engine.push(Stub);
+
+        // The blocklist runs before the upgrade, so no request is ever made.
+        assert!(matches!(engine.decide(&request("http://ads.example/")), Decision::Block(_)));
+        assert!(matches!(engine.decide(&request("http://ok.example/")), Decision::Upgrade(_)));
+        assert_eq!(engine.decide(&request("https://ok.example/")), Decision::Allow);
+        let script = RequestInfo {
+            kind: ResourceKind::Script,
+            ..subresource("https://ok.example/", "https://ok.example/x.js")
+        };
+        assert!(matches!(engine.decide(&script), Decision::Respond { .. }));
+        assert_eq!(engine.stats(), PolicyStats { allowed: 1, blocked: 2, upgraded: 1 });
+    }
+
+    #[test]
+    fn https_only_can_be_turned_off() {
+        let engine =
+            PolicyEngine::from_config(&BrowserConfig { https_only: false, ..Default::default() });
+        assert_eq!(engine.decide(&request("http://example.com/")), Decision::Allow);
+    }
+}

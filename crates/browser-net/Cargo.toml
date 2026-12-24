@@ -1,0 +1,16 @@
+[package]
+name = "browser-net"
+description = "Request policy engine, DNS-over-HTTPS configuration and cache helpers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+browser-core = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true
