@@ -43,6 +43,24 @@ pub trait Observer: Send + Sync {
 static OBSERVER: RwLock<Option<Arc<dyn Observer>>> = RwLock::new(None);
 static STATES: RwLock<Option<States>> = RwLock::new(None);
 
+/// Webviews that do not use the global user agent. Few enough to search one by one.
+static USER_AGENTS: RwLock<Vec<(WebViewId, String)>> = RwLock::new(Vec::new());
+
+/// Sets the `User-Agent` header of one webview, or with `None` returns to the global one.
+/// Must be valid in a header.
+pub fn set_user_agent(webview: WebViewId, user_agent: Option<String>) {
+    let mut user_agents = USER_AGENTS.write();
+    user_agents.retain(|(id, _)| *id != webview);
+    user_agents.extend(user_agent.map(|user_agent| (webview, user_agent)));
+}
+
+pub(crate) fn user_agent(webview: Option<WebViewId>) -> Option<String> {
+    let webview = webview?;
+    let user_agents = USER_AGENTS.read();
+    let found = user_agents.iter().find(|(id, _)| *id == webview)?;
+    Some(found.1.clone())
+}
+
 struct States {
     public: Weak<HttpState>,
     private: Weak<HttpState>,

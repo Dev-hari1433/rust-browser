@@ -14,7 +14,7 @@ content-security-policy = "0.9"
 dpi = "0.1"
 euclid = "0.22"
 http = "1"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 serde_json = { workspace = true }
 servo = { workspace = true, features = [
     "aws-lc-rs",
@@ -24,6 +24,9 @@ servo = { workspace = true, features = [
     "js_jit",
     "webgl",
 ] }
+# Our patched copies, for the hooks that Servo's embedding API lacks.
+net = { package = "servo-net", version = "=0.9.0" }
+storage = { package = "servo-storage", version = "=0.9.0" }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
@@ -34,8 +37,13 @@ ndk-sys = "0.6"
 raw-window-handle = "0.6"
 
 [dev-dependencies]
+adblock = { version = "0.14", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
 
 # Has its own `main`, see there.
 [[test]]

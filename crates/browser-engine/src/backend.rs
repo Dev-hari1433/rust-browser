@@ -4,12 +4,14 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use browser_core::{TabId, TabIdAllocator};
-use browser_net::PolicyEngine;
+use browser_core::{ExternalLink, Security, TabId, TabIdAllocator};
+use browser_net::{ContentBlocker, PolicyEngine};
 use image::RgbaImage;
 use thiserror::Error;
 use url::Url;
 
+use crate::accessibility::{AccessibilityAction, AccessibleNode};
+use crate::prompts::{Prompt, PromptAnswer, PromptId};
 use crate::surface::SurfaceTarget;
 
 #[derive(Debug, Error)]
@@ -36,6 +38,11 @@ pub struct EngineOptions {
     /// Private directory for cookies, storage and other profile data.
     pub data_dir: PathBuf,
     pub policy: Arc<PolicyEngine>,
+    /// Hides what the ads leave behind. Blocking requests is up to `policy`.
+    pub blocker: ContentBlocker,
+    /// Every connection goes through this HTTP proxy. Without it, Servo connects by
+    /// itself and looks names up with the system.
+    pub proxy_uri: Option<String>,
     pub global_privacy_control: bool,
     /// Shared with the session so pop-ups can be named synchronously.
     pub tab_ids: TabIdAllocator,
@@ -62,6 +69,31 @@ pub enum EditKey {
     Down,
 }
 
+/// How a page is shown. Applied by [`EngineCommand::Load`] before the page loads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageOptions {
+    /// Keep everything in memory, apart from the normal pages. Cannot change later.
+    pub private: bool,
+    /// 1.0 is the normal size.
+    pub zoom: f32,
+    /// Ask for the pages made for computers.
+    pub desktop: bool,
+}
+
+impl Default for PageOptions {
+    fn default() -> Self {
+        Self { private: false, zoom: 1.0, desktop: false }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Position {
+    pub latitude: f64,
+    pub longitude: f64,
+    /// In metres.
+    pub accuracy: f64,
+}
+
 type Reply<T> = Box<dyn FnOnce(Result<T, EngineError>) + Send>;
 
 pub enum EngineCommand {
@@ -81,12 +113,15 @@ pub enum EngineCommand {
     Load {
         tab: TabId,
         url: Url,
+        options: PageOptions,
     },
     Reload(TabId),
     Stop(TabId),
     GoBack(TabId),
     GoForward(TabId),
     ActivateTab(Option<TabId>),
+    /// Drops the page. A later `Load` of the same tab makes a new one, without the
+    /// history of the old.
     CloseTab(TabId),
     /// Raw touch input in surface pixels. Scrolling, flinging, tapping and
     /// pinching are all recognised by the engine from this stream.
@@ -98,7 +133,61 @@ pub enum EngineCommand {
     },
     InsertText(String),
     PressKey(EditKey),
+    /// The long press of a finger, in surface pixels. May lead to a context menu.
+    LongPress {
+        x: f32,
+        y: f32,
+    },
+    AnswerPrompt {
+        id: PromptId,
+        answer: PromptAnswer,
+    },
+    /// Takes effect at once.
+    SetZoom {
+        tab: TabId,
+        zoom: f32,
+    },
+    /// Takes full effect when the page is loaded again.
+    SetDesktopMode {
+        tab: TabId,
+        enabled: bool,
+    },
+    /// What pages are told that ask for a dark or light system.
+    SetDarkTheme(bool),
+    /// Searches the active page. An empty text ends the search.
+    Find(String),
+    FindNext {
+        forward: bool,
+    },
+    /// Replies with the HTML of the active page as it is now.
+    ReadPage {
+        reply: Reply<String>,
+    },
+    /// Loads the page again, but shows this document in its place.
+    ShowReader {
+        tab: TabId,
+        html: String,
+    },
+    /// Replies with a JPEG of the active page.
+    Thumbnail {
+        max_width: u32,
+        reply: Reply<Vec<u8>>,
+    },
+    ProvidePosition(Result<Position, String>),
+    SetAccessibility(bool),
+    AccessibilityAction {
+        node: u32,
+        action: AccessibilityAction,
+    },
+    /// Replies with the value of the `Cookie` header for a request.
+    Cookies {
+        url: Url,
+        private: bool,
+        reply: Reply<Option<String>>,
+    },
     ClearBrowsingData,
+    /// Forgets what the private pages left in memory, once all of them are closed.
+    ClearPrivateData,
     /// Runs a script in the active page and replies with its result as text.
     Evaluate {
         script: String,
@@ -128,7 +217,22 @@ impl fmt::Debug for EngineCommand {
             Self::Touch { .. } => "Touch",
             Self::InsertText(_) => "InsertText",
             Self::PressKey(_) => "PressKey",
+            Self::LongPress { .. } => "LongPress",
+            Self::AnswerPrompt { .. } => "AnswerPrompt",
+            Self::SetZoom { .. } => "SetZoom",
+            Self::SetDesktopMode { .. } => "SetDesktopMode",
+            Self::SetDarkTheme(_) => "SetDarkTheme",
+            Self::Find(_) => "Find",
+            Self::FindNext { .. } => "FindNext",
+            Self::ReadPage { .. } => "ReadPage",
+            Self::ShowReader { .. } => "ShowReader",
+            Self::Thumbnail { .. } => "Thumbnail",
+            Self::ProvidePosition(_) => "ProvidePosition",
+            Self::SetAccessibility(_) => "SetAccessibility",
+            Self::AccessibilityAction { .. } => "AccessibilityAction",
+            Self::Cookies { .. } => "Cookies",
             Self::ClearBrowsingData => "ClearBrowsingData",
+            Self::ClearPrivateData => "ClearPrivateData",
             Self::Evaluate { .. } => "Evaluate",
             Self::Capture { .. } => "Capture",
         })
@@ -184,6 +288,52 @@ pub enum EngineEvent {
         tab: TabId,
         reason: String,
     },
+    SecurityChanged {
+        tab: TabId,
+        security: Security,
+    },
+    /// Only the active page can ask; others get the answer a dismissal would give.
+    Prompt {
+        tab: TabId,
+        id: PromptId,
+        prompt: Prompt,
+    },
+    /// The page no longer needs the answer.
+    PromptDismissed {
+        id: PromptId,
+    },
+    /// The active page wants to open another app. The navigation did not happen.
+    ExternalLink {
+        tab: TabId,
+        link: ExternalLink,
+    },
+    /// The server sent a file instead of a page. It has not been downloaded.
+    DownloadRequested {
+        tab: TabId,
+        url: Url,
+        file_name: String,
+        mime: Option<String>,
+    },
+    /// `current` counts from 1 and is 0 if nothing was found.
+    FindResult {
+        tab: TabId,
+        current: u32,
+        total: u32,
+    },
+    /// Whether a finger that was just put down and moves down has nothing to scroll.
+    PageAtTop(bool),
+    ClipboardWrite(String),
+    /// The user allowed the page to read the clipboard; answer the prompt of this id
+    /// with its text.
+    ClipboardWanted {
+        id: PromptId,
+    },
+    /// Send positions until [`Self::PositionNotWanted`].
+    PositionWanted {
+        high_accuracy: bool,
+    },
+    PositionNotWanted,
+    AccessibilityTree(Vec<AccessibleNode>),
     KeyboardRequested {
         tab: TabId,
         multiline: bool,

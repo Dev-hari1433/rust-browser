@@ -431,9 +431,7 @@ impl RegistryEngine for SqliteEngine {
     ) -> Result<(PathBuf, bool), ClientStorageErrorr<Self::Error>> {
         // An engine in memory has nowhere to put databases.
         if self.base_dir.as_os_str().is_empty() {
-            return Err(ClientStorageErrorr::DirectoryCreationFailed(
-                std::io::ErrorKind::Unsupported.into(),
-            ));
+            return Err(ClientStorageErrorr::DirectoryCreationFailed);
         }
         let tx = self.connection.transaction()?;
 

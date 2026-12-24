@@ -1,28 +1,53 @@
-<html>
+<!DOCTYPE html>
+<html lang="en">
 <head>
-<title>Certificate error</title>
+<meta charset="utf-8">
+<title>Connection not private</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark}
+body{margin:0;font:16px/1.5 Roboto,"Noto Sans",sans-serif;background:#fff;color:#1f1f1f}
+main{max-width:34em;margin:0 auto;padding:18vh 24px 48px}
+h1{font-size:24px;line-height:1.3;font-weight:500;margin:0 0 12px}
+p{margin:0 0 16px;overflow-wrap:anywhere}
+.detail{color:#5f6368;font-size:14px}
+button{display:block;box-sizing:border-box;width:100%;min-height:48px;margin:0 0 12px;padding:10px 24px;border:1px solid #747775;border-radius:24px;background:transparent;color:inherit;font:inherit;font-weight:500}
+button.main{background:#0b57d0;border-color:#0b57d0;color:#fff}
+@media (prefers-color-scheme:dark){body{background:#131314;color:#e3e3e3}.detail{color:#a8abb0}button{border-color:#8e918f}button.main{background:#a8c7fa;border-color:#a8c7fa;color:#062e6f}}
+</style>
 </head>
 <body>
-  <p>${reason}</p>
-  <button id="leave" onclick="history.back()">Go back (recommended)</button>
-  <button id="allow">Allow certificate temporarily</button>
-  <div style="word-break: break-all; font-family: monospace" id="bytes">${bytes}</div>
-  <script>
-    let bytes = document.getElementById('bytes').textContent;
-    let button = document.getElementById('allow');
-    let exitButton = document.getElementById('leave');
-    if (bytes.length) {
-        button.onclick = function() {
-            let xhr = new XMLHttpRequest();
-            xhr.open('POST', 'chrome:allowcert');
-            xhr.onloadend = function() {
-                location.reload(true);
-            };
-            xhr.send("${secret}&${bytes}");
-        };
-    } else {
-        button.style.display = "none";
-    }
-  </script>
+<main>
+  <h1>This connection is not private</h1>
+  <p>Someone could be pretending to be <b id="host"></b> to read or change what you send, such as passwords or messages.</p>
+  <p id="reason">${reason}</p>
+  <button id="leave" class="main">Go back (recommended)</button>
+  <button id="more">More options</button>
+  <div id="risk" style="display:none">
+    <p class="detail">Tap the warning sign next to the address to look at the certificate. If you continue, it is accepted for this site until the browser is closed.</p>
+    <button id="allow">Continue anyway (unsafe)</button>
+  </div>
+</main>
+<div id="bytes" style="display:none">${bytes}</div>
+<script>
+  const element = (id) => document.getElementById(id);
+  const bytes = element('bytes').textContent;
+  element('host').textContent = location.hostname;
+  element('leave').onclick = () => {
+    if (history.length > 1) history.back();
+    else location.replace('about:blank');
+  };
+  element('more').onclick = () => {
+    element('more').style.display = 'none';
+    element('risk').style.display = 'block';
+  };
+  if (!bytes) element('allow').style.display = 'none';
+  element('allow').onclick = () => {
+    const request = new XMLHttpRequest();
+    request.open('POST', 'chrome:allowcert');
+    request.onloadend = () => location.reload(true);
+    request.send('${secret}&' + bytes);
+  };
+</script>
 </body>
 </html>

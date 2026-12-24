@@ -700,6 +700,7 @@ dependencies = [
 name = "browser-engine"
 version = "0.1.0"
 dependencies = [
+ "adblock",
  "browser-core",
  "browser-net",
  "content-security-policy",
@@ -711,10 +712,15 @@ dependencies = [
  "ndk",
  "ndk-sys",
  "raw-window-handle",
+ "rcgen",
+ "rustls",
  "serde_json",
  "servo",
+ "servo-net",
+ "servo-storage",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "url",
 ]

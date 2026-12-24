@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use browser_core::{BrowserConfig, TabId, TabIdAllocator, Url};
+use browser_core::{BrowserConfig, DohMode, Security, TabId, TabIdAllocator, Url};
 use browser_engine::{
-    EditKey, EngineCommand, EngineError, EngineEvent, EngineHandle, EngineOptions, LoadPhase,
-    RgbaImage, SurfaceTarget, TouchPhase,
+    AccessibilityAction, AccessibleRole, EditKey, EngineCommand, EngineError, EngineEvent,
+    EngineHandle, EngineOptions, LoadPhase, PageOptions, Permission, Position, Prompt,
+    PromptAnswer, PromptId, RgbaImage, SurfaceTarget, TouchPhase,
 };
-use browser_net::PolicyEngine;
+use browser_net::{ContentBlocker, DohConfig, PolicyEngine, ProxyServer, Resolver, tls_config};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const WIDTH: u32 = 400;
@@ -37,8 +38,48 @@ fn page(path: &str) -> Option<&'static str> {
              <button style='position:absolute;left:0;top:200px;width:200px;height:80px' \
              onclick=\"window.open('/blue')\">pop up</button>"
         }
+        "/controls" => {
+            "<!doctype html><title>Controls</title><style>\
+             body{margin:0}body>*{position:absolute;left:0;width:200px;height:60px}</style>\
+             <select id=choice style='top:0'><option>One<optgroup label=More><option>Two\
+             <option disabled>Three</optgroup></select>\
+             <input id=file type=file accept='.txt' style='top:100px'>\
+             <a href='/blue#link' style='top:200px'>A link</a>\
+             <a href='tel:+123' style='top:300px'>Call</a>\
+             <a href='/file' style='top:400px'>File</a>"
+        }
+        "/article" => {
+            "<!doctype html><title>Article</title><style>.sponsored-box,#x{height:50px}</style>\
+             <h1>Needles</h1><p>A <b>nee</b>dle in the hay, a second needle.</p>\
+             <p style='display:none'>hidden needle</p><div class=sponsored-box>Buy!</div>\
+             <div class=built-in-ad>Ad</div><div style='height:5000px'></div>\
+             <p id=last>The last Needle</p>"
+        }
+        "/agent" => "<!doctype html><title>Agent</title><p>Agent",
         _ => return None,
     })
+}
+
+fn special(path: &str, head: &str) -> Option<String> {
+    let (headers, body) = match path {
+        "/file" => {
+            ("Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+              Content-Type: application/pdf\r\n", "%PDF")
+        }
+        "/login" => ("Content-Type: text/html\r\nSet-Cookie: id=7; Max-Age=600\r\n",
+            "<!doctype html><title>Login</title>"),
+        "/secret" if !head.contains("Authorization: Basic dTpw") && !head.contains("authorization: Basic dTpw") => {
+            let answer = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n";
+            return Some(answer.to_owned());
+        }
+        "/secret" => ("Content-Type: text/html\r\n", "<!doctype html><title>Secret</title>"),
+        _ => return None,
+    };
+    let length = body.len();
+    Some(format!(
+        "HTTP/1.1 200 OK\r\n{headers}Content-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+    ))
 }
 
 /// Serves `page` and records the path of every request.
@@ -53,8 +94,20 @@ fn serve() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
             thread::spawn(move || {
                 let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
                 let Some(Ok(request)) = lines.next() else { return };
-                while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
+                let head: Vec<_> = lines
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .collect();
+                let head = head.join("\n");
                 let path = request.split(' ').nth(1).unwrap_or("/").to_owned();
+                if let Some(answer) = special(&path, &head) {
+                    log.lock().unwrap().push(path);
+                    let _ = stream.write_all(answer.as_bytes());
+                    return;
+                }
+                if path == "/agent" {
+                    log.lock().unwrap().push(head);
+                }
                 let (status, body) = match page(&path) {
                     Some(body) => ("200 OK", body),
                     None => ("404 Not Found", "missing"),
@@ -70,6 +123,11 @@ fn serve() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
         }
     });
     (address, requests)
+}
+
+fn rules() -> adblock::Engine {
+    let rules = "127.0.0.1##.built-in-ad\n##.sponsored-box";
+    adblock::Engine::new_with_list_text(rules)
 }
 
 struct Browser {
@@ -148,6 +206,63 @@ impl Browser {
         self.touch(TouchPhase::Up, x, y);
     }
 
+    fn load(&self, tab: TabId, url: Url, options: PageOptions) {
+        self.send(EngineCommand::Load { tab, url, options });
+    }
+
+    /// Loads a page whose title is known, and waits until it can be used.
+    fn open(&self, tab: TabId, url: Url, title: &str) {
+        self.load(tab, url, PageOptions::default());
+        self.wait_ready(tab, title);
+    }
+
+    fn wait_ready(&self, tab: TabId, title: &str) {
+        self.wait_for(title, |event| {
+            matches!(event, EngineEvent::TitleChanged { tab: changed, title: Some(new) }
+                if *changed == tab && new == title)
+        });
+        self.wait_loaded(tab);
+        // Taps are ignored until the new page has been drawn.
+        self.capture();
+        thread::sleep(Duration::from_millis(300));
+    }
+
+    fn prompt(&self) -> (PromptId, Prompt) {
+        match self.wait_for("a prompt", |event| matches!(event, EngineEvent::Prompt { .. })) {
+            EngineEvent::Prompt { id, prompt, .. } => (id, prompt),
+            _ => unreachable!(),
+        }
+    }
+
+    fn answer(&self, id: PromptId, answer: PromptAnswer) {
+        self.send(EngineCommand::AnswerPrompt { id, answer });
+    }
+
+    /// Runs a script without waiting for it, as a prompt may block it.
+    fn start(&self, script: &str) {
+        let script = format!("setTimeout(() => {{ {script} }}, 0)");
+        self.send(EngineCommand::Evaluate { script, reply: Box::new(|_| {}) });
+    }
+
+    fn wait_until(&self, script: &str, expected: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let found = self.evaluate(script);
+            if found.as_deref().is_ok_and(|found| found == expected) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{script} is {found:?}, not {expected:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn find_result(&self) -> (u32, u32) {
+        match self.wait_for("matches", |event| matches!(event, EngineEvent::FindResult { .. })) {
+            EngineEvent::FindResult { current, total, .. } => (current, total),
+            _ => unreachable!(),
+        }
+    }
+
     fn attach(&self, width: u32, height: u32) {
         let target = SurfaceTarget::Headless { width, height };
         self.send(EngineCommand::AttachSurface { target, density: 1.0 });
@@ -174,9 +289,16 @@ fn browses_with_servo() {
     let config = BrowserConfig { blocked_hosts: vec!["blocked.test".into()], ..Default::default() };
     let profile = tempfile::tempdir().unwrap();
     let tab_ids = TabIdAllocator::default();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let resolver = Resolver::new(DohConfig::new(DohMode::Off, "https://dns.test/").unwrap(), tls_config([]).unwrap());
+    let proxy = runtime.block_on(ProxyServer::start(resolver)).unwrap();
+    let blocker = ContentBlocker::new();
+    blocker.install(rules());
     let options = || EngineOptions {
         data_dir: profile.path().to_owned(),
         policy: Arc::new(PolicyEngine::from_config(&config)),
+        blocker: blocker.clone(),
+        proxy_uri: Some(proxy.uri()),
         global_privacy_control: true,
         tab_ids: tab_ids.clone(),
     };
@@ -196,7 +318,7 @@ fn browses_with_servo() {
     // A page requested before the surface exists loads once it does.
     let tab = tab_ids.next_id();
     browser.send(EngineCommand::ActivateTab(Some(tab)));
-    browser.send(EngineCommand::Load { tab, url: url("/red") });
+    browser.send(EngineCommand::Load { tab, url: url("/red"), options: PageOptions::default() });
     browser.attach(WIDTH, HEIGHT);
     browser.wait_for("the title", |event| {
         *event == EngineEvent::TitleChanged { tab, title: Some("Red".into()) }
@@ -274,7 +396,7 @@ fn browses_with_servo() {
     });
 
     // Typing into a field through the soft keyboard.
-    browser.send(EngineCommand::Load { tab, url: url("/form") });
+    browser.send(EngineCommand::Load { tab, url: url("/form"), options: PageOptions::default() });
     browser.wait_for("the form", |event| {
         *event == EngineEvent::TitleChanged { tab, title: Some("Form".into()) }
     });
@@ -306,6 +428,16 @@ fn browses_with_servo() {
     browser.send(EngineCommand::CloseTab(popup));
     browser.wait_for_color([255, 255, 255, 255]);
 
+    prompts_reach_the_user(&browser, tab, &url);
+    links_and_files_leave_the_browser(&browser, tab, &url);
+    page_tools_work(&browser, tab, &url, &requests);
+    private_tabs_are_kept_apart(&browser, tab, tab_ids.next_id(), &url);
+    a_bad_certificate_needs_consent(&browser, tab);
+    a_screen_reader_can_use_the_page(&browser, tab, &url);
+
+    let frames = browser_engine::performance();
+    assert!(frames.frames > 0 && frames.first_frame.is_some());
+
     browser.send(EngineCommand::ClearBrowsingData);
     assert_eq!(browser.evaluate("1 + 1").unwrap(), "2");
     browser.engine.shut_down();
@@ -313,5 +445,308 @@ fn browses_with_servo() {
     while browser.engine.send(EngineCommand::DetachSurface).is_ok() {
         assert!(Instant::now() < deadline, "the engine did not shut down");
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn prompts_reach_the_user(browser: &Browser, tab: TabId, url: &dyn Fn(&str) -> Url) {
+    browser.open(tab, url("/controls"), "Controls");
+    browser.start("alert('Hi'); window.said = [confirm('Sure?'), confirm('No?'), prompt('Name', 'x')].join()");
+    let (id, prompt) = browser.prompt();
+    assert_eq!(prompt, Prompt::Alert { message: "Hi".into() });
+    browser.answer(id, PromptAnswer::Accept);
+    let (id, prompt) = browser.prompt();
+    assert_eq!(prompt, Prompt::Confirm { message: "Sure?".into() });
+    browser.answer(id, PromptAnswer::Accept);
+    let (id, _) = browser.prompt();
+    browser.answer(id, PromptAnswer::Dismiss);
+    let (id, prompt) = browser.prompt();
+    assert_eq!(prompt, Prompt::Input { message: "Name".into(), default: "x".into() });
+    browser.answer(id, PromptAnswer::Text("Ann".into()));
+    // Answering twice changes nothing.
+    browser.answer(id, PromptAnswer::Text("Bob".into()));
+    browser.wait_until("window.said", "true,false,Ann");
+
+    browser.tap(100.0, 30.0);
+    let (id, prompt) = browser.prompt();
+    let Prompt::Select { options, selected, multiple: false } = prompt else {
+        panic!("{prompt:?}");
+    };
+    let labels: Vec<_> = options
+        .iter()
+        .map(|option| (option.label.as_str(), option.group.as_deref(), option.disabled))
+        .collect();
+    let expected = [("One", None, false), ("Two", Some("More"), false), ("Three", Some("More"), true)];
+    assert_eq!(labels, expected);
+    assert_eq!(selected, [options[0].id]);
+    browser.answer(id, PromptAnswer::Options(vec![options[1].id]));
+    browser.wait_until("choice.value", "Two");
+
+    let upload = tempfile::Builder::new().suffix(".txt").tempfile().unwrap();
+    std::fs::write(upload.path(), "content").unwrap();
+    browser.tap(50.0, 130.0);
+    let (id, prompt) = browser.prompt();
+    assert_eq!(prompt, Prompt::File { extensions: vec!["txt".into()], multiple: false });
+    browser.answer(id, PromptAnswer::Files(vec![upload.path().to_owned()]));
+    browser.wait_until("file.files.length && file.files[0].size", "7");
+
+    browser.send(EngineCommand::LongPress { x: 20.0, y: 210.0 });
+    let (id, prompt) = browser.prompt();
+    let Prompt::ContextMenu { link, .. } = prompt else { panic!("{prompt:?}") };
+    assert_eq!(link, Some(url("/blue#link")));
+    browser.answer(id, PromptAnswer::Dismiss);
+    assert_eq!(browser.evaluate("document.title").unwrap(), "Controls");
+
+    browser.start(
+        "navigator.geolocation.getCurrentPosition(at => window.at = at.coords.latitude, \
+         error => window.at = 'error ' + error.code)",
+    );
+    let (id, prompt) = browser.prompt();
+    assert_eq!(prompt, Prompt::Permission(Permission::Geolocation));
+    browser.answer(id, PromptAnswer::Allow(true));
+    browser.wait_for("the wish for a position", |event| {
+        matches!(event, EngineEvent::PositionWanted { .. })
+    });
+    let position = Position { latitude: 12.5, longitude: 77.5, accuracy: 10.0 };
+    browser.send(EngineCommand::ProvidePosition(Ok(position)));
+    browser.wait_for("the end of it", |event| *event == EngineEvent::PositionNotWanted);
+    browser.wait_until("window.at", "12.5");
+
+    browser.start("alert('forgotten')");
+    let (id, _) = browser.prompt();
+    browser.send(EngineCommand::ActivateTab(None));
+    browser.wait_for("the withdrawal", |event| *event == EngineEvent::PromptDismissed { id });
+    browser.send(EngineCommand::ActivateTab(Some(tab)));
+
+    browser.load(tab, url("/secret"), PageOptions::default());
+    let (id, prompt) = browser.prompt();
+    assert_eq!(prompt, Prompt::SignIn { host: "127.0.0.1".into() });
+    browser.answer(id, PromptAnswer::SignIn { user: "u".into(), password: "p".into() });
+    browser.wait_ready(tab, "Secret");
+}
+
+fn links_and_files_leave_the_browser(browser: &Browser, tab: TabId, url: &dyn Fn(&str) -> Url) {
+    browser.open(tab, url("/controls"), "Controls");
+    browser.tap(20.0, 310.0);
+    let event =
+        browser.wait_for("the link", |event| matches!(event, EngineEvent::ExternalLink { .. }));
+    let EngineEvent::ExternalLink { link, .. } = event else { unreachable!() };
+    assert_eq!(link.url.as_str(), "tel:+123");
+
+    browser.tap(20.0, 410.0);
+    let event = browser
+        .wait_for("the file", |event| matches!(event, EngineEvent::DownloadRequested { .. }));
+    assert_eq!(
+        event,
+        EngineEvent::DownloadRequested {
+            tab,
+            url: url("/file"),
+            file_name: "report.pdf".into(),
+            mime: Some("application/pdf".into()),
+        }
+    );
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(browser.evaluate("document.title").unwrap(), "Controls");
+}
+
+fn page_tools_work(
+    browser: &Browser,
+    tab: TabId,
+    url: &dyn Fn(&str) -> Url,
+    requests: &Mutex<Vec<String>>,
+) {
+    browser.open(tab, url("/article"), "Article");
+    browser.wait_until("getComputedStyle(document.querySelector('.built-in-ad')).display", "none");
+    browser.wait_until("getComputedStyle(document.querySelector('.sponsored-box')).display", "none");
+
+    browser.send(EngineCommand::Find("needle".into()));
+    assert_eq!(browser.find_result(), (1, 4));
+    browser.send(EngineCommand::FindNext { forward: false });
+    assert_eq!(browser.find_result(), (4, 4));
+    browser.wait_until("scrollY > 4000", "true");
+    browser.touch(TouchPhase::Down, 200.0, 300.0);
+    browser.wait_for("no pull to refresh", |event| *event == EngineEvent::PageAtTop(false));
+    browser.touch(TouchPhase::Cancel, 200.0, 300.0);
+    browser.send(EngineCommand::FindNext { forward: true });
+    assert_eq!(browser.find_result(), (1, 4));
+    browser.wait_until("scrollY", "0");
+    browser.touch(TouchPhase::Down, 200.0, 300.0);
+    browser.wait_for("pull to refresh", |event| *event == EngineEvent::PageAtTop(true));
+    browser.touch(TouchPhase::Cancel, 200.0, 300.0);
+    browser.send(EngineCommand::Find("no such text".into()));
+    assert_eq!(browser.find_result(), (0, 0));
+    browser.send(EngineCommand::Find(String::new()));
+    assert_eq!(browser.find_result(), (0, 0));
+
+    browser.send(EngineCommand::SetZoom { tab, zoom: 2.0 });
+    browser.wait_until("innerWidth", "200");
+    browser.send(EngineCommand::SetZoom { tab, zoom: 1.0 });
+    browser.wait_until("innerWidth", "400");
+
+    let (sender, receiver) = mpsc::channel();
+    let reply = Box::new(move |jpeg| sender.send(jpeg).unwrap());
+    browser.send(EngineCommand::Thumbnail { max_width: 200, reply });
+    let jpeg = receiver.recv_timeout(TIMEOUT).unwrap().unwrap();
+    assert!(jpeg.starts_with(&[0xff, 0xd8]) && jpeg.len() > 500);
+
+    let (sender, receiver) = mpsc::channel();
+    let reply = Box::new(move |html| sender.send(html).unwrap());
+    browser.send(EngineCommand::ReadPage { reply });
+    let html = receiver.recv_timeout(TIMEOUT).unwrap().unwrap();
+    assert!(html.contains("The last Needle"));
+    let html = "<!doctype html><title>Reader</title><p>Plain".to_owned();
+    browser.send(EngineCommand::ShowReader { tab, html });
+    browser.wait_ready(tab, "Reader");
+    assert_eq!(browser.evaluate("location.pathname").unwrap(), "/article");
+    browser.send(EngineCommand::Reload(tab));
+    browser.wait_ready(tab, "Article");
+
+    let desktop = PageOptions { desktop: true, ..Default::default() };
+    browser.load(tab, url("/agent"), desktop);
+    browser.wait_ready(tab, "Agent");
+    browser.wait_until("innerWidth > 970 && innerWidth < 990", "true");
+    let agent = browser.evaluate("navigator.userAgent").unwrap();
+    assert!(agent.contains("X11; Linux x86_64"), "{agent}");
+    let sent = requests.lock().unwrap().iter().rev().find(|head| head.contains("gent: ")).cloned();
+    assert!(sent.as_ref().unwrap().contains(&agent), "{sent:?}");
+    browser.send(EngineCommand::SetDesktopMode { tab, enabled: false });
+    browser.wait_until("innerWidth", "400");
+
+    // Scripts connect through the proxy as well, which refuses what is not on offer.
+    browser.start(
+        "const socket = new WebSocket('ws://127.0.0.1:1/'); \
+         socket.onerror = () => window.socket = 'failed'",
+    );
+    browser.wait_until("window.socket", "failed");
+}
+
+fn private_tabs_are_kept_apart(
+    browser: &Browser,
+    tab: TabId,
+    private: TabId,
+    url: &dyn Fn(&str) -> Url,
+) {
+    let cookies = |private| {
+        let (sender, receiver) = mpsc::channel();
+        let reply = Box::new(move |cookies| sender.send(cookies).unwrap());
+        browser.send(EngineCommand::Cookies { url: url("/login"), private, reply });
+        receiver.recv_timeout(TIMEOUT).unwrap().unwrap()
+    };
+    browser.open(tab, url("/login"), "Login");
+    browser.evaluate("localStorage.setItem('from', 'normal')").unwrap();
+    assert_eq!(cookies(false).as_deref(), Some("id=7"));
+    assert_eq!(cookies(true), None);
+
+    let options = PageOptions { private: true, ..Default::default() };
+    browser.send(EngineCommand::ActivateTab(Some(private)));
+    browser.load(private, url("/agent"), options);
+    browser.wait_ready(private, "Agent");
+    assert_eq!(browser.evaluate("document.cookie").unwrap(), "");
+    assert_eq!(browser.evaluate("String(localStorage.getItem('from'))").unwrap(), "null");
+    browser.evaluate("localStorage.setItem('from', 'private')").unwrap();
+    browser.evaluate("document.cookie = 'who=me; max-age=600'").unwrap();
+    browser.wait_until("document.cookie", "who=me");
+    assert_eq!(cookies(true).as_deref(), Some("who=me"));
+
+    browser.send(EngineCommand::ActivateTab(Some(tab)));
+    browser.send(EngineCommand::CloseTab(private));
+    browser.send(EngineCommand::ClearPrivateData);
+    assert_eq!(cookies(true), None);
+    assert_eq!(browser.evaluate("localStorage.getItem('from')").unwrap(), "normal");
+
+    browser.send(EngineCommand::ActivateTab(Some(private)));
+    browser.load(private, url("/agent"), options);
+    browser.wait_ready(private, "Agent");
+    assert_eq!(browser.evaluate("String(localStorage.getItem('from'))").unwrap(), "null");
+    browser.send(EngineCommand::ActivateTab(Some(tab)));
+    browser.send(EngineCommand::CloseTab(private));
+}
+
+/// An HTTPS server whose certificate nobody vouches for.
+fn serve_untrusted() -> SocketAddr {
+    let issued = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![issued.cert.der().clone()], key.into())
+        .unwrap();
+    let config = Arc::new(config);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (stream, config) = (stream.unwrap(), config.clone());
+            thread::spawn(move || {
+                let connection = rustls::ServerConnection::new(config).unwrap();
+                let mut stream = BufReader::new(rustls::StreamOwned::new(connection, stream));
+                loop {
+                    let mut line = String::new();
+                    match stream.read_line(&mut line) {
+                        Ok(0) | Err(_) => return,
+                        Ok(_) if line == "\r\n" => break,
+                        Ok(_) => {}
+                    }
+                }
+                let body = "<!doctype html><title>Accepted</title>";
+                let _ = write!(
+                    stream.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.get_mut().flush();
+            });
+        }
+    });
+    address
+}
+
+fn a_bad_certificate_needs_consent(browser: &Browser, tab: TabId) {
+    let port = serve_untrusted().port();
+    let url = Url::parse(&format!("https://localhost:{port}/")).unwrap();
+    browser.load(tab, url, PageOptions::default());
+    browser.wait_for("the certificate error", |event| {
+        *event == EngineEvent::SecurityChanged { tab, security: Security::CertificateError }
+    });
+    browser.wait_until("document.title", "Connection not private");
+    let reason = browser.evaluate("document.getElementById('reason').textContent").unwrap();
+    assert!(reason.contains("authority"), "{reason}");
+    save(&browser.capture(), "certificate.png");
+    browser.evaluate("document.getElementById('allow').click()").unwrap();
+    browser.wait_for("the exception", |event| {
+        *event == EngineEvent::SecurityChanged { tab, security: Security::CertificateBypassed }
+    });
+    browser.wait_until("document.title", "Accepted");
+}
+
+fn a_screen_reader_can_use_the_page(browser: &Browser, tab: TabId, url: &dyn Fn(&str) -> Url) {
+    browser.send(EngineCommand::SetAccessibility(true));
+    browser.open(tab, url("/controls"), "Controls");
+    // Asking again resends the whole tree, whatever was skipped above.
+    browser.send(EngineCommand::SetAccessibility(false));
+    browser.send(EngineCommand::SetAccessibility(true));
+    let has_link = |event: &EngineEvent| {
+        matches!(event, EngineEvent::AccessibilityTree(nodes)
+            if nodes.iter().any(|node| node.label == "A link"))
+    };
+    let EngineEvent::AccessibilityTree(nodes) = browser.wait_for("the tree", has_link) else {
+        unreachable!()
+    };
+    let link = nodes.iter().find(|node| node.label == "A link").unwrap();
+    assert_eq!((link.role, link.clickable), (AccessibleRole::Link, true));
+    assert_eq!(link.bounds, [0, 200, 200, 260]);
+    assert!(nodes.iter().any(|node| node.role == AccessibleRole::ComboBox), "{nodes:#?}");
+    let action = AccessibilityAction::Click;
+    browser.send(EngineCommand::AccessibilityAction { node: link.id, action });
+    browser.wait_until("location.hash", "#link");
+    browser.send(EngineCommand::SetAccessibility(false));
+}
+
+/// Keeps a picture for a person to look at, if they asked for it.
+fn save(image: &RgbaImage, name: &str) {
+    if let Some(directory) = std::env::var_os("SCREENSHOTS") {
+        image.save(std::path::Path::new(&directory).join(name)).unwrap();
     }
 }

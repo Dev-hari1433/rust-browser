@@ -1,322 +1,93 @@
 //! [`RenderBackend`] implemented with Servo.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
-use browser_core::{TabId, TabIdAllocator};
-use browser_net::{BlockReason, Decision, PolicyEngine, RequestInfo, ResourceKind};
-use content_security_policy::Destination;
+use browser_core::TabId;
+use browser_net::{Decision, RequestInfo};
 use dpi::PhysicalSize;
-use euclid::Scale;
-use http::header::{CONTENT_TYPE, HeaderValue};
-use http::{HeaderMap, StatusCode};
+use image::codecs::jpeg::JpegEncoder;
+use net::browser_hooks;
+use servo::accesskit::{Action, ActionRequest};
 use servo::{
-    CreateNewWebViewRequest, DeviceIntRect, DevicePoint, EmbedderControl, EmbedderControlId,
-    ImeEvent, InputEvent, JSValue, Key, KeyState, KeyboardEvent, LoadStatus, NamedKey,
-    NavigationRequest, Opts, Preferences, RenderingContext, Servo, ServoBuilder, ServoDelegate,
-    ServoError, StorageType, TouchEvent, TouchEventType, TouchId, TouchPointerType,
-    UserContentManager, UserScript, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
-    WebViewDelegate,
+    DeviceIntRect, DevicePoint, GeolocationError, GeolocationPositionData, ImeEvent, InputEvent,
+    JSValue, Key, KeyState, KeyboardEvent, MouseButton, MouseButtonAction, MouseButtonEvent,
+    MouseMoveEvent, NamedKey, Opts, Preferences, Servo, ServoBuilder, StorageType, TouchEvent,
+    TouchEventType, TouchId, TouchPointerType, WebView, WebViewBuilder,
 };
 use url::Url;
 
+use crate::accessibility::{AccessibilityAction, AccessibleNode};
 use crate::backend::{
-    EditKey, EngineCommand, EngineError, EngineEvent, EngineOptions, EventSink, LoadPhase,
+    EditKey, EngineCommand, EngineError, EngineEvent, EngineOptions, EventSink, PageOptions,
     RenderBackend, TouchPhase,
 };
-use crate::pages;
-use crate::surface::{Surface, SurfaceTarget};
+use crate::page::{PageState, Shared, SharedOptions};
+use crate::scripts;
+use crate::stats::STATS;
+use crate::surface::SurfaceTarget;
 use crate::waker::EngineWaker;
 
-/// Pages can open tabs without asking, so there has to be a limit somewhere.
-const MAX_PAGES: usize = 32;
-
-const PRIVACY_CONTROL_SCRIPT: &str = "Object.defineProperty(Navigator.prototype, \
-     'globalPrivacyControl', { get: () => true, configurable: true, enumerable: true });";
-
-/// State shared between the backend and the delegates Servo calls back into.
-///
-/// Servo runs delegates while `spin_event_loop` is on the stack, so no borrow of
-/// `pages` or `surface` may be held across a call into Servo.
-struct Shared {
-    events: EventSink,
-    policy: Arc<PolicyEngine>,
-    tab_ids: TabIdAllocator,
-    pages: RefCell<HashMap<TabId, WebView>>,
-    active: Cell<Option<TabId>>,
-    surface: RefCell<Option<Surface>>,
-    density: Cell<f32>,
-    /// The active page has produced a frame that is not on screen yet.
-    frame_due: Cell<bool>,
-    user_content: Rc<UserContentManager>,
-}
-
-impl Shared {
-    fn emit(&self, event: EngineEvent) {
-        (self.events)(event);
-    }
-
-    fn page(&self, tab: TabId) -> Option<WebView> {
-        self.pages.borrow().get(&tab).cloned()
-    }
-
-    fn active_page(&self) -> Option<WebView> {
-        self.page(self.active.get()?)
-    }
-
-    fn rendering_context(&self) -> Option<Rc<dyn RenderingContext>> {
-        self.surface.borrow().as_ref().map(Surface::rendering_context)
-    }
-
-    fn scale<T, U>(&self) -> Scale<f32, T, U> {
-        Scale::new(self.density.get())
-    }
-
-    /// Applies the request policy to a load Servo is about to perform.
-    fn filter(&self, tab: Option<TabId>, page: Option<Url>, load: WebResourceLoad) {
-        let request = load.request();
-        let url = request.url.clone().into_url();
-        let info = RequestInfo {
-            kind: resource_kind(request.destination),
-            method: request.method.to_string(),
-            // The referrer names the actual requester, even inside frames, but
-            // pages can withhold it.
-            initiator: request.referrer_url.clone().map(|url| url.into_url()).or(page),
-            is_redirect: request.is_redirect,
-            url: url.clone(),
-        };
-        if let Some(tab) = tab.filter(|_| info.kind != ResourceKind::Document) {
-            self.emit(EngineEvent::ResourceRequested { tab });
-        }
-
-        let shows_document = matches!(info.kind, ResourceKind::Document | ResourceKind::Frame);
-        let reason = match self.policy.decide(&info) {
-            // Dropping the load lets it continue unchanged.
-            Decision::Allow => return,
-            Decision::Respond { content_type, body } => {
-                return respond(load, StatusCode::OK, &content_type, body.into_owned());
-            }
-            Decision::Upgrade(target) if shows_document && info.method == "GET" => {
-                let page = pages::redirect(&target);
-                return respond(load, StatusCode::OK, HTML, page.into_bytes());
-            }
-            // Resending a form, or a mixed-content subresource, is not worth the
-            // risk of doing it insecurely.
-            Decision::Upgrade(_) => BlockReason::Insecure,
-            Decision::Block(reason) => reason,
-        }
-        .to_string();
-
-        if shows_document {
-            let page = pages::blocked(&url, &reason);
-            respond(load, StatusCode::FORBIDDEN, HTML, page.into_bytes());
-        } else {
-            load.intercept(WebResourceResponse::new(url.clone())).cancel();
-        }
-        self.emit(EngineEvent::RequestBlocked { tab, url, reason });
-    }
-}
-
-const HTML: &str = "text/html; charset=utf-8";
-
-fn respond(load: WebResourceLoad, status: StatusCode, content_type: &str, body: Vec<u8>) {
-    let mut headers = HeaderMap::new();
-    if let Ok(value) = HeaderValue::from_str(content_type) {
-        headers.insert(CONTENT_TYPE, value);
-    }
-    let url = load.request().url.clone().into_url();
-    let response = WebResourceResponse::new(url).headers(headers).status_code(status);
-    let mut intercepted = load.intercept(response);
-    intercepted.send_body_data(body);
-    intercepted.finish();
-}
-
-fn resource_kind(destination: Destination) -> ResourceKind {
-    match destination {
-        Destination::Document => ResourceKind::Document,
-        Destination::Frame | Destination::IFrame | Destination::Embed | Destination::Object => {
-            ResourceKind::Frame
-        }
-        Destination::Script | Destination::Json | Destination::Xslt => ResourceKind::Script,
-        Destination::Style => ResourceKind::Style,
-        Destination::Image => ResourceKind::Image,
-        Destination::Font => ResourceKind::Font,
-        Destination::Audio | Destination::Video | Destination::Track => ResourceKind::Media,
-        Destination::None => ResourceKind::Fetch,
-        Destination::Worker
-        | Destination::ServiceWorker
-        | Destination::SharedWorker
-        | Destination::AudioWorklet
-        | Destination::PaintWorklet => ResourceKind::Worker,
-        _ => ResourceKind::Other,
-    }
-}
-
-/// Requests that do not belong to a page, such as those of service workers.
-struct GlobalDelegate(Rc<Shared>);
-
-impl ServoDelegate for GlobalDelegate {
-    fn notify_error(&self, error: ServoError) {
-        tracing::error!(?error, "Servo reported an error");
-    }
-
-    fn load_web_resource(&self, load: WebResourceLoad) {
-        self.0.filter(None, None, load);
-    }
-}
-
-struct PageDelegate {
-    tab: TabId,
-    shared: Rc<Shared>,
-    keyboard: Cell<Option<EmbedderControlId>>,
-}
-
-impl PageDelegate {
-    fn new(tab: TabId, shared: &Rc<Shared>) -> Rc<Self> {
-        Rc::new(Self { tab, shared: shared.clone(), keyboard: Cell::new(None) })
-    }
-}
-
-impl WebViewDelegate for PageDelegate {
-    fn notify_new_frame_ready(&self, _: WebView) {
-        if self.shared.active.get() == Some(self.tab) {
-            self.shared.frame_due.set(true);
-        }
-    }
-
-    fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
-        let phase = match status {
-            LoadStatus::Started => LoadPhase::Started,
-            LoadStatus::HeadParsed => LoadPhase::HeadParsed,
-            LoadStatus::Complete => LoadPhase::Finished,
-            LoadStatus::Stopped => LoadPhase::Stopped,
-        };
-        self.shared.emit(EngineEvent::Load { tab: self.tab, phase });
-    }
-
-    fn notify_url_changed(&self, _: WebView, url: Url) {
-        self.shared.emit(EngineEvent::UrlChanged { tab: self.tab, url });
-    }
-
-    fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
-        self.shared.emit(EngineEvent::TitleChanged { tab: self.tab, title });
-    }
-
-    fn notify_history_changed(&self, _: WebView, urls: Vec<Url>, current: usize) {
-        self.shared.emit(EngineEvent::HistoryChanged { tab: self.tab, urls, current });
-    }
-
-    fn notify_crashed(&self, _: WebView, reason: String, backtrace: Option<String>) {
-        tracing::error!(tab = %self.tab, reason, backtrace, "page crashed");
-        self.shared.emit(EngineEvent::PageCrashed { tab: self.tab, reason });
-    }
-
-    fn notify_closed(&self, _: WebView) {
-        self.shared.emit(EngineEvent::CloseRequested { tab: self.tab });
-    }
-
-    fn request_navigation(&self, _: WebView, request: NavigationRequest) {
-        // Pages must not reach `file:` (the app's private data) or engine-internal
-        // schemes. App links such as `intent:` and `tel:` are Phase 2.
-        match request.url.scheme() {
-            "http" | "https" | "about" | "data" | "blob" | "javascript" => request.allow(),
-            scheme => {
-                tracing::info!(scheme, "refused to navigate to an unsupported scheme");
-                request.deny();
-            }
-        }
-    }
-
-    fn request_create_new(&self, _: WebView, request: CreateNewWebViewRequest) {
-        let shared = &self.shared;
-        let too_many = shared.pages.borrow().len() >= MAX_PAGES;
-        // A page the user cannot see has no business opening others.
-        if too_many || shared.active.get() != Some(self.tab) {
-            return;
-        }
-        let Some(context) = shared.rendering_context() else {
-            return;
-        };
-        let tab = shared.tab_ids.next_id();
-        let page = request
-            .builder(context)
-            .hidpi_scale_factor(shared.scale())
-            .user_content_manager(shared.user_content.clone())
-            .delegate(PageDelegate::new(tab, shared))
-            .build();
-        shared.pages.borrow_mut().insert(tab, page);
-        shared.emit(EngineEvent::PopupOpened { tab, opener: self.tab });
-    }
-
-    fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
-        self.shared.filter(Some(self.tab), webview.url(), load);
-    }
-
-    fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
-        // Other controls (menus, pickers, dialogs) answer with their default
-        // response when dropped, so pages never hang waiting for one.
-        if let EmbedderControl::InputMethod(input) = control
-            && input.allow_virtual_keyboard()
-        {
-            self.keyboard.set(Some(input.id()));
-            self.shared.emit(EngineEvent::KeyboardRequested {
-                tab: self.tab,
-                multiline: input.multiline(),
-            });
-        }
-    }
-
-    fn hide_embedder_control(&self, _: WebView, control: EmbedderControlId) {
-        if self.keyboard.get() == Some(control) {
-            self.keyboard.set(None);
-            self.shared.emit(EngineEvent::KeyboardDismissed { tab: self.tab });
-        }
-    }
-}
+/// Tells our patched Servo to keep a new page private; see
+/// `third_party/servo-constellation/README.md`.
+const PRIVATE_PREFIX: &str = "browser-private:";
+const THUMBNAIL_QUALITY: u8 = 70;
 
 pub struct ServoBackend {
     // Declared before `servo` so that pages and the GL context are dropped first.
     shared: Rc<Shared>,
     /// Loads requested before there was a surface to create a page with.
-    waiting: HashMap<TabId, Url>,
+    waiting: HashMap<TabId, (Url, PageOptions)>,
     visible: bool,
+    accessibility: bool,
+    /// What the screen reader was told last.
+    accessible: Vec<AccessibleNode>,
     servo: Servo,
 }
 
 impl ServoBackend {
     pub fn new(options: EngineOptions, waker: EngineWaker, events: EventSink) -> Self {
-        let preferences = Preferences { viewport_meta_enabled: true, ..Default::default() };
+        // All three are set even without a proxy, or Servo would take one from the
+        // environment.
+        let proxy = options.proxy_uri.unwrap_or_default();
+        let preferences = Preferences {
+            viewport_meta_enabled: true,
+            network_http_proxy_uri: proxy.clone(),
+            network_https_proxy_uri: proxy,
+            network_http_no_proxy: String::new(),
+            dom_permissions_enabled: true,
+            dom_geolocation_enabled: true,
+            dom_async_clipboard_enabled: true,
+            accessibility_enabled: true,
+            ..Default::default()
+        };
 
         let servo = ServoBuilder::default()
             .opts(Opts { config_dir: Some(options.data_dir), ..Default::default() })
             .preferences(preferences)
             .event_loop_waker(Box::new(waker))
             .build();
-
-        let user_content = Rc::new(UserContentManager::new(&servo));
-        if options.global_privacy_control {
-            let script = UserScript::new(PRIVACY_CONTROL_SCRIPT.to_owned(), None);
-            user_content.add_script(Rc::new(script));
+        let shared = Shared::new(
+            servo.clone(),
+            SharedOptions {
+                events,
+                policy: options.policy,
+                blocker: options.blocker,
+                global_privacy_control: options.global_privacy_control,
+                tab_ids: options.tab_ids,
+            },
+        );
+        Self {
+            shared,
+            waiting: HashMap::new(),
+            visible: true,
+            accessibility: false,
+            accessible: Vec::new(),
+            servo,
         }
-
-        let shared = Rc::new(Shared {
-            events,
-            policy: options.policy,
-            tab_ids: options.tab_ids,
-            pages: RefCell::default(),
-            active: Cell::new(None),
-            surface: RefCell::new(None),
-            density: Cell::new(1.0),
-            frame_due: Cell::new(false),
-            user_content,
-        });
-        servo.set_delegate(Rc::new(GlobalDelegate(shared.clone())));
-        Self { shared, waiting: HashMap::new(), visible: true, servo }
     }
 
-    fn require_page(&self, tab: TabId) -> Result<WebView, EngineError> {
+    fn require_page(&self, tab: TabId) -> Result<(WebView, Rc<PageState>), EngineError> {
         self.shared.page(tab).ok_or(EngineError::NoPage(tab))
     }
 
@@ -327,79 +98,103 @@ impl ServoBackend {
         let mut surface = self.shared.surface.borrow_mut();
         match surface.as_mut() {
             Some(surface) => surface.attach(target)?,
-            None => *surface = Some(Surface::new(target)?),
+            None => *surface = Some(crate::surface::Surface::new(target)?),
         }
         drop(surface);
 
-        for page in self.all_pages() {
-            page.set_hidpi_scale_factor(self.shared.scale());
+        for (_, view) in self.shared.all_views() {
+            view.set_hidpi_scale_factor(self.shared.scale());
         }
         self.resize(size);
-        for (tab, url) in std::mem::take(&mut self.waiting) {
-            self.load(tab, url)?;
+        for (tab, (url, options)) in std::mem::take(&mut self.waiting) {
+            self.load(tab, url, options)?;
         }
         Ok(())
     }
 
     fn resize(&self, size: PhysicalSize<u32>) {
         // Resizing one page resizes the context, and through it all others.
-        if let Some(page) = self.shared.active_page().or_else(|| self.all_pages().pop()) {
-            page.resize(size);
+        let active = self.shared.active_page().map(|(view, _)| view);
+        let any = || self.shared.all_views().pop().map(|(_, view)| view);
+        if let Some(view) = active.or_else(any) {
+            view.resize(size);
         } else if let Some(context) = self.shared.rendering_context() {
             context.resize(size);
+        }
+        for (tab, view) in self.shared.all_views() {
+            if let Some((_, state)) = self.shared.page(tab) {
+                self.shared.apply_zoom(&view, &state);
+            }
         }
         // A new or resized window starts out empty.
         self.shared.frame_due.set(true);
     }
 
-    fn all_pages(&self) -> Vec<WebView> {
-        self.shared.pages.borrow().values().cloned().collect()
-    }
-
-    fn load(&mut self, tab: TabId, url: Url) -> Result<(), EngineError> {
+    fn load(&mut self, tab: TabId, url: Url, options: PageOptions) -> Result<(), EngineError> {
         // Upgrading here avoids a visible detour through the insecure address.
         let url = match self.shared.policy.evaluate(&RequestInfo::document(url.clone())) {
             Decision::Upgrade(upgraded) => upgraded,
             _ => url,
         };
-        if let Some(page) = self.shared.page(tab) {
-            page.load(url);
+        if let Some((view, state)) = self.shared.page(tab) {
+            state.reader.take();
+            let private = state.options.get().private;
+            self.shared.apply_options(&view, &state, PageOptions { private, ..options });
+            view.load(url);
             return Ok(());
         }
         let Some(context) = self.shared.rendering_context() else {
-            self.waiting.insert(tab, url);
+            self.waiting.insert(tab, (url, options));
             return Ok(());
         };
-        let page = WebViewBuilder::new(&self.servo, context)
-            .url(url)
-            .hidpi_scale_factor(self.shared.scale())
-            .user_content_manager(self.shared.user_content.clone())
-            .delegate(PageDelegate::new(tab, &self.shared))
-            .build();
-        self.shared.pages.borrow_mut().insert(tab, page);
+        // The options have to be in place before the first request, which a page created
+        // with an address would send right away. A private page has to be created as such.
+        let builder = WebViewBuilder::new(&self.servo, context);
+        let builder = if options.private {
+            let start = format!("{PRIVATE_PREFIX}about:blank");
+            builder.url(Url::parse(&start).map_err(|error| EngineError::Script(error.to_string()))?)
+        } else {
+            builder
+        };
+        self.shared.create_page(tab, options, builder);
+        self.require_page(tab)?.0.load(url);
         self.update_visibility();
         Ok(())
     }
 
     /// Only the active page of a visible browser runs at full speed.
     fn update_visibility(&self) {
-        let pages: Vec<_> =
-            self.shared.pages.borrow().iter().map(|(tab, page)| (*tab, page.clone())).collect();
+        let pages = self.shared.all_views();
         let active = self.shared.active.get().filter(|_| self.visible);
-        for (tab, page) in &pages {
+        STATS.pause();
+        for (tab, view) in &pages {
             if Some(*tab) != active {
-                page.set_focused(false);
-                page.hide();
+                if self.visible {
+                    self.shared.dismiss_prompts(*tab);
+                }
+                view.set_focused(false);
+                view.hide();
+                self.set_accessibility(*tab, false);
             }
         }
-        if let Some((_, page)) = pages.iter().find(|(tab, _)| Some(*tab) == active) {
-            page.show();
-            page.set_focused(true);
+        if let Some((tab, view)) = pages.iter().find(|(tab, _)| Some(*tab) == active) {
+            view.show();
+            view.set_focused(true);
+            self.set_accessibility(*tab, self.accessibility);
             self.shared.frame_due.set(true);
         }
     }
 
-    fn touch(&self, pointer: i32, phase: TouchPhase, x: f32, y: f32) -> Result<(), EngineError> {
+    fn set_accessibility(&self, tab: TabId, active: bool) {
+        if let Some((view, state)) = self.shared.page(tab) {
+            view.set_accessibility_active(active);
+            if !active {
+                state.accessibility.borrow_mut().clear();
+            }
+        }
+    }
+
+    fn touch(&self, pointer: i32, phase: TouchPhase, x: f32, y: f32) {
         let event_type = match phase {
             TouchPhase::Down => TouchEventType::Down,
             TouchPhase::Move => TouchEventType::Move,
@@ -411,10 +206,33 @@ impl ServoBackend {
             TouchId(pointer),
             DevicePoint::new(x, y).into(),
             TouchPointerType::Touch,
-        )))
+        )));
+        if phase == TouchPhase::Down && pointer == 0 {
+            let events = self.shared.clone();
+            self.script(scripts::at_top(x, y), move |result| {
+                events.emit(EngineEvent::PageAtTop(result == Ok(JSValue::Boolean(true))));
+            });
+        }
     }
 
-    fn press(&self, key: EditKey) -> Result<(), EngineError> {
+    /// Servo opens context menus only for the right mouse button.
+    fn long_press(&self, x: f32, y: f32) {
+        let point = DevicePoint::new(x, y);
+        // The finger must not click or scroll any more when it is lifted.
+        self.input(InputEvent::Touch(TouchEvent::new(
+            TouchEventType::Cancel,
+            TouchId(0),
+            point.into(),
+            TouchPointerType::Touch,
+        )));
+        self.input(InputEvent::MouseMove(MouseMoveEvent::new(point.into())));
+        for action in [MouseButtonAction::Down, MouseButtonAction::Up] {
+            let event = MouseButtonEvent::new(action, MouseButton::Secondary, point.into());
+            self.input(InputEvent::MouseButton(event));
+        }
+    }
+
+    fn press(&self, key: EditKey) {
         let key = match key {
             EditKey::Backspace => NamedKey::Backspace,
             EditKey::Delete => NamedKey::Delete,
@@ -427,17 +245,70 @@ impl ServoBackend {
         };
         for state in [KeyState::Down, KeyState::Up] {
             let event = KeyboardEvent::from_state_and_key(state, Key::Named(key));
-            self.input(InputEvent::Keyboard(event))?;
+            self.input(InputEvent::Keyboard(event));
         }
-        Ok(())
     }
 
     /// Input arriving between tabs has no target and is dropped.
-    fn input(&self, event: InputEvent) -> Result<(), EngineError> {
-        if let Some(page) = self.shared.active_page() {
-            page.notify_input_event(event);
+    fn input(&self, event: InputEvent) {
+        if let Some((view, _)) = self.shared.active_page() {
+            view.notify_input_event(event);
         }
-        Ok(())
+    }
+
+    /// Runs a script in the active page, if there is one.
+    fn script(
+        &self,
+        script: impl ToString,
+        done: impl FnOnce(Result<JSValue, servo::JavaScriptEvaluationError>) + 'static,
+    ) {
+        if let Some((view, _)) = self.shared.active_page() {
+            view.evaluate_javascript(script, done);
+        }
+    }
+
+    fn find(&self, script: String) {
+        let Some(tab) = self.shared.active.get() else { return };
+        let shared = self.shared.clone();
+        self.script(script, move |result| {
+            if let Ok(JSValue::String(result)) = result
+                && let Some((current, total)) = scripts::parse_find_result(&result)
+            {
+                shared.emit(EngineEvent::FindResult { tab, current, total });
+            }
+        });
+    }
+
+    fn accessibility_action(&self, id: u32, action: AccessibilityAction) {
+        let Some((_, state)) = self.shared.active_page() else { return };
+        let target = state.accessibility.borrow().key(id);
+        let forward = |action: Action| {
+            let Some((target_tree, target_node)) = target else { return };
+            self.servo.forward_accessibility_action(ActionRequest {
+                action,
+                target_tree,
+                target_node,
+                data: None,
+            });
+        };
+        match action {
+            AccessibilityAction::Focus => forward(Action::Focus),
+            // A tap works for every element, also for those that Servo's own click does
+            // not reach yet.
+            AccessibilityAction::Click => {
+                let node = self.accessible.iter().find(|node| node.id == id);
+                let Some([left, top, right, bottom]) = node.map(|node| node.bounds) else { return };
+                let (x, y) = ((left + right) as f32 / 2.0, (top + bottom) as f32 / 2.0);
+                self.touch(0, TouchPhase::Down, x, y);
+                self.touch(0, TouchPhase::Up, x, y);
+            }
+            AccessibilityAction::ScrollForward => self.script(scripts::scroll_page(true), |_| {}),
+            AccessibilityAction::ScrollBackward => self.script(scripts::scroll_page(false), |_| {}),
+            AccessibilityAction::SetText(text) => {
+                forward(Action::Focus);
+                self.script(scripts::set_text(&text), |_| {});
+            }
+        }
     }
 
     fn clear_browsing_data(&self) {
@@ -447,6 +318,8 @@ impl ServoBackend {
         let sites: Vec<_> = sites.iter().map(String::as_str).collect();
         data.clear_site_data(&sites, types);
         data.clear_cookies(None);
+        // Servo's own way leaves out sites without a domain name.
+        storage::browser_hooks::clear_web_storage(false);
         self.servo.network_manager().clear_cache();
     }
 
@@ -460,20 +333,52 @@ impl ServoBackend {
         if !shared.frame_due.replace(false) {
             return;
         }
-        if let Some(page) = shared.active_page() {
-            page.paint();
+        if let Some((view, _)) = shared.active_page() {
+            view.paint();
             context.present();
+            STATS.drawn();
         }
     }
 
     fn capture(&self) -> Result<image::RgbaImage, EngineError> {
-        let context = self.shared.rendering_context().ok_or(EngineError::NoSurface)?;
+        let context = match &*self.shared.surface.borrow() {
+            Some(surface) if surface.is_attached() => surface.rendering_context(),
+            _ => return Err(EngineError::NoSurface),
+        };
         // Presenting swaps buffers, so draw again to have something to read.
-        if let Some(page) = self.shared.active_page() {
-            page.paint();
+        if let Some((view, _)) = self.shared.active_page() {
+            view.paint();
         }
         let area = DeviceIntRect::from_size(context.size2d().to_i32());
         context.read_to_image(area).ok_or(EngineError::NoSurface)
+    }
+
+    fn thumbnail(&self, max_width: u32) -> Result<Vec<u8>, EngineError> {
+        let image = self.capture()?;
+        let width = image.width().min(max_width.max(1));
+        let height = (u64::from(image.height()) * u64::from(width) / u64::from(image.width())) as u32;
+        let small = image::imageops::thumbnail(&image, width, height.max(1));
+        let small = image::DynamicImage::ImageRgba8(small).into_rgb8();
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, THUMBNAIL_QUALITY)
+            .encode_image(&small)
+            .map_err(|error| EngineError::Surface(error.to_string()))?;
+        Ok(jpeg)
+    }
+
+    fn report_accessibility(&mut self) {
+        let Some((_, state)) = self.shared.active_page().filter(|_| self.accessibility) else {
+            return;
+        };
+        let Some(context) = self.shared.rendering_context() else { return };
+        let size = context.size2d();
+        let mut tree = state.accessibility.borrow_mut();
+        if let Some(nodes) = tree.take_changes(f64::from(size.width), f64::from(size.height))
+            && nodes != self.accessible
+        {
+            self.accessible = nodes.clone();
+            self.shared.emit(EngineEvent::AccessibilityTree(nodes));
+        }
     }
 }
 
@@ -493,43 +398,97 @@ impl RenderBackend for ServoBackend {
                 self.visible = visible;
                 self.update_visibility();
             }
-            EngineCommand::Load { tab, url } => self.load(tab, url)?,
-            EngineCommand::Reload(tab) => self.require_page(tab)?.reload(),
+            EngineCommand::Load { tab, url, options } => self.load(tab, url, options)?,
+            EngineCommand::Reload(tab) => self.require_page(tab)?.0.reload(),
             EngineCommand::Stop(tab) => {
                 // Servo has no embedder call for this yet.
-                self.require_page(tab)?.evaluate_javascript("window.stop()", |_| {});
+                self.require_page(tab)?.0.evaluate_javascript("window.stop()", |_| {});
             }
             EngineCommand::GoBack(tab) => {
-                let page = self.require_page(tab)?;
-                if page.can_go_back() {
-                    page.go_back(1);
+                let (view, _) = self.require_page(tab)?;
+                if view.can_go_back() {
+                    view.go_back(1);
                 }
             }
             EngineCommand::GoForward(tab) => {
-                let page = self.require_page(tab)?;
-                if page.can_go_forward() {
-                    page.go_forward(1);
+                let (view, _) = self.require_page(tab)?;
+                if view.can_go_forward() {
+                    view.go_forward(1);
                 }
             }
             EngineCommand::ActivateTab(tab) => {
                 self.shared.active.set(tab);
+                self.accessible.clear();
                 self.update_visibility();
             }
             EngineCommand::CloseTab(tab) => {
                 self.waiting.remove(&tab);
-                // Bound first: dropping a page calls into Servo, which must not
-                // happen while `pages` is borrowed.
-                let page = self.shared.pages.borrow_mut().remove(&tab);
-                drop(page);
+                self.shared.close_page(tab);
             }
-            EngineCommand::Touch { pointer, phase, x, y } => self.touch(pointer, phase, x, y)?,
-            EngineCommand::InsertText(text) => {
-                self.input(InputEvent::Ime(ImeEvent::Commit(text)))?;
+            EngineCommand::Touch { pointer, phase, x, y } => self.touch(pointer, phase, x, y),
+            EngineCommand::LongPress { x, y } => self.long_press(x, y),
+            EngineCommand::InsertText(text) => self.input(InputEvent::Ime(ImeEvent::Commit(text))),
+            EngineCommand::PressKey(key) => self.press(key),
+            EngineCommand::AnswerPrompt { id, answer } => self.shared.answer_prompt(id, answer),
+            EngineCommand::SetZoom { tab, zoom } => {
+                let (view, state) = self.require_page(tab)?;
+                let options = PageOptions { zoom, ..state.options.get() };
+                self.shared.apply_options(&view, &state, options);
             }
-            EngineCommand::PressKey(key) => self.press(key)?,
+            EngineCommand::SetDesktopMode { tab, enabled } => {
+                let (view, state) = self.require_page(tab)?;
+                let options = PageOptions { desktop: enabled, ..state.options.get() };
+                self.shared.apply_options(&view, &state, options);
+            }
+            EngineCommand::SetDarkTheme(dark) => {
+                self.shared.dark.set(dark);
+                for (_, view) in self.shared.all_views() {
+                    view.notify_theme_change(self.shared.theme());
+                }
+            }
+            EngineCommand::Find(text) => self.find(scripts::find(&text, 0)),
+            EngineCommand::FindNext { forward } => self.find(scripts::find_next(forward)),
+            EngineCommand::ReadPage { reply } => match self.shared.active_page() {
+                Some((view, _)) => view.evaluate_javascript(scripts::PAGE_SOURCE, |result| {
+                    reply(match result {
+                        Ok(JSValue::String(html)) => Ok(html),
+                        _ => Err(EngineError::Script("the page cannot be read".into())),
+                    });
+                }),
+                None => reply(Err(EngineError::NoSurface)),
+            },
+            EngineCommand::ShowReader { tab, html } => {
+                let (view, state) = self.require_page(tab)?;
+                *state.reader.borrow_mut() = Some(html);
+                view.reload();
+            }
+            EngineCommand::Thumbnail { max_width, reply } => reply(self.thumbnail(max_width)),
+            EngineCommand::ProvidePosition(position) => {
+                self.shared.provide_position(match position {
+                    Ok(at) => {
+                        Ok(GeolocationPositionData::new(at.latitude, at.longitude, at.accuracy))
+                    }
+                    Err(reason) => Err(GeolocationError::position_unavailable(reason)),
+                });
+            }
+            EngineCommand::SetAccessibility(enabled) => {
+                self.accessibility = enabled;
+                self.accessible.clear();
+                self.update_visibility();
+            }
+            EngineCommand::AccessibilityAction { node, action } => {
+                self.accessibility_action(node, action);
+            }
+            EngineCommand::Cookies { url, private, reply } => {
+                reply(Ok(browser_hooks::cookies_for_url(&url.into(), private)));
+            }
             EngineCommand::ClearBrowsingData => self.clear_browsing_data(),
+            EngineCommand::ClearPrivateData => {
+                browser_hooks::clear_private_data();
+                storage::browser_hooks::clear_web_storage(true);
+            }
             EngineCommand::Evaluate { script, reply } => match self.shared.active_page() {
-                Some(page) => page.evaluate_javascript(script, |result| {
+                Some((view, _)) => view.evaluate_javascript(script, |result| {
                     reply(match result {
                         Ok(value) => Ok(js_to_string(value)),
                         Err(error) => Err(EngineError::Script(format!("{error:?}"))),
@@ -544,6 +503,7 @@ impl RenderBackend for ServoBackend {
 
     fn pump(&mut self) {
         self.servo.spin_event_loop();
+        self.report_accessibility();
         self.draw();
     }
 }

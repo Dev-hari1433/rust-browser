@@ -1,8 +1,28 @@
-<html>
+<!DOCTYPE html>
+<html lang="en">
 <head>
-  <title>Error loading page</title>
+<meta charset="utf-8">
+<title>Page not available</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark}
+body{margin:0;font:16px/1.5 Roboto,"Noto Sans",sans-serif;background:#fff;color:#1f1f1f}
+main{max-width:34em;margin:0 auto;padding:18vh 24px 48px}
+h1{font-size:24px;line-height:1.3;font-weight:500;margin:0 0 12px}
+p{margin:0 0 16px;overflow-wrap:anywhere}
+.detail{color:#5f6368;font-size:14px}
+button{display:block;box-sizing:border-box;width:100%;min-height:48px;margin:0 0 12px;padding:10px 24px;border:1px solid #747775;border-radius:24px;background:transparent;color:inherit;font:inherit;font-weight:500}
+button.main{background:#0b57d0;border-color:#0b57d0;color:#fff}
+@media (prefers-color-scheme:dark){body{background:#131314;color:#e3e3e3}.detail{color:#a8abb0}button{border-color:#8e918f}button.main{background:#a8c7fa;border-color:#a8c7fa;color:#062e6f}}
+</style>
 </head>
 <body>
-  <p>Could not load the requested page: ${reason}</p>
+<main>
+  <h1>This page can’t be opened</h1>
+  <p>The browser could not get it from <b id="host"></b>. Check the address and your internet connection, then try again.</p>
+  <button class="main" onclick="location.reload()">Try again</button>
+  <p class="detail">Details: ${reason}</p>
+</main>
+<script>document.getElementById('host').textContent = location.hostname || 'its address';</script>
 </body>
 </html>

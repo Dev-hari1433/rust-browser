@@ -5,6 +5,8 @@
 //! sleeps whenever nothing on the page is moving.
 
 use std::ffi::{c_long, c_void};
+#[cfg(target_pointer_width = "64")]
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::{mem, ptr, thread};
@@ -13,6 +15,8 @@ use ndk::looper::{ForeignLooper, ThreadLooper};
 use servo::RefreshDriver;
 
 use crate::backend::EngineError;
+#[cfg(target_pointer_width = "64")]
+use crate::stats::STATS;
 
 type FrameCallback = Box<dyn Fn() + Send>;
 
@@ -111,7 +115,39 @@ fn run(looper: &ThreadLooper, shared: &Arc<Shared>) {
     }
 }
 
-unsafe extern "C" fn on_frame(_frame_time: c_long, data: *mut c_void) {
+/// The shortest time between two refreshes is that of the display; longer ones happen
+/// when a frame was skipped. If they stay longer, the display has slowed down.
+#[cfg(target_pointer_width = "64")]
+fn measure_refresh(frame_time: i64) {
+    const TOLERANCE: i64 = 500_000;
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    static PERIOD: AtomicI64 = AtomicI64::new(i64::MAX);
+    static LONGER: AtomicI64 = AtomicI64::new(0);
+    let found = frame_time - LAST.swap(frame_time, Ordering::Relaxed);
+    // Between 30 and 250 Hz, so that nonsense is left out.
+    if !(4_000_000..34_000_000).contains(&found) {
+        return;
+    }
+    let period = PERIOD.load(Ordering::Relaxed);
+    if period != i64::MAX && found > period + TOLERANCE {
+        if LONGER.fetch_add(1, Ordering::Relaxed) < 60 {
+            return;
+        }
+    } else if period != i64::MAX && found > period - TOLERANCE {
+        LONGER.store(0, Ordering::Relaxed);
+        return;
+    }
+    LONGER.store(0, Ordering::Relaxed);
+    PERIOD.store(found, Ordering::Relaxed);
+    STATS.set_refresh_period((found / 1000) as u32);
+}
+
+unsafe extern "C" fn on_frame(frame_time: c_long, data: *mut c_void) {
+    // 32-bit systems get only the lower half of the time, which is of no use.
+    #[cfg(target_pointer_width = "64")]
+    measure_refresh(frame_time);
+    #[cfg(not(target_pointer_width = "64"))]
+    let _ = frame_time;
     debug_assert_ne!(data, ptr::null_mut());
     // SAFETY: Produced by `Arc::into_raw` in `run`, for exactly one callback.
     let shared = unsafe { Arc::from_raw(data.cast_const().cast::<Shared>()) };

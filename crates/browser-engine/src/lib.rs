@@ -5,23 +5,36 @@
 //! dedicated engine thread. That thread owns a [`RenderBackend`]; the only one
 //! today is [`ServoBackend`].
 
+mod accessibility;
 mod backend;
 mod engine_thread;
+mod page;
 mod pages;
+mod prompts;
+mod scripts;
 mod servo_backend;
+mod stats;
 mod surface;
 #[cfg(target_os = "android")]
 mod vsync;
 mod waker;
 
+pub use accessibility::{AccessibilityAction, AccessibleNode, AccessibleRole};
 pub use backend::{
     EditKey, EngineCommand, EngineError, EngineEvent, EngineOptions, EventSink, LoadPhase,
-    RenderBackend, TouchPhase,
+    PageOptions, Position, RenderBackend, TouchPhase,
 };
 pub use engine_thread::EngineHandle;
 pub use image::RgbaImage;
 #[cfg(target_os = "android")]
 pub use ndk::native_window::NativeWindow;
+pub use prompts::{MenuAction, Permission, Prompt, PromptAnswer, PromptId, SelectOption};
 pub use servo_backend::ServoBackend;
+pub use stats::Performance;
 pub use surface::SurfaceTarget;
 pub use waker::EngineWaker;
+
+/// How smoothly pages have been drawn so far.
+pub fn performance() -> Performance {
+    stats::STATS.summary()
+}
