@@ -10,22 +10,42 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use browser_engine::{EngineCommand, SurfaceTarget};
-use browser_ffi::{Browser, BrowserListener, BrowserOptions, BrowserState, LoadState};
+use browser_ffi::{
+    AccessibleNode, Browser, BrowserListener, BrowserOptions, BrowserState, DownloadInfo,
+    LoadState, Prompt, PromptAnswer, PromptKind, Settings,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-struct Listener(Mutex<Sender<BrowserState>>);
+struct Listener {
+    states: Mutex<Sender<BrowserState>>,
+    prompts: Mutex<Sender<Prompt>>,
+}
 
 impl BrowserListener for Listener {
     fn on_state_changed(&self, state: BrowserState) {
-        let _ = self.0.lock().unwrap().send(state);
+        let _ = self.states.lock().unwrap().send(state);
     }
+    fn on_downloads_changed(&self, _: Vec<DownloadInfo>) {}
+    fn on_settings_changed(&self, _: Settings) {}
     fn on_keyboard_requested(&self, _: bool) {}
     fn on_keyboard_dismissed(&self) {}
-    fn on_message(&self, _: String) {}
+    fn on_message(&self, message: String) {
+        eprintln!("message: {message}");
+    }
     fn on_engine_failed(&self, reason: String) {
         eprintln!("engine failed: {reason}");
     }
+    fn on_prompt(&self, prompt: Prompt) {
+        let _ = self.prompts.lock().unwrap().send(prompt);
+    }
+    fn on_prompt_dismissed(&self, _: u64) {}
+    fn on_page_at_top(&self, _: bool) {}
+    fn on_clipboard_write(&self, _: String) {}
+    fn on_clipboard_read(&self, _: u64) {}
+    fn on_location_wanted(&self, _: bool) {}
+    fn on_location_not_wanted(&self) {}
+    fn on_accessibility_tree(&self, _: Vec<AccessibleNode>) {}
 }
 
 fn wait_for_title(states: &Receiver<BrowserState>, title: &str) -> BrowserState {
@@ -62,8 +82,9 @@ fn opens_pages_and_saves_the_session() {
             let Some(Ok(request)) = lines.next() else { continue };
             while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
             let path = request.split(' ').nth(1).unwrap_or("/");
+            let script = if path == "/alert" { "<script>alert('Hello')</script>" } else { "" };
             let body = format!(
-                "<!doctype html><title>{path}</title><style>html{{background:#0f0}}</style>"
+                "<!doctype html><title>{path}</title><style>html{{background:#0f0}}</style>{script}"
             );
             let _ = write!(
                 stream,
@@ -81,9 +102,11 @@ fn opens_pages_and_saves_the_session() {
     )
     .unwrap();
     let (sender, states) = mpsc::channel();
+    let (prompt_sender, prompts) = mpsc::channel();
     let data_dir = directory.path().to_str().unwrap().to_owned();
-    let browser =
-        Browser::new(BrowserOptions { data_dir }, Arc::new(Listener(Mutex::new(sender)))).unwrap();
+    let options = BrowserOptions { data_dir, millis_since_launch: 100 };
+    let listener = Listener { states: Mutex::new(sender), prompts: Mutex::new(prompt_sender) };
+    let browser = Browser::new(options, Arc::new(listener)).unwrap();
     let target = SurfaceTarget::Headless { width: 320, height: 480 };
     browser.engine().send(EngineCommand::AttachSurface { target, density: 2.0 }).unwrap();
 
@@ -108,6 +131,30 @@ fn opens_pages_and_saves_the_session() {
     browser.go_back();
     let tab = wait_for_title(&states, "/home").active_tab.unwrap();
     assert!(tab.can_go_forward);
+
+    // What was visited is offered again.
+    let found = browser.suggestions("nex".to_owned(), 5);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].title.as_deref(), Some("/next"));
+
+    browser.open(format!("{address}/alert"));
+    let prompt = prompts.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(prompt.kind, PromptKind::Alert { message: "Hello".into() });
+    assert_eq!(prompt.host.as_deref(), Some("127.0.0.1"));
+    browser.answer_prompt(prompt.id, PromptAnswer::Accept);
+    wait_for_title(&states, "/alert");
+
+    browser.open_in_tab(format!("{address}/private"), true, false);
+    assert!(wait_for_title(&states, "/private").active_tab.unwrap().private);
+    assert!(browser.suggestions("priv".to_owned(), 5).is_empty());
+    browser.close_tab();
+    wait_for_title(&states, "/alert");
+    browser.open(format!("{address}/next"));
+    wait_for_title(&states, "/next");
+
+    let performance = browser.performance();
+    assert!(performance.startup_millis.is_some_and(|millis| millis > 100), "{performance:?}");
+    assert!(performance.frames > 0 && performance.resident_megabytes > 0, "{performance:?}");
 
     browser.set_visible(false);
     let session = directory.path().join("session.json");

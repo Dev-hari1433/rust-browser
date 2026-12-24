@@ -13,9 +13,13 @@ crate-type = ["cdylib", "lib"]
 browser-core = { workspace = true }
 browser-engine = { workspace = true }
 browser-net = { workspace = true }
+browser-reader = { workspace = true }
+browser-storage = { workspace = true }
+http = "1"
 log = "0.4"
+serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 # With no tracing subscriber installed, events go to the `log` crate, and from
 # there to logcat together with Servo's own messages.
 tracing = { workspace = true, features = ["log"] }

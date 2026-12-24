@@ -1,107 +1,219 @@
 //! Connects the browser model, the engine and the user interface.
 //!
-//! One task owns the session. User actions and engine events arrive through the
-//! same queue, so they are handled strictly in order and nothing needs a lock.
+//! One task owns the session. User actions, engine events and news about downloads
+//! arrive through the same queue, so they are handled strictly in order and nothing
+//! needs a lock.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use browser_core::{
-    BrowserConfig, BrowserEvent, ConfigError, EventBus, SessionError, SessionManager,
-    SessionSnapshot, TabId, TabIdAllocator, TabInput, TabState, Url, resolve_input,
+    BrowserConfig, BrowserEvent, ConfigError, DownloadId, EventBus, MemoryPressure, Navigation,
+    Security, SessionError, SessionManager, SessionSnapshot, Tab, TabId, TabIdAllocator, TabInput,
+    TabState, Url, classify, resolve_input, site_of,
 };
-use browser_engine::{EngineCommand, EngineEvent, EngineHandle, LoadPhase};
-use browser_net::PolicyEngine;
+use browser_engine::{EngineCommand, EngineEvent, EngineHandle, LoadPhase, PageOptions};
+use browser_reader::ReaderTheme;
 use tokio::runtime::Handle;
-use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::broadcast;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::browser::{BrowserListener, BrowserState, TabInfo};
-use crate::guard::contain;
+use crate::downloads::{Downloads, Report, Request};
+use crate::notify::{Notice, notify};
+use crate::prompts::{Prompts, Resolution};
+use crate::services::Services;
+use crate::types::{
+    BrowserListener, BrowserState, DownloadInfo, FindState, PromptAnswer, TabInfo, TabSummary,
+};
 
 /// How long to collect changes before writing the session to disk.
 const SAVE_DELAY: Duration = Duration::from_secs(2);
+const THUMBNAIL_WIDTH: u32 = 360;
 
 #[derive(Debug)]
 pub(crate) enum Input {
     Open(String),
-    OpenInNewTab(String),
+    OpenInTab {
+        text: String,
+        private: bool,
+        background: bool,
+    },
+    NewTab {
+        private: bool,
+    },
     Reload,
     Stop,
     Back,
     Forward,
     Home,
+    Activate(TabId),
+    Switch {
+        forward: bool,
+    },
+    Close(TabId),
     CloseActiveTab,
+    ClosePrivateTabs,
+    UndoClose,
+    UpdateThumbnail,
+    ThumbnailReady(TabId, Vec<u8>),
     SetVisible(bool),
     ClearBrowsingData,
+    ConfigChanged,
+    /// Bookmarks changed.
+    LibraryChanged,
+    SetZoom(u32),
+    SetDesktopMode(bool),
+    SetShield(bool),
+    ToggleReader,
+    PageRead {
+        tab: TabId,
+        url: Url,
+        html: String,
+    },
+    ReaderReady {
+        tab: TabId,
+        url: Url,
+        html: Result<String, String>,
+    },
+    Find(String),
+    FindNext {
+        forward: bool,
+    },
+    AnswerPrompt(u64, PromptAnswer),
+    StartDownload(String),
+    PauseDownload(DownloadId),
+    ResumeDownload(DownloadId),
+    RemoveDownload(DownloadId),
+    DownloadSaved(DownloadId, String),
+    Download(DownloadId, Report),
+    TrimMemory(MemoryPressure),
     Engine(EngineEvent),
 }
 
-/// What the notifier task has to tell the user that is not part of the state.
-type Messages = tokio::sync::mpsc::UnboundedSender<String>;
-
 pub(crate) struct Controller {
-    config: BrowserConfig,
-    homepage: Url,
-    session_path: PathBuf,
-    policy: Arc<PolicyEngine>,
+    services: Arc<Services>,
+    data_dir: PathBuf,
     bus: EventBus,
     session: SessionManager,
 }
 
+/// What the controller works with once the engine runs.
+pub(crate) struct Environment {
+    pub engine: EngineHandle,
+    pub network: Handle,
+    pub inputs: UnboundedSender<Input>,
+    pub listener: Arc<dyn BrowserListener>,
+}
+
 impl Controller {
-    pub fn new(
-        config: BrowserConfig,
-        session_path: PathBuf,
-        policy: Arc<PolicyEngine>,
-    ) -> Result<Self, ConfigError> {
-        let homepage = config.homepage_url()?;
+    pub fn new(services: Arc<Services>, data_dir: PathBuf) -> Self {
         let bus = EventBus::default();
         let session = SessionManager::new(bus.clone());
-        Ok(Self { config, homepage, session_path, policy, session, bus })
-    }
-
-    pub fn config(&self) -> &BrowserConfig {
-        &self.config
+        Self { services, data_dir, session, bus }
     }
 
     pub fn tab_ids(&self) -> TabIdAllocator {
         self.session.id_allocator()
     }
 
+    /// Starts the tasks. The one that owns the session ends, after saving it, when
+    /// nothing is left that could send any input.
     pub fn spawn(
         self,
         runtime: &Handle,
-        engine: EngineHandle,
-        saved: Option<SessionSnapshot>,
+        environment: Environment,
         inputs: UnboundedReceiver<Input>,
-        listener: Arc<dyn BrowserListener>,
-    ) {
+    ) -> Result<(), ConfigError> {
+        let Self { services, data_dir, bus, session } = self;
+        let Environment { engine, network, inputs: sender, listener } = environment;
+        let config = services.config();
+        let homepage = config.homepage_url()?;
+        let inputs_sender = sender.downgrade();
+        let downloads = Downloads::new(
+            bus.clone(),
+            services.clone(),
+            engine.clone(),
+            network.clone(),
+            inputs_sender.clone(),
+            data_dir.join("downloads"),
+        );
         let (state, state_receiver) = watch::channel(BrowserState::default());
-        let (messages, message_receiver) = tokio::sync::mpsc::unbounded_channel();
-        runtime.spawn(notify(self.bus.subscribe(), state_receiver, message_receiver, listener));
-        let running = Running { controller: self, engine, state, messages, save_at: None };
-        runtime.spawn(running.run(saved, inputs));
+        let infos = downloads.all().iter().map(DownloadInfo::from).collect();
+        let (download_list, list_receiver) = watch::channel(infos);
+        let (notices, notice_receiver) = tokio::sync::mpsc::unbounded_channel();
+        runtime.spawn(notify(
+            bus.subscribe(),
+            state_receiver,
+            list_receiver,
+            notice_receiver,
+            listener,
+        ));
+        let changes = bus.subscribe();
+        let running = Running {
+            services,
+            session,
+            session_path: data_dir.join("session.json"),
+            bus,
+            changes,
+            config,
+            homepage,
+            engine,
+            network,
+            inputs: inputs_sender,
+            downloads,
+            prompts: Prompts::default(),
+            state,
+            download_list,
+            notices,
+            save_at: None,
+            find: None,
+            page: PageFacts::default(),
+        };
+        runtime.spawn(running.run(inputs));
+        Ok(())
     }
 }
 
+/// What storage says about the address in the active tab.
+#[derive(Default)]
+struct PageFacts {
+    /// The address and whether the tab is private. `None` to look again.
+    of: Option<(Option<Url>, bool)>,
+    shield_enabled: bool,
+    bookmarked: bool,
+}
+
 struct Running {
-    controller: Controller,
+    services: Arc<Services>,
+    session: SessionManager,
+    session_path: PathBuf,
+    bus: EventBus,
+    /// Tells what an input changed.
+    changes: broadcast::Receiver<BrowserEvent>,
+    config: BrowserConfig,
+    homepage: Url,
     engine: EngineHandle,
+    network: Handle,
+    /// Weak, because the queue should close when everyone else is gone.
+    inputs: WeakUnboundedSender<Input>,
+    downloads: Downloads,
+    prompts: Prompts,
     state: watch::Sender<BrowserState>,
-    messages: Messages,
+    download_list: watch::Sender<Vec<DownloadInfo>>,
+    notices: UnboundedSender<Notice>,
     save_at: Option<Instant>,
+    find: Option<FindState>,
+    page: PageFacts,
 }
 
 impl Running {
-    async fn run(mut self, saved: Option<SessionSnapshot>, mut inputs: UnboundedReceiver<Input>) {
-        if let Some(saved) = saved {
-            self.session().restore(saved);
-        }
+    async fn run(mut self, mut inputs: UnboundedReceiver<Input>) {
+        self.restore();
         self.show_active_tab();
+        self.react().await;
         self.publish_state();
 
         loop {
@@ -109,7 +221,8 @@ impl Running {
             tokio::select! {
                 input = inputs.recv() => match input {
                     Some(input) => {
-                        self.handle(input);
+                        self.handle(input).await;
+                        self.react().await;
                         self.publish_state();
                     },
                     None => return self.save(),
@@ -121,25 +234,82 @@ impl Running {
         }
     }
 
-    fn session(&mut self) -> &mut SessionManager {
-        &mut self.controller.session
+    fn restore(&mut self) {
+        if !self.config.restore_session {
+            return;
+        }
+        let saved = SessionSnapshot::load(&self.session_path).unwrap_or_else(|error| {
+            tracing::error!(%error, "could not restore the previous session");
+            None
+        });
+        for (tab, url) in saved.map(|saved| self.session.restore(saved)).unwrap_or_default() {
+            if self.services.thumbnails.restore(tab, &url) {
+                let _ = self.session.thumbnail_updated(tab);
+            }
+        }
     }
 
-    fn handle(&mut self, input: Input) {
+    async fn handle(&mut self, input: Input) {
         match input {
-            Input::Open(text) => self.open(&text, false),
-            Input::OpenInNewTab(text) => self.open(&text, true),
+            Input::Open(text) => {
+                if let Some(url) = self.resolve(&text) {
+                    self.navigate(url);
+                }
+            }
+            Input::OpenInTab { text, private, background } => {
+                self.open_in_tab(&text, private, background);
+            }
+            Input::NewTab { private } => {
+                self.leave_active_tab();
+                self.open_tab(private, true);
+                self.show_active_tab();
+            }
             Input::Home => {
-                let homepage = self.controller.homepage.clone();
+                let homepage = self.homepage.clone();
                 self.navigate(homepage);
             }
             Input::Reload => self.reload(),
             Input::Stop => self.with_active(EngineCommand::Stop),
             Input::Back => self.with_active(EngineCommand::GoBack),
             Input::Forward => self.with_active(EngineCommand::GoForward),
+            Input::Activate(tab) => {
+                self.leave_active_tab();
+                if self.session.activate(tab).is_ok() {
+                    self.show_active_tab();
+                }
+            }
+            Input::Switch { forward } => {
+                self.leave_active_tab();
+                if self.session.switch(forward).is_some() {
+                    self.show_active_tab();
+                }
+            }
+            Input::Close(tab) => self.close(tab),
             Input::CloseActiveTab => {
-                if let Some(tab) = self.controller.session.active_id() {
+                if let Some(tab) = self.session.active_id() {
                     self.close(tab);
+                }
+            }
+            Input::ClosePrivateTabs => {
+                let private = self.session.tabs().iter().filter(|tab| tab.is_private());
+                for tab in private.map(Tab::id).collect::<Vec<_>>() {
+                    let _ = self.session.close(tab);
+                    self.send(EngineCommand::CloseTab(tab));
+                }
+                self.show_active_tab();
+            }
+            Input::UndoClose => {
+                self.leave_active_tab();
+                if self.session.undo_close().is_some() {
+                    self.show_active_tab();
+                    self.save_soon();
+                }
+            }
+            Input::UpdateThumbnail => self.leave_active_tab(),
+            Input::ThumbnailReady(id, jpeg) => {
+                if let Some(tab) = find_tab(&self.session, id) {
+                    self.services.thumbnails.put(tab, jpeg);
+                    let _ = self.session.thumbnail_updated(id);
                 }
             }
             Input::SetVisible(visible) => {
@@ -149,13 +319,71 @@ impl Running {
                     self.save();
                 }
             }
-            Input::ClearBrowsingData => self.send(EngineCommand::ClearBrowsingData),
-            Input::Engine(event) => self.handle_engine(event),
+            Input::ClearBrowsingData => self.clear_browsing_data(),
+            Input::ConfigChanged => self.config_changed(),
+            Input::LibraryChanged => self.page.of = None,
+            Input::SetZoom(percent) => {
+                let Some((tab, _)) = self.change_site(|site| site.zoom_percent = Some(percent))
+                else {
+                    return;
+                };
+                let _ = self.session.set_zoom_percent(tab, percent);
+                let zoom = self.options(tab).zoom;
+                self.send(EngineCommand::SetZoom { tab, zoom });
+            }
+            Input::SetDesktopMode(enabled) => {
+                if let Some((tab, _)) = self.change_site(|site| site.desktop_mode = enabled) {
+                    self.set_desktop_mode(tab, enabled);
+                }
+            }
+            Input::SetShield(enabled) => {
+                if self.change_site(|site| site.shield_exempt = !enabled).is_some() {
+                    self.page.of = None;
+                    self.reload();
+                }
+            }
+            Input::ToggleReader => self.toggle_reader(),
+            Input::PageRead { tab, url, html } => self.render_article(tab, url, html),
+            Input::ReaderReady { tab, url, html } => self.show_article(tab, &url, html),
+            Input::Find(text) => {
+                self.find = None;
+                self.send(EngineCommand::Find(text));
+            }
+            Input::FindNext { forward } => self.send(EngineCommand::FindNext { forward }),
+            Input::AnswerPrompt(id, answer) => {
+                if let Some(answer) = self.prompts.answer(id, answer, &self.services) {
+                    self.send(EngineCommand::AnswerPrompt { id, answer });
+                }
+            }
+            Input::StartDownload(url) => match Url::parse(&url) {
+                Ok(url) => {
+                    let tab = self.session.active();
+                    let page = tab.and_then(Tab::url).cloned();
+                    let private = tab.is_some_and(Tab::is_private);
+                    let request = Request { url, file_name: None, mime: None, page, private };
+                    self.download(request).await;
+                }
+                Err(_) => self.message("This link has no valid address."),
+            },
+            Input::PauseDownload(id) => self.downloads.pause(id).await,
+            Input::ResumeDownload(id) => self.downloads.resume(id).await,
+            Input::RemoveDownload(id) => self.downloads.remove(id).await,
+            Input::DownloadSaved(id, uri) => {
+                self.downloads.saved(id, uri).await;
+                if !self.session.tabs().iter().any(Tab::is_private) {
+                    self.downloads.end_private_session().await;
+                }
+            }
+            Input::Download(id, report) => self.downloads.report(id, report).await,
+            Input::TrimMemory(pressure) => {
+                let tabs = self.session.for_pressure(pressure);
+                self.hibernate(tabs);
+            }
+            Input::Engine(event) => self.handle_engine(event).await,
         }
     }
 
-    fn handle_engine(&mut self, event: EngineEvent) {
-        let bus = &self.controller.bus;
+    async fn handle_engine(&mut self, event: EngineEvent) {
         match event {
             EngineEvent::Load { tab, phase } => {
                 let input = match phase {
@@ -165,9 +393,18 @@ impl Running {
                     LoadPhase::Stopped => TabInput::LoadStopped,
                 };
                 self.apply(tab, input);
+                if phase == LoadPhase::Finished {
+                    self.remember_visit(tab);
+                }
             }
-            EngineEvent::UrlChanged { tab, url } => self.apply(tab, TabInput::UrlChanged(url)),
+            EngineEvent::UrlChanged { tab, url } => {
+                self.apply(tab, TabInput::UrlChanged(url));
+                self.follow_site(tab);
+            }
             EngineEvent::TitleChanged { tab, title } => {
+                if let Some(title) = &title {
+                    self.remember_title(tab, title);
+                }
                 self.apply(tab, TabInput::TitleChanged(title));
                 self.save_soon();
             }
@@ -177,63 +414,252 @@ impl Running {
             }
             EngineEvent::ResourceRequested { tab } => self.apply(tab, TabInput::ResourceRequested),
             EngineEvent::RequestBlocked { tab, url, reason } => {
-                bus.publish(BrowserEvent::RequestBlocked { tab, url, reason });
+                if let Some(tab) = tab {
+                    let _ = self.session.count_blocked_request(tab);
+                }
+                self.bus.publish(BrowserEvent::RequestBlocked { tab, url, reason });
             }
             EngineEvent::PopupOpened { tab, opener } => {
-                self.session().adopt_popup(tab, opener);
-                self.send(EngineCommand::ActivateTab(Some(tab)));
+                self.leave_active_tab();
+                self.session.adopt_popup(tab, opener);
+                self.activate_in_engine();
             }
             EngineEvent::CloseRequested { tab } => self.close(tab),
             EngineEvent::PageCrashed { tab, reason } => self.apply(tab, TabInput::Crashed(reason)),
+            EngineEvent::SecurityChanged { tab, security } => {
+                let _ = self.session.set_security(tab, security);
+            }
+            EngineEvent::Prompt { tab, id, prompt } => {
+                let Some(tab) = find_tab(&self.session, tab) else { return };
+                match self.prompts.ask(tab, id, prompt, &self.services) {
+                    Resolution::Ask(prompt) => self.notice(Notice::Prompt(prompt)),
+                    Resolution::Known(answer) => {
+                        self.send(EngineCommand::AnswerPrompt { id, answer });
+                    }
+                }
+            }
+            EngineEvent::PromptDismissed { id } => {
+                self.prompts.forget(id);
+                self.notice(Notice::PromptDismissed(id));
+            }
+            EngineEvent::ExternalLink { tab, link } => {
+                let Some(tab) = find_tab(&self.session, tab) else { return };
+                if let Some(prompt) = self.prompts.offer(tab, &link) {
+                    self.notice(Notice::Prompt(prompt));
+                }
+            }
+            EngineEvent::DownloadRequested { tab, url, file_name, mime } => {
+                let Some(tab) = self.tab(tab) else { return };
+                let (page, private) = (tab.url().cloned(), tab.is_private());
+                let file_name = Some(file_name);
+                self.download(Request { url, file_name, mime, page, private }).await;
+            }
+            EngineEvent::FindResult { tab, current, total } => {
+                if self.session.active_id() == Some(tab) {
+                    self.find = Some(FindState { current, total });
+                }
+            }
+            EngineEvent::PageAtTop(at_top) => self.notice(Notice::PageAtTop(at_top)),
+            EngineEvent::ClipboardWrite(text) => self.notice(Notice::ClipboardWrite(text)),
+            EngineEvent::ClipboardWanted { id } => self.notice(Notice::ClipboardRead(id)),
+            EngineEvent::PositionWanted { high_accuracy } => {
+                self.notice(Notice::LocationWanted { high_accuracy });
+            }
+            EngineEvent::PositionNotWanted => self.notice(Notice::LocationNotWanted),
+            EngineEvent::AccessibilityTree(nodes) => {
+                let nodes = nodes.into_iter().map(Into::into).collect();
+                self.notice(Notice::AccessibilityTree(nodes));
+            }
             EngineEvent::KeyboardRequested { tab, multiline } => {
-                bus.publish(BrowserEvent::KeyboardRequested { tab, multiline });
+                self.bus.publish(BrowserEvent::KeyboardRequested { tab, multiline });
             }
             EngineEvent::KeyboardDismissed { tab } => {
-                bus.publish(BrowserEvent::KeyboardDismissed { tab });
+                self.bus.publish(BrowserEvent::KeyboardDismissed { tab });
             }
-            EngineEvent::Failed { reason } => bus.publish(BrowserEvent::EngineFailed { reason }),
+            EngineEvent::Failed { reason } => {
+                self.bus.publish(BrowserEvent::EngineFailed { reason });
+            }
         }
     }
 
-    fn open(&mut self, text: &str, in_new_tab: bool) {
-        match resolve_input(text, &self.controller.config.search_engine) {
-            Ok(url) => {
-                if in_new_tab {
-                    self.session().open(true);
-                    self.activate_in_engine();
+    /// Does what follows from the changes that an input made.
+    async fn react(&mut self) {
+        let (mut downloads_changed, mut private_ended) = (false, false);
+        loop {
+            match self.changes.try_recv() {
+                Ok(BrowserEvent::ActiveTabChanged(_)) => {
+                    self.find = None;
+                    if let Some(id) = self.prompts.withdraw_offer() {
+                        self.notice(Notice::PromptDismissed(id));
+                    }
                 }
-                self.navigate(url);
-            }
-            Err(error) => {
-                let _ = self.messages.send(error.to_string());
+                Ok(BrowserEvent::UrlChanged { tab, .. }) => {
+                    if self.session.active_id() == Some(tab) {
+                        self.find = None;
+                    }
+                }
+                Ok(BrowserEvent::PrivateSessionEnded) => private_ended = true,
+                Ok(BrowserEvent::DownloadChanged(_) | BrowserEvent::DownloadRemoved(_)) => {
+                    downloads_changed = true;
+                }
+                Ok(_) => {}
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    (downloads_changed, private_ended) = (true, true);
+                }
+                Err(_) => break,
             }
         }
+        // Another one may have been opened since.
+        if private_ended && !self.session.tabs().iter().any(Tab::is_private) {
+            self.send(EngineCommand::ClearPrivateData);
+            self.services.end_private_session();
+            self.services.thumbnails.keep_only(self.session.tabs());
+            self.downloads.end_private_session().await;
+            downloads_changed = true;
+        }
+        if downloads_changed {
+            let infos = self.downloads.all().iter().map(DownloadInfo::from).collect();
+            self.download_list.send_replace(infos);
+        }
+        let max_live = usize::try_from(self.config.max_live_tabs).unwrap_or(usize::MAX);
+        let tabs = self.session.to_hibernate(max_live);
+        self.hibernate(tabs);
+    }
+
+    fn tab(&self, id: TabId) -> Option<&Tab> {
+        find_tab(&self.session, id)
+    }
+
+    /// The address for what the user typed, unless something else happens with it.
+    fn resolve(&mut self, text: &str) -> Option<Url> {
+        let url = match resolve_input(text, &self.config.search_engine) {
+            Ok(url) => url,
+            Err(error) => {
+                self.message(error.to_string());
+                return None;
+            }
+        };
+        match classify(&url) {
+            Navigation::Web => Some(url),
+            Navigation::External(link) => {
+                let prompt = self.session.active().and_then(|tab| self.prompts.offer(tab, &link));
+                if let Some(prompt) = prompt {
+                    self.notice(Notice::Prompt(prompt));
+                }
+                None
+            }
+            Navigation::Refused => {
+                self.message("This address cannot be opened.");
+                None
+            }
+        }
+    }
+
+    fn open_in_tab(&mut self, text: &str, private: bool, background: bool) {
+        let Some(url) = self.resolve(text) else { return };
+        if background {
+            let tab = self.open_tab(private, false);
+            self.load(tab, url);
+        } else {
+            self.leave_active_tab();
+            self.open_tab(private, true);
+            self.navigate(url);
+        }
+    }
+
+    fn open_tab(&mut self, private: bool, activate: bool) -> TabId {
+        if private { self.session.open_private(activate) } else { self.session.open(activate) }
     }
 
     fn navigate(&mut self, url: Url) {
-        let session = &mut self.controller.session;
-        let tab = match session.active_id() {
+        let tab = match self.session.active_id() {
             Some(tab) => tab,
-            None => session.open(true),
+            None => self.session.open(true),
         };
         self.activate_in_engine();
-        self.apply(tab, TabInput::Navigate(url.clone()));
-        self.send(EngineCommand::Load { tab, url });
+        self.load(tab, url);
+    }
+
+    /// Loads an address, or loads it again if the tab lost its page.
+    fn load(&mut self, tab: TabId, url: Url) {
+        let same = self.tab(tab).and_then(Tab::url) == Some(&url);
+        self.apply(tab, if same { TabInput::Reload } else { TabInput::Navigate(url.clone()) });
+        let (zoom, desktop) = self.site_choices(tab);
+        let _ = self.session.set_zoom_percent(tab, zoom);
+        let _ = self.session.set_desktop_mode(tab, desktop);
+        let _ = self.session.set_reader_active(tab, false);
+        let options = self.options(tab);
+        self.send(EngineCommand::Load { tab, url, options });
+    }
+
+    fn options(&self, tab: TabId) -> PageOptions {
+        self.tab(tab).map_or_else(PageOptions::default, |tab| PageOptions {
+            private: tab.is_private(),
+            zoom: tab.details().zoom_percent as f32 / 100.0,
+            desktop: tab.details().desktop_mode,
+        })
+    }
+
+    /// The zoom level and desktop mode for the site in a tab.
+    fn site_choices(&self, tab: TabId) -> (u32, bool) {
+        let settings = self
+            .tab(tab)
+            .and_then(|tab| Some((site_of(tab.url()?)?, tab.is_private())))
+            .map(|(site, private)| self.services.site_settings(&site, private))
+            .unwrap_or_default();
+        (settings.zoom_percent.unwrap_or(100), settings.desktop_mode)
+    }
+
+    /// Applies the choices for a site that a page led to.
+    fn follow_site(&mut self, tab: TabId) {
+        let (zoom_percent, desktop) = self.site_choices(tab);
+        let Some(details) = self.tab(tab).map(|tab| *tab.details()) else { return };
+        if details.zoom_percent != zoom_percent {
+            let _ = self.session.set_zoom_percent(tab, zoom_percent);
+            let zoom = self.options(tab).zoom;
+            self.send(EngineCommand::SetZoom { tab, zoom });
+        }
+        if details.desktop_mode != desktop {
+            self.set_desktop_mode(tab, desktop);
+        }
+    }
+
+    fn set_desktop_mode(&mut self, tab: TabId, enabled: bool) {
+        let _ = self.session.set_desktop_mode(tab, enabled);
+        self.send(EngineCommand::SetDesktopMode { tab, enabled });
+        self.apply(tab, TabInput::Reload);
+        self.send(EngineCommand::Reload(tab));
+    }
+
+    /// Changes the settings of the site in the active tab, which it returns.
+    fn change_site(
+        &self,
+        change: impl FnOnce(&mut browser_storage::SiteSettings),
+    ) -> Option<(TabId, String)> {
+        let tab = self.session.active()?;
+        let site = site_of(tab.url()?)?;
+        self.services.change_site_settings(&site, tab.is_private(), change);
+        Some((tab.id(), site))
     }
 
     fn reload(&mut self) {
-        let Some(tab) = self.controller.session.active() else { return };
+        let Some(tab) = self.session.active() else { return };
         let (id, crashed, url) = (tab.id(), tab.state() == TabState::Crashed, tab.url().cloned());
-        self.apply(id, TabInput::Reload);
         match url {
             // The crashed document cannot reload itself.
-            Some(url) if crashed => self.send(EngineCommand::Load { tab: id, url }),
-            _ => self.send(EngineCommand::Reload(id)),
+            Some(url) if crashed => self.load(id, url),
+            Some(_) => {
+                self.apply(id, TabInput::Reload);
+                // Reloading leads back to the page as it is.
+                let _ = self.session.set_reader_active(id, false);
+                self.send(EngineCommand::Reload(id));
+            }
+            None => {}
         }
     }
 
     fn close(&mut self, tab: TabId) {
-        if let Err(error) = self.session().close(tab) {
+        if let Err(error) = self.session.close(tab) {
             tracing::debug!(%error, "nothing to close");
             return;
         }
@@ -242,33 +668,177 @@ impl Running {
         self.save_soon();
     }
 
-    /// Makes the engine show the active tab, loading it if it was restored but
-    /// never opened. There is always a tab: without one, the homepage opens.
+    /// Makes the engine show the active tab, loading it if it has no page. There is
+    /// always a tab: without one, the homepage opens.
     fn show_active_tab(&mut self) {
-        let Some(tab) = self.controller.session.active() else {
-            let homepage = self.controller.homepage.clone();
+        let Some(tab) = self.session.active() else {
+            let homepage = self.homepage.clone();
             return self.navigate(homepage);
         };
         let (id, state, url) = (tab.id(), tab.state(), tab.url().cloned());
         self.activate_in_engine();
         if let (TabState::Blank, Some(url)) = (state, url) {
-            self.apply(id, TabInput::Reload);
-            self.send(EngineCommand::Load { tab: id, url });
+            self.load(id, url);
+        }
+    }
+
+    /// Takes a picture of the active tab for the tab switcher.
+    fn leave_active_tab(&self) {
+        let Some(tab) = self.session.active() else { return };
+        if !tab.is_live() || !matches!(tab.state(), TabState::Interactive | TabState::Complete) {
+            return;
+        }
+        let (tab, inputs) = (tab.id(), self.inputs.clone());
+        let reply = Box::new(move |result| match (result, inputs.upgrade()) {
+            (Ok(jpeg), Some(inputs)) => drop(inputs.send(Input::ThumbnailReady(tab, jpeg))),
+            (Err(error), _) => {
+                let error: browser_engine::EngineError = error;
+                tracing::debug!(%error, "no thumbnail");
+            }
+            _ => {}
+        });
+        self.send(EngineCommand::Thumbnail { max_width: THUMBNAIL_WIDTH, reply });
+    }
+
+    fn hibernate(&mut self, tabs: Vec<TabId>) {
+        for tab in tabs {
+            if self.session.hibernate(tab).is_ok() {
+                self.send(EngineCommand::CloseTab(tab));
+                self.save_soon();
+            }
         }
     }
 
     fn activate_in_engine(&self) {
-        self.send(EngineCommand::ActivateTab(self.controller.session.active_id()));
+        self.send(EngineCommand::ActivateTab(self.session.active_id()));
     }
 
     fn with_active(&self, command: impl FnOnce(TabId) -> EngineCommand) {
-        if let Some(tab) = self.controller.session.active_id() {
+        if let Some(tab) = self.session.active_id() {
             self.send(command(tab));
         }
     }
 
+    fn toggle_reader(&mut self) {
+        let Some(tab) = self.session.active() else { return };
+        if tab.details().reader_active {
+            return self.reload();
+        }
+        let (Some(url), id, inputs) = (tab.url().cloned(), tab.id(), self.inputs.clone()) else {
+            return;
+        };
+        let reply = Box::new(move |result: Result<String, _>| {
+            let Some(inputs) = inputs.upgrade() else { return };
+            let _ = inputs.send(match result {
+                Ok(html) => Input::PageRead { tab: id, url, html },
+                Err(_) => Input::ReaderReady {
+                    tab: id,
+                    url,
+                    html: Err("This page is too large for the reader.".to_owned()),
+                },
+            });
+        });
+        self.send(EngineCommand::ReadPage { reply });
+    }
+
+    fn render_article(&self, tab: TabId, url: Url, html: String) {
+        use browser_core::Theme;
+        let theme = match self.config.theme {
+            Theme::System => ReaderTheme::System,
+            Theme::Light => ReaderTheme::Light,
+            Theme::Dark => ReaderTheme::Dark,
+            Theme::Amoled => ReaderTheme::Amoled,
+        };
+        let inputs = self.inputs.clone();
+        self.network.spawn_blocking(move || {
+            let html = browser_reader::render(&html, &url, theme)
+                .map(|page| page.html)
+                .map_err(|error| error.to_string());
+            if let Some(inputs) = inputs.upgrade() {
+                let _ = inputs.send(Input::ReaderReady { tab, url, html });
+            }
+        });
+    }
+
+    fn show_article(&mut self, tab: TabId, url: &Url, html: Result<String, String>) {
+        // The user may have moved on meanwhile.
+        if self.tab(tab).and_then(Tab::url) != Some(url) {
+            return;
+        }
+        match html {
+            Ok(html) => {
+                self.apply(tab, TabInput::Reload);
+                let _ = self.session.set_reader_active(tab, true);
+                self.send(EngineCommand::ShowReader { tab, html });
+            }
+            Err(reason) => self.message(reason),
+        }
+    }
+
+    async fn download(&mut self, request: Request) {
+        match self.downloads.add(request).await {
+            Ok(file_name) => self.message(format!("Downloading {file_name}")),
+            Err(reason) => self.message(reason),
+        }
+    }
+
+    /// Adds the page to the history, if it is one and not an error message.
+    fn remember_visit(&self, tab: TabId) {
+        let Some(tab) = self.tab(tab).filter(|tab| self.is_remembered(tab)) else { return };
+        let is_page = matches!(
+            tab.details().security,
+            Security::Secure | Security::Insecure | Security::CertificateBypassed
+        );
+        if let (Some(url), true, false) = (tab.url(), is_page, tab.details().reader_active)
+            && let Err(error) = self.services.storage.record_visit(url.as_str(), tab.title())
+        {
+            tracing::error!(%error, "could not record a visit");
+        }
+    }
+
+    /// Pages can change their title long after they were loaded.
+    fn remember_title(&self, tab: TabId, title: &str) {
+        if let Some(tab) = self.tab(tab).filter(|tab| self.is_remembered(tab))
+            && let (Some(url), TabState::Complete) = (tab.url(), tab.state())
+            && let Err(error) = self.services.storage.update_title(url.as_str(), title)
+        {
+            tracing::error!(%error, "could not record a title");
+        }
+    }
+
+    fn is_remembered(&self, tab: &Tab) -> bool {
+        self.config.save_history && !tab.is_private()
+    }
+
+    fn clear_browsing_data(&mut self) {
+        self.send(EngineCommand::ClearBrowsingData);
+        self.services.resolver.clear_cache();
+        self.session.forget_closed_tabs();
+        if let Err(error) = self.services.storage.clear_browsing_data() {
+            tracing::error!(%error, "could not clear the history");
+            self.message("The history could not be deleted.");
+        }
+        self.services.thumbnails.keep_only(self.session.tabs());
+    }
+
+    fn config_changed(&mut self) {
+        self.config = self.services.config();
+        match self.config.homepage_url() {
+            Ok(homepage) => self.homepage = homepage,
+            Err(error) => tracing::error!(%error, "keeping the old homepage"),
+        }
+        self.page.of = None;
+        if !self.config.restore_session
+            && let Err(error) = std::fs::remove_file(&self.session_path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::error!(%error, "could not delete the saved session");
+        }
+        self.notice(Notice::Settings((&self.config).into()));
+    }
+
     fn apply(&mut self, tab: TabId, input: TabInput) {
-        match self.session().apply(tab, input) {
+        match self.session.apply(tab, input) {
             Ok(()) => {}
             // Normal: the engine had events in flight when the tab closed or crashed.
             Err(error @ (SessionError::UnknownTab(_) | SessionError::Transition(_))) => {
@@ -284,18 +854,66 @@ impl Running {
         }
     }
 
-    fn publish_state(&self) {
-        let session = &self.controller.session;
+    fn notice(&self, notice: Notice) {
+        let _ = self.notices.send(notice);
+    }
+
+    fn message(&self, text: impl Into<String>) {
+        self.notice(Notice::Message(text.into()));
+    }
+
+    fn publish_state(&mut self) {
+        self.look_up_page();
         let state = BrowserState {
-            active_tab: session.active().map(TabInfo::from),
-            tab_count: u32::try_from(session.tabs().len()).unwrap_or(u32::MAX),
-            blocked_requests: self.controller.policy.stats().blocked,
+            active_tab: self.session.active().map(|tab| self.info(tab)),
+            tabs: self.session.tabs().iter().map(TabSummary::from).collect(),
+            can_undo_close: self.session.can_undo_close(),
+            blocked_requests: self.services.policy.stats().blocked,
+            find: self.find,
         };
         self.state.send_if_modified(|current| {
             let changed = *current != state;
             *current = state;
             changed
         });
+    }
+
+    fn look_up_page(&mut self) {
+        let tab = self.session.active();
+        let of = tab.map_or((None, false), |tab| (tab.url().cloned(), tab.is_private()));
+        if self.page.of.as_ref() == Some(&of) {
+            return;
+        }
+        let services = &self.services;
+        self.page.shield_enabled = of.0.as_ref().is_some_and(|url| services.blocker.protects(url));
+        self.page.bookmarked = of.0.as_ref().is_some_and(|url| {
+            services.storage.is_bookmarked(url.as_str()).unwrap_or_else(|error| {
+                tracing::error!(%error, "could not look for a bookmark");
+                false
+            })
+        });
+        self.page.of = Some(of);
+    }
+
+    fn info(&self, tab: &Tab) -> TabInfo {
+        let details = tab.details();
+        TabInfo {
+            id: tab.id().0,
+            url: tab.url().map(ToString::to_string),
+            title: tab.title().map(str::to_owned),
+            state: tab.state().into(),
+            progress: tab.progress(),
+            can_go_back: tab.history().can_go_back(),
+            can_go_forward: tab.history().can_go_forward(),
+            private: tab.is_private(),
+            desktop_mode: details.desktop_mode,
+            zoom_percent: details.zoom_percent,
+            shield_enabled: self.page.shield_enabled,
+            blocked_on_page: details.blocked_requests,
+            security: details.security.into(),
+            reader_active: details.reader_active,
+            bookmarked: self.page.bookmarked,
+        }
     }
 
     /// Schedules a save without postponing one that is already due.
@@ -305,273 +923,21 @@ impl Running {
 
     fn save(&mut self) {
         self.save_at = None;
-        if !self.controller.config.restore_session {
+        self.services.thumbnails.keep_only(self.session.tabs());
+        if !self.config.restore_session {
             return;
         }
-        if let Err(error) = self.controller.session.snapshot().save(&self.controller.session_path) {
+        if let Err(error) = self.session.snapshot().save(&self.session_path) {
             tracing::error!(%error, "could not save the session");
         }
     }
 }
 
-/// Calls the listener. A separate task, so that a slow listener delays only
-/// itself; it then receives the latest state instead of every one it missed.
-async fn notify(
-    mut events: broadcast::Receiver<BrowserEvent>,
-    mut state: watch::Receiver<BrowserState>,
-    mut messages: tokio::sync::mpsc::UnboundedReceiver<String>,
-    listener: Arc<dyn BrowserListener>,
-) {
-    // UniFFI turns an exception thrown by the listener into a panic.
-    let call = |action: &dyn Fn(&dyn BrowserListener)| {
-        contain("browser listener", || action(&*listener));
-    };
-    loop {
-        tokio::select! {
-            changed = state.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-                let latest = state.borrow_and_update().clone();
-                call(&|listener| listener.on_state_changed(latest.clone()));
-            },
-            event = events.recv() => match event {
-                Ok(event) => notify_event(event, &call),
-                Err(RecvError::Lagged(missed)) => tracing::warn!(missed, "listener fell behind"),
-                Err(RecvError::Closed) => return,
-            },
-            Some(message) = messages.recv() => {
-                call(&|listener| listener.on_message(message.clone()));
-            },
-        }
-    }
-}
-
-type Notification<'a> = &'a dyn Fn(&dyn BrowserListener);
-
-fn notify_event(event: BrowserEvent, call: &dyn Fn(Notification)) {
-    match event {
-        BrowserEvent::KeyboardRequested { multiline, .. } => {
-            call(&|listener| listener.on_keyboard_requested(multiline));
-        }
-        BrowserEvent::KeyboardDismissed { .. } => {
-            call(&|listener| listener.on_keyboard_dismissed());
-        }
-        BrowserEvent::EngineFailed { reason } => {
-            call(&|listener| listener.on_engine_failed(reason.clone()));
-        }
-        // Everything else is part of `BrowserState`.
-        _ => {}
-    }
+fn find_tab(session: &SessionManager, id: TabId) -> Option<&Tab> {
+    session.tabs().iter().find(|tab| tab.id() == id)
 }
 
 #[cfg(test)]
-#[expect(clippy::unwrap_used)]
-mod tests {
-    use std::sync::Mutex;
-    use std::sync::mpsc::{self, Receiver, Sender};
-
-    use browser_engine::{EngineError, RenderBackend};
-
-    use super::*;
-    use crate::browser::LoadState;
-
-    const TIMEOUT: Duration = Duration::from_secs(10);
-
-    /// Reports what the controller asks of the engine.
-    struct Recorder(Sender<String>);
-
-    impl RenderBackend for Recorder {
-        fn execute(&mut self, command: EngineCommand) -> Result<(), EngineError> {
-            let line = match command {
-                EngineCommand::Load { tab, url } => format!("load {tab} {url}"),
-                EngineCommand::ActivateTab(Some(tab)) => format!("activate {tab}"),
-                EngineCommand::CloseTab(tab) => format!("close {tab}"),
-                other => format!("{other:?}"),
-            };
-            let _ = self.0.send(line);
-            Ok(())
-        }
-
-        fn pump(&mut self) {}
-    }
-
-    struct Listener(Mutex<Sender<String>>, Mutex<Sender<BrowserState>>);
-
-    impl Listener {
-        fn note(&self, text: impl Into<String>) {
-            let _ = self.0.lock().unwrap().send(text.into());
-        }
-    }
-
-    impl BrowserListener for Listener {
-        fn on_state_changed(&self, state: BrowserState) {
-            let _ = self.1.lock().unwrap().send(state);
-        }
-        fn on_keyboard_requested(&self, multiline: bool) {
-            self.note(format!("keyboard {multiline}"));
-        }
-        fn on_keyboard_dismissed(&self) {
-            self.note("no keyboard");
-        }
-        fn on_message(&self, message: String) {
-            self.note(message);
-        }
-        #[expect(clippy::panic)]
-        fn on_engine_failed(&self, reason: String) {
-            self.note(reason);
-            panic!("like an exception thrown by Kotlin");
-        }
-    }
-
-    struct Fixture {
-        inputs: tokio::sync::mpsc::UnboundedSender<Input>,
-        commands: Receiver<String>,
-        notes: Receiver<String>,
-        states: Receiver<BrowserState>,
-        tab_ids: TabIdAllocator,
-        directory: tempfile::TempDir,
-        _runtime: tokio::runtime::Runtime,
-    }
-
-    impl Fixture {
-        fn start(saved: Option<SessionSnapshot>) -> Self {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_time()
-                .build()
-                .unwrap();
-            let directory = tempfile::tempdir().unwrap();
-            let (commands_sender, commands) = mpsc::channel();
-            let (notes_sender, notes) = mpsc::channel();
-            let (states_sender, states) = mpsc::channel();
-            let (inputs, receiver) = tokio::sync::mpsc::unbounded_channel();
-            let config =
-                BrowserConfig { homepage: "https://home.test/".into(), ..Default::default() };
-            let policy = Arc::new(PolicyEngine::from_config(&config));
-            let path = directory.path().join("session.json");
-            let controller = Controller::new(config, path, policy).unwrap();
-            let tab_ids = controller.tab_ids();
-            let engine =
-                EngineHandle::start(Arc::new(|_| {}), move |_| Recorder(commands_sender)).unwrap();
-            let listener = Listener(Mutex::new(notes_sender), Mutex::new(states_sender));
-            controller.spawn(runtime.handle(), engine, saved, receiver, Arc::new(listener));
-            Self { inputs, commands, notes, states, tab_ids, directory, _runtime: runtime }
-        }
-
-        fn send(&self, input: Input) {
-            self.inputs.send(input).unwrap();
-        }
-
-        fn expect_commands(&self, expected: &[&str]) {
-            for expected in expected {
-                assert_eq!(self.commands.recv_timeout(TIMEOUT).unwrap(), *expected);
-            }
-        }
-
-        fn wait_for_state(&self, matches: impl Fn(&BrowserState) -> bool) -> BrowserState {
-            loop {
-                let state = self.states.recv_timeout(TIMEOUT).unwrap();
-                if matches(&state) {
-                    return state;
-                }
-            }
-        }
-    }
-
-    fn url(text: &str) -> Url {
-        Url::parse(text).unwrap()
-    }
-
-    #[test]
-    fn starts_at_the_homepage_and_follows_the_engine() {
-        let fixture = Fixture::start(None);
-        fixture.expect_commands(&["activate tab-1", "load tab-1 https://home.test/"]);
-        fixture.send(Input::Open("example.com".into()));
-        fixture.expect_commands(&["activate tab-1", "load tab-1 https://example.com/"]);
-
-        let tab = TabId(1);
-        let urls = vec![url("https://home.test/"), url("https://example.com/")];
-        fixture.send(Input::Engine(EngineEvent::HistoryChanged { tab, urls, current: 1 }));
-        fixture.send(Input::Engine(EngineEvent::Load { tab, phase: LoadPhase::Finished }));
-        let state = fixture.wait_for_state(|state| {
-            state.active_tab.as_ref().is_some_and(|tab| tab.state == LoadState::Complete)
-        });
-        let info = state.active_tab.unwrap();
-        assert_eq!(info.url.as_deref(), Some("https://example.com/"));
-        assert!(info.can_go_back && !info.can_go_forward && info.progress == 100);
-        fixture.send(Input::Back);
-        fixture.expect_commands(&["GoBack"]);
-    }
-
-    #[test]
-    fn crashed_pages_are_loaded_afresh() {
-        let fixture = Fixture::start(None);
-        fixture.expect_commands(&["activate tab-1", "load tab-1 https://home.test/"]);
-        let tab = TabId(1);
-        fixture.send(Input::Engine(EngineEvent::PageCrashed { tab, reason: "oom".into() }));
-        fixture.wait_for_state(|state| {
-            state.active_tab.as_ref().is_some_and(|tab| tab.state == LoadState::Crashed)
-        });
-        fixture.send(Input::Reload);
-        fixture.expect_commands(&["load tab-1 https://home.test/"]);
-        fixture.send(Input::Reload);
-        fixture.expect_commands(&["Reload"]);
-    }
-
-    #[test]
-    fn popups_open_and_close_as_tabs() {
-        let fixture = Fixture::start(None);
-        fixture.expect_commands(&["activate tab-1", "load tab-1 https://home.test/"]);
-        let (tab, opener) = (fixture.tab_ids.next_id(), TabId(1));
-        fixture.send(Input::Engine(EngineEvent::PopupOpened { tab, opener }));
-        fixture.expect_commands(&["activate tab-2"]);
-        fixture.wait_for_state(|state| state.tab_count == 2);
-        fixture.send(Input::CloseActiveTab);
-        fixture.expect_commands(&["close tab-2", "activate tab-1"]);
-        fixture.send(Input::CloseActiveTab);
-        fixture.expect_commands(&[
-            "close tab-1",
-            "activate tab-3",
-            "load tab-3 https://home.test/",
-        ]);
-    }
-
-    #[test]
-    fn restored_tabs_load_only_when_shown() {
-        let mut session = SessionManager::default();
-        for path in ["a", "b"] {
-            let tab = session.open(true);
-            let urls = vec![url(&format!("https://example.com/{path}"))];
-            session.apply(tab, TabInput::HistoryChanged { urls, current: 0 }).unwrap();
-        }
-        let fixture = Fixture::start(Some(session.snapshot()));
-        fixture.expect_commands(&["activate tab-2", "load tab-2 https://example.com/b"]);
-
-        // Going to the background saves at once.
-        fixture.send(Input::SetVisible(false));
-        fixture.expect_commands(&["SetVisible"]);
-        fixture.send(Input::CloseActiveTab);
-        fixture.expect_commands(&[
-            "close tab-2",
-            "activate tab-1",
-            "load tab-1 https://example.com/a",
-        ]);
-        let saved =
-            SessionSnapshot::load(&fixture.directory.path().join("session.json")).unwrap().unwrap();
-        assert_eq!((saved.tabs.len(), saved.active), (2, Some(1)));
-    }
-
-    #[test]
-    fn messages_reach_the_listener_even_after_it_misbehaves() {
-        let fixture = Fixture::start(None);
-        let note = || fixture.notes.recv_timeout(TIMEOUT).unwrap();
-        fixture.send(Input::Engine(EngineEvent::Failed { reason: "bug".into() }));
-        assert_eq!(note(), "bug");
-        fixture
-            .send(Input::Engine(EngineEvent::KeyboardRequested { tab: TabId(1), multiline: true }));
-        assert_eq!(note(), "keyboard true");
-        fixture.send(Input::Open("javascript:alert(1)".into()));
-        assert!(note().contains("javascript"));
-    }
-}
+#[path = "controller_tests.rs"]
+#[expect(clippy::indexing_slicing, clippy::unwrap_used)]
+mod tests;

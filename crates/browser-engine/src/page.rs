@@ -586,6 +586,8 @@ impl WebViewDelegate for PageDelegate {
         }
         if status == LoadStatus::Started {
             self.shared.dismiss_prompts(self.state.tab);
+            // Not known again, as the session assumes too.
+            self.state.security.set(Security::None);
         } else if let Some(url) = view.url() {
             self.update_security(&url);
         }

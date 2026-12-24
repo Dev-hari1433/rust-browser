@@ -3,7 +3,8 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use browser_core::BrowserConfig;
 use url::Url;
@@ -63,6 +64,7 @@ pub trait RequestPolicy: Send + Sync {
 #[derive(Default)]
 pub struct PolicyEngine {
     policies: Vec<Box<dyn RequestPolicy>>,
+    https_only: Arc<AtomicBool>,
     counters: Counters,
 }
 
@@ -96,10 +98,15 @@ impl PolicyEngine {
         if let Some(blocker) = blocker {
             engine.push(AdblockPolicy(blocker));
         }
-        if config.https_only {
-            engine.push(HttpsUpgrade);
-        }
+        engine.set_https_only(config.https_only);
+        engine.push(Switched(engine.https_only.clone(), HttpsUpgrade));
         engine
+    }
+
+    /// Whether to load plain-HTTP pages over HTTPS from now on. Only for engines made
+    /// from a configuration.
+    pub fn set_https_only(&self, enabled: bool) {
+        self.https_only.store(enabled, Ordering::Relaxed);
     }
 
     /// Adds a policy that runs after the existing ones.
@@ -204,6 +211,19 @@ impl RequestPolicy for HttpsUpgrade {
         let mut upgraded = request.url.clone();
         upgraded.set_scheme("https").ok()?;
         Some(Decision::Upgrade(upgraded))
+    }
+}
+
+/// A policy that can be turned off.
+struct Switched<P>(Arc<AtomicBool>, P);
+
+impl<P: RequestPolicy> RequestPolicy for Switched<P> {
+    fn name(&self) -> &'static str {
+        self.1.name()
+    }
+
+    fn evaluate(&self, request: &RequestInfo) -> Option<Decision> {
+        if self.0.load(Ordering::Relaxed) { self.1.evaluate(request) } else { None }
     }
 }
 
