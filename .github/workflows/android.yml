@@ -126,7 +126,7 @@ jobs:
       fail-fast: false
       matrix:
         # The oldest supported version and a recent one.
-        api: [26, 34]
+        api: [26, 28]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -163,3 +163,4 @@ jobs:
           for file in results/screenshots/*.png; do
             echo "SHOT $(basename "$file") $(convert "$file" -resize 360x -quality 60 jpg:- | base64 -w0)"
           done
+          cat results/sf.txt

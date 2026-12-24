@@ -17,3 +17,9 @@ adb logcat -d > results/logcat.txt
 adb pull "/sdcard/Android/data/$app/files/screenshots" results/ || true
 grep -E 'RustBrowser|libc  |DEBUG  |AndroidRuntime' results/logcat.txt | tail -n 200 || true
 grep -q '^OK (' results/tests.txt
+mkdir -p results/screenshots
+adb shell am force-stop $app
+adb shell am start -n $app/.MainActivity
+sleep 1; adb exec-out screencap -p > results/screenshots/early.png
+sleep 12; adb exec-out screencap -p > results/screenshots/late.png
+adb shell dumpsys SurfaceFlinger | grep -v "^ *$" | head -c 14000 > results/sf.txt
