@@ -13,6 +13,9 @@ on:
       print_screenshots:
         description: Print the emulator's screenshots into its log, as base64
         type: boolean
+      rounds:
+        description: How often to run the emulator tests, to find failures that depend on luck
+        default: "1"
 
 concurrency:
   group: android-${{ github.ref }}
@@ -169,7 +172,7 @@ jobs:
           disk-size: 6000M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash .github/emulator-test.sh
+          script: bash .github/emulator-test.sh ${{ inputs.rounds || 1 }}
       - name: Print the screenshots
         if: ${{ !cancelled() && inputs.print_screenshots }}
         run: |

@@ -11,12 +11,13 @@ import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
@@ -72,13 +73,25 @@ abstract class AppTest {
 
     protected fun string(id: Int, vararg arguments: Any) = compose.activity.getString(id, *arguments)
 
-    protected fun button(label: Int) = compose.onNodeWithContentDescription(string(label))
+    /**
+     * The one thing on screen that matches, once there is one. The engine updates the
+     * screen whenever it likes, so what a test wants to use may be about to appear.
+     */
+    protected fun node(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        waitUntil("there is one node where ${matcher.description}") {
+            compose.onAllNodes(matcher).fetchSemanticsNodes().size == 1
+        }
+        return compose.onNode(matcher)
+    }
+
+    protected fun button(label: Int) = node(hasContentDescription(string(label)))
+
+    protected fun tagged(tag: String) = node(hasTestTag(tag))
 
     protected fun click(label: Int) = click(string(label))
 
     protected fun click(text: String) {
-        waitUntil("'$text' is shown") { isShown(text) }
-        compose.onNodeWithText(text).performClick()
+        node(hasText(text)).performClick()
         compose.waitForIdle()
     }
 
@@ -90,7 +103,7 @@ abstract class AppTest {
     protected fun menu(label: Int) {
         button(R.string.menu).performClick()
         waitUntil("the menu is open") { isShown(string(R.string.settings)) }
-        compose.onNodeWithText(string(label)).performScrollTo().performClick()
+        node(hasText(string(label))).performScrollTo().performClick()
         compose.waitForIdle()
     }
 
@@ -101,11 +114,18 @@ abstract class AppTest {
             .bufferedReader().use { it.readText() }
 
     protected fun open(address: String) {
-        compose.onNodeWithTag(ADDRESS_BAR).performClick()
-        compose.waitForIdle()
-        compose.onNodeWithTag(ADDRESS_BAR).performTextReplacement(address)
-        compose.onNodeWithTag(ADDRESS_BAR).performImeAction()
+        type(address)
+        addressField().performImeAction()
     }
+
+    /** Types into the address bar without going there. */
+    protected fun type(address: String) {
+        tagged(ADDRESS_BAR).performClick()
+        addressField().performTextReplacement(address)
+    }
+
+    /** The address bar has the same tag whether it is being edited or not. */
+    private fun addressField() = node(hasTestTag(ADDRESS_BAR) and hasSetTextAction())
 
     protected fun waitForPage(title: String) = waitUntil("page '$title' loaded") {
         tab?.title == title && tab?.state == LoadState.COMPLETE

@@ -8,7 +8,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -100,12 +99,13 @@ class FeaturesTest : AppTest() {
         // Servo may ask for a script twice: to fetch it early, and to run it.
         waitUntil("both trackers are blocked") { (tab?.blockedOnPage ?: 0u) >= 2u }
 
-        compose.onNode(hasContentDescription(string(R.string.site_info), substring = true)).performClick()
+        node(hasContentDescription(string(R.string.site_info), substring = true)).performClick()
+        waitUntil("the shield is shown") { isShown(string(R.string.shield)) }
         screenshot("site")
         click(R.string.shield)
+        // This also reloads the page.
         waitUntil("the shield is down") { tab?.shieldEnabled == false }
         pressBack()
-        button(R.string.reload).performClick()
         waitUntil("nothing is blocked") { tab?.blockedOnPage == 0u && tab?.title == "ads" && !loading() }
     }
 
@@ -128,22 +128,22 @@ class FeaturesTest : AppTest() {
         visit("/green", "green")
         waitForColor(Color.GREEN)
 
-        compose.onNodeWithTag(TABS_BUTTON).performClick()
+        tagged(TABS_BUTTON).performClick()
         waitUntil("both tabs are shown") { isTagShown(tabTag(1)) }
         waitUntil("both have a picture") { engine.state.value.tabs.all { it.thumbnailVersion > 0u } }
         SystemClock.sleep(500) // Only for the screenshot.
         screenshot("tabs")
-        compose.onNodeWithTag(tabTag(0)).performClick()
+        tagged(tabTag(0)).performClick()
         waitUntil("the first tab is back") { tab?.title == "red" }
         waitForColor(Color.RED)
 
         // Swiping across the address bar turns to the next tab and back.
-        compose.onNodeWithTag(ADDRESS_BAR).performTouchInput { swipeLeft() }
+        tagged(ADDRESS_BAR).performTouchInput { swipeLeft() }
         waitUntil("the next tab is shown") { tab?.title == "green" }
-        compose.onNodeWithTag(ADDRESS_BAR).performTouchInput { swipeRight() }
+        tagged(ADDRESS_BAR).performTouchInput { swipeRight() }
         waitUntil("the first tab is shown") { tab?.title == "red" }
 
-        compose.onNodeWithTag(TABS_BUTTON).performClick()
+        tagged(TABS_BUTTON).performClick()
         waitUntil("the tabs are shown") { isTagShown(tabTag(1)) }
         compose.onAllNodes(hasContentDescription(string(R.string.close_tab)))[1].performClick()
         waitUntil("one tab is left") { engine.state.value.tabs.size == 1 }
@@ -159,7 +159,7 @@ class FeaturesTest : AppTest() {
         visit("/secret", "secret")
         visit("/traces", "traces:private=1:1")
 
-        compose.onNodeWithTag(TABS_BUTTON).performClick()
+        tagged(TABS_BUTTON).performClick()
         waitUntil("only the private tab is shown") { isTagShown(tabTag(0)) }
         compose.onAllNodesWithTag(tabTag(1)).assertCountEquals(0)
         click(R.string.close_all)
@@ -178,9 +178,7 @@ class FeaturesTest : AppTest() {
         waitUntil("the visit is remembered") { query { suggestions("lighth", 5u) }.isNotEmpty() }
         visit("/red", "red")
 
-        compose.onNodeWithTag(ADDRESS_BAR).performClick()
-        compose.waitForIdle()
-        compose.onNodeWithTag(ADDRESS_BAR).performTextReplacement("lighth")
+        type("lighth")
         waitUntil("the page is suggested") { isShown("Lighthouses of the north") }
         screenshot("suggestions")
         click("Lighthouses of the north")
@@ -206,7 +204,7 @@ class FeaturesTest : AppTest() {
         waitUntil("the question is shown") { isShown("Are you sure?") }
         click(R.string.cancel)
         waitUntil("the prompt is shown") { isTagShown(PROMPT_FIELD) }
-        compose.onNodeWithTag(PROMPT_FIELD).performTextReplacement("Asha")
+        tagged(PROMPT_FIELD).performTextReplacement("Asha")
         click(R.string.ok)
         waitUntil("the page got the answers") { tab?.title == "answers:false:Asha" }
     }
@@ -214,8 +212,7 @@ class FeaturesTest : AppTest() {
     @Test
     fun choosesFromADropDown() {
         visit("/select", "select")
-        waitUntil("the page is drawn") { capture() != null }
-        SystemClock.sleep(500)
+        waitForText()
         tap(y = 0.3f)
         waitUntil("the choices are shown") { isShown("banana") }
         screenshot("select")
@@ -226,6 +223,7 @@ class FeaturesTest : AppTest() {
     @Test
     fun keepsSettings() {
         menu(R.string.settings)
+        waitUntil("the settings are shown") { isShown(string(R.string.toolbar_position)) }
         screenshot("settings")
         click(R.string.toolbar_position)
         click(R.string.top)
@@ -244,7 +242,7 @@ class FeaturesTest : AppTest() {
         assertTrue(saved, saved.contains("\"top\"") && saved.contains("\"amoled\""))
         compose.activityRule.scenario.recreate()
         waitForColor(Color.GREEN)
-        val bar = compose.onNodeWithTag(ADDRESS_BAR).fetchSemanticsNode().boundsInWindow
+        val bar = tagged(ADDRESS_BAR).fetchSemanticsNode().boundsInWindow
         assertTrue("above the page: $bar", bar.bottom < compose.activity.window.decorView.height / 2)
     }
 
@@ -252,7 +250,7 @@ class FeaturesTest : AppTest() {
     fun findsTextInThePage() {
         visit("/find", "find")
         menu(R.string.find_in_page)
-        compose.onNodeWithTag(FIND_FIELD).performTextReplacement("whale")
+        tagged(FIND_FIELD).performTextReplacement("whale")
         waitUntil("three are found") { engine.state.value.find?.total == 3u }
         button(R.string.find_next).performClick()
         waitUntil("the second one is shown") { engine.state.value.find?.current == 2u }
@@ -297,7 +295,7 @@ class FeaturesTest : AppTest() {
     @Test
     fun asksBeforeOpeningAnotherApp() {
         visit("/phone", "phone")
-        SystemClock.sleep(500)
+        waitForText()
         tap()
         waitUntil("the number is shown") { isShown(string(R.string.open_other_app, "+15550100")) }
         screenshot("external")
