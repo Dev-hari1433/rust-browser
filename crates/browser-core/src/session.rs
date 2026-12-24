@@ -10,7 +10,7 @@ use url::Url;
 use crate::events::{BrowserEvent, EventBus};
 use crate::history::NavigationHistory;
 use crate::persist::write_atomically;
-use crate::tab::{Tab, TabId, TabInput, TransitionError};
+use crate::tab::{Tab, TabId, TabIdAllocator, TabInput, TransitionError};
 
 const SNAPSHOT_VERSION: u32 = 1;
 
@@ -66,7 +66,7 @@ impl SessionSnapshot {
 pub struct SessionManager {
     tabs: Vec<Tab>,
     active: Option<TabId>,
-    last_id: u64,
+    ids: TabIdAllocator,
     bus: EventBus,
 }
 
@@ -91,9 +91,22 @@ impl SessionManager {
         self.tab(self.active?)
     }
 
+    pub fn id_allocator(&self) -> TabIdAllocator {
+        self.ids.clone()
+    }
+
+    /// Adds and activates a tab the engine opened on behalf of a page
+    /// (`window.open`, `target=_blank`), next to its opener.
+    pub fn adopt_popup(&mut self, id: TabId, opener: TabId) {
+        let index = self.index_of(opener).map_or(self.tabs.len(), |index| index + 1);
+        self.tabs.insert(index, Tab::new(id));
+        self.bus.publish(BrowserEvent::TabOpened(id));
+        self.set_active(Some(id));
+    }
+
     /// Opens a blank tab at the end of the strip.
     pub fn open(&mut self, activate: bool) -> TabId {
-        let id = self.next_id();
+        let id = self.ids.next_id();
         self.insert(Tab::new(id));
         if activate || self.active.is_none() {
             self.set_active(Some(id));
@@ -107,15 +120,15 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Closes a tab. If it was active its right-hand neighbour takes over, or the
-    /// left-hand one when it was last. Returns the tab that is active afterwards.
+    /// Closes a tab. If it was active, the tab to its left takes over (the opener,
+    /// for a pop-up), or its right-hand neighbour when it was first. Returns the tab that is active afterwards.
     pub fn close(&mut self, id: TabId) -> Result<Option<TabId>, SessionError> {
         let index = self.index_of(id)?;
         self.tabs[index].apply(TabInput::Close)?;
         self.tabs.remove(index);
         self.bus.publish(BrowserEvent::TabClosed(id));
         if self.active == Some(id) {
-            let successor = self.tabs.get(index).or_else(|| self.tabs.last()).map(Tab::id);
+            let successor = self.tabs.get(index.saturating_sub(1)).map(Tab::id);
             self.set_active(successor);
         }
         Ok(self.active)
@@ -162,7 +175,7 @@ impl SessionManager {
             let Some(url) = history.current().map(|entry| entry.url.clone()) else {
                 continue;
             };
-            let id = self.next_id();
+            let id = self.ids.next_id();
             self.insert(Tab::restored(id, history));
             if snapshot.active == Some(index) {
                 active = Some(id);
@@ -173,11 +186,6 @@ impl SessionManager {
             self.set_active(Some(id));
         }
         restored
-    }
-
-    fn next_id(&mut self) -> TabId {
-        self.last_id += 1;
-        TabId(self.last_id)
     }
 
     fn insert(&mut self, tab: Tab) {
@@ -259,11 +267,23 @@ mod tests {
         let (a, b, c) = (session.open(true), session.open(false), session.open(false));
         assert_eq!(session.active_id(), Some(a));
         session.activate(b).unwrap();
-        assert_eq!(session.close(b).unwrap(), Some(c));
-        assert_eq!(session.close(c).unwrap(), Some(a));
-        assert_eq!(session.close(a).unwrap(), None);
+        assert_eq!(session.close(b).unwrap(), Some(a));
+        assert_eq!(session.close(a).unwrap(), Some(c));
+        assert_eq!(session.close(c).unwrap(), None);
         assert!(matches!(session.close(a), Err(SessionError::UnknownTab(_))));
         assert_ne!(session.open(true), a, "ids are never reused");
+    }
+
+    #[test]
+    fn popups_sit_next_to_their_opener_and_return_to_it() {
+        let mut session = SessionManager::default();
+        let (opener, other) = (session.open(true), session.open(false));
+        let popup = session.id_allocator().next_id();
+        session.adopt_popup(popup, opener);
+        let order: Vec<_> = session.tabs().iter().map(Tab::id).collect();
+        assert_eq!(order, [opener, popup, other]);
+        assert_eq!(session.active_id(), Some(popup));
+        assert_eq!(session.close(popup).unwrap(), Some(opener));
     }
 
     #[test]

@@ -17,5 +17,5 @@ pub use events::{BrowserEvent, EventBus};
 pub use history::{HistoryEntry, NavigationHistory};
 pub use omnibox::{OmniboxError, resolve_input};
 pub use session::{SessionError, SessionManager, SessionSnapshot, TabSnapshot};
-pub use tab::{Tab, TabId, TabInput, TabState, TransitionError};
+pub use tab::{Tab, TabId, TabIdAllocator, TabInput, TabState, TransitionError};
 pub use url::Url;

@@ -17,6 +17,8 @@ pub enum BlockReason {
     BlockedHost(String),
     /// A public page tried to reach a device on the local network.
     PrivateNetwork,
+    /// The request is unencrypted and cannot be upgraded.
+    Insecure,
     /// A filter-list rule matched (used by Phase 2 content blocking).
     Filter(String),
 }
@@ -28,6 +30,7 @@ impl fmt::Display for BlockReason {
             Self::PrivateNetwork => {
                 formatter.write_str("a public site tried to reach your local network")
             },
+            Self::Insecure => formatter.write_str("the connection would not be encrypted"),
             Self::Filter(rule) => write!(formatter, "blocked by filter {rule}"),
         }
     }
@@ -87,23 +90,29 @@ impl PolicyEngine {
         self.policies.push(Box::new(policy));
     }
 
-    pub fn decide(&self, request: &RequestInfo) -> Decision {
-        let decided = self
-            .policies
+    /// What would be decided, without counting it as a request.
+    pub fn evaluate(&self, request: &RequestInfo) -> Decision {
+        self.policies
             .iter()
-            .find_map(|policy| policy.evaluate(request).map(|decision| (policy.name(), decision)));
-        let Some((policy, decision)) = decided else {
-            self.counters.allowed.fetch_add(1, Ordering::Relaxed);
-            return Decision::Allow;
-        };
+            .find_map(|policy| {
+                let decision = policy.evaluate(request)?;
+                // Hosts only: full URLs do not belong in the device log.
+                let host = request.url.host_str();
+                tracing::debug!(policy = policy.name(), host, kind = ?request.kind, "matched");
+                Some(decision)
+            })
+            .unwrap_or(Decision::Allow)
+    }
+
+    /// Decides about a request that is being made now.
+    pub fn decide(&self, request: &RequestInfo) -> Decision {
+        let decision = self.evaluate(request);
         let counter = match decision {
             Decision::Allow => &self.counters.allowed,
             Decision::Block(_) | Decision::Respond { .. } => &self.counters.blocked,
             Decision::Upgrade(_) => &self.counters.upgraded,
         };
         counter.fetch_add(1, Ordering::Relaxed);
-        // Hosts only: full URLs do not belong in the device log.
-        tracing::debug!(policy, host = request.url.host_str(), ?request.kind, "request decided");
         decision
     }
 
@@ -198,7 +207,7 @@ impl RequestPolicy for PrivateNetworkGuard {
         if request.kind == ResourceKind::Document {
             return None;
         }
-        let page = request.first_party.as_ref()?;
+        let page = request.initiator.as_ref()?;
         let page_is_public = matches!(page.scheme(), "http" | "https") && !is_private_network(page);
         // A LAN page may use the LAN, but not services on this device.
         let crosses_boundary = (page_is_public && is_private_network(&request.url)) ||
@@ -218,7 +227,7 @@ mod tests {
     fn subresource(page: &str, url: &str) -> RequestInfo {
         RequestInfo {
             kind: ResourceKind::Fetch,
-            first_party: Some(Url::parse(page).unwrap()),
+            initiator: Some(Url::parse(page).unwrap()),
             ..request(url)
         }
     }

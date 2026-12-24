@@ -13,6 +13,8 @@
 //! ```
 
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -32,6 +34,17 @@ pub struct TabId(pub u64);
 impl fmt::Display for TabId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "tab-{}", self.0)
+    }
+}
+
+/// Hands out ids that are never reused. Clones share one sequence, so the engine
+/// can name a pop-up immediately, while the page is still waiting for it.
+#[derive(Clone, Debug, Default)]
+pub struct TabIdAllocator(Arc<AtomicU64>);
+
+impl TabIdAllocator {
+    pub fn next_id(&self) -> TabId {
+        TabId(self.0.fetch_add(1, Ordering::Relaxed) + 1)
     }
 }
 

@@ -85,8 +85,7 @@ pub struct BrowserConfig {
     pub search_engine: SearchEngine,
     /// Upgrade plain-HTTP page loads to HTTPS (loopback hosts are exempt).
     pub https_only: bool,
-    pub javascript_enabled: bool,
-    /// Ask sites not to sell or share data (`navigator.globalPrivacyControl`).
+    /// Expose `navigator.globalPrivacyControl`, asking sites not to sell or share data.
     pub global_privacy_control: bool,
     pub doh_mode: DohMode,
     /// RFC 8484 endpoint used when `doh_mode` is not `off`.
@@ -103,7 +102,6 @@ impl Default for BrowserConfig {
             homepage: "https://servo.org/".into(),
             search_engine: SearchEngine::default(),
             https_only: true,
-            javascript_enabled: true,
             global_privacy_control: true,
             doh_mode: DohMode::Off,
             doh_endpoint: "https://cloudflare-dns.com/dns-query".into(),

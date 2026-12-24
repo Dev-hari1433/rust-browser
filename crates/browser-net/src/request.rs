@@ -24,8 +24,9 @@ pub struct RequestInfo {
     pub url: Url,
     pub method: String,
     pub kind: ResourceKind,
-    /// URL of the page that caused the request; `None` for top-level loads.
-    pub first_party: Option<Url>,
+    /// URL of the page or frame that caused the request; `None` if unknown or for
+    /// loads the user started.
+    pub initiator: Option<Url>,
     /// Whether this request follows an HTTP redirect.
     pub is_redirect: bool,
 }
@@ -36,7 +37,7 @@ impl RequestInfo {
             url,
             method: "GET".into(),
             kind: ResourceKind::Document,
-            first_party: None,
+            initiator: None,
             is_redirect: false,
         }
     }
