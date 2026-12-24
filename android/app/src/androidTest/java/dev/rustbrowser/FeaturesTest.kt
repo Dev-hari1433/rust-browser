@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.rustbrowser.ffi.DownloadState
 import dev.rustbrowser.ffi.LoadState
 import dev.rustbrowser.ffi.Theme
@@ -29,6 +30,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
 
 /** Everything around the page: tabs, privacy, dialogs, settings and tools. */
 @RunWith(AndroidJUnit4::class)

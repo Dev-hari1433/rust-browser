@@ -38,6 +38,7 @@ internal class PageAccessibility(private val view: BrowserSurfaceView, private v
         host.addAction(AccessibilityActionCompat.ACTION_SCROLL_BACKWARD)
     }
 
+    @Suppress("DEPRECATION") // The helper turns these bounds into those on the screen.
     override fun onPopulateNodeForVirtualView(id: Int, info: AccessibilityNodeInfoCompat) {
         val node = nodes[id]
         if (node == null) {
