@@ -5,9 +5,14 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.rustbrowser.engine.BrowserEngine
+import dev.rustbrowser.ffi.Theme
 import dev.rustbrowser.ui.BrowserScreen
 import dev.rustbrowser.ui.BrowserTheme
+import dev.rustbrowser.ui.isDark
 
 class MainActivity : ComponentActivity() {
     private val engine: BrowserEngine
@@ -19,7 +24,11 @@ class MainActivity : ComponentActivity() {
         // When recreated, the link was already opened the first time.
         if (savedInstanceState == null) openLink(intent)
         setContent {
-            BrowserTheme { BrowserScreen(engine) }
+            val settings by engine.settings.collectAsStateWithLifecycle()
+            val theme = settings?.theme ?: Theme.SYSTEM
+            val dark = isDark(theme)
+            LaunchedEffect(dark) { engine.send { setDarkTheme(dark) } }
+            BrowserTheme(theme) { BrowserScreen(engine) }
         }
     }
 
@@ -32,7 +41,7 @@ class MainActivity : ComponentActivity() {
         val link = intent.data?.takeIf { intent.action == Intent.ACTION_VIEW } ?: return
         // Other apps can send any address to an exported activity.
         if (link.scheme?.lowercase() in listOf("http", "https")) {
-            engine.openInNewTab(link.toString())
+            engine.send { openInTab(link.toString(), private = false, background = false) }
         }
     }
 }

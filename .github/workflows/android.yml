@@ -7,6 +7,12 @@ on:
   pull_request:
     paths-ignore: ["**.md"]
   workflow_dispatch:
+    inputs:
+      native_run:
+        description: ID of a run whose native libraries to use, when no Rust code changed since
+      print_screenshots:
+        description: Print the emulator's screenshots into its log, as base64
+        type: boolean
 
 concurrency:
   group: android-${{ github.ref }}
@@ -14,6 +20,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CARGO_TERM_COLOR: never
@@ -29,11 +36,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       # The other crates need a full Servo build; see README.md for running them.
-      - run: cargo clippy -p browser-core -p browser-net --all-targets --locked -- -D warnings
-      - run: cargo test -p browser-core -p browser-net --locked
+      - run: cargo clippy -p browser-core -p browser-net -p browser-storage -p browser-reader --all-targets --locked -- -D warnings
+      - run: cargo test -p browser-core -p browser-net -p browser-storage -p browser-reader --locked
 
   native:
     name: Native library (${{ matrix.abi }})
+    if: ${{ !inputs.native_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     strategy:
@@ -76,6 +84,7 @@ jobs:
   apk:
     name: APK
     needs: native
+    if: ${{ !cancelled() && needs.native.result != 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -93,12 +102,25 @@ jobs:
           pattern: jniLibs-*
           path: jniLibs
           merge-multiple: true
+          run-id: ${{ inputs.native_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Build, unit test and lint
         working-directory: android
         run: >
           ./gradlew --no-daemon -PprebuiltJniLibs="$GITHUB_WORKSPACE/jniLibs"
           assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
-      - run: ls -lh android/app/build/outputs/apk/debug
+      - name: Build the APK for a phone
+        working-directory: android
+        run: >
+          ./gradlew --no-daemon -PprebuiltJniLibs="$GITHUB_WORKSPACE/jniLibs"
+          -PrustAbis=arm64-v8a assemblePhone
+      - run: ls -lh android/app/build/outputs/apk/debug android/app/build/outputs/apk/phone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phone-apk
+          path: android/app/build/outputs/apk/phone/app-phone.apk
+          if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: apk
@@ -117,6 +139,7 @@ jobs:
   emulator:
     name: Emulator test (API ${{ matrix.api }})
     needs: apk
+    if: ${{ !cancelled() && needs.apk.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -147,6 +170,13 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash .github/emulator-test.sh
+      - name: Print the screenshots
+        if: ${{ !cancelled() && inputs.print_screenshots }}
+        run: |
+          sudo apt-get install -y imagemagick > /dev/null
+          for file in results/screenshots/*.png; do
+            echo "SHOT $(basename "$file") $(convert "$file" -resize 360x -quality 60 jpg:- | base64 -w0)"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

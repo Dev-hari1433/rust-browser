@@ -1,0 +1,197 @@
+package dev.rustbrowser
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.util.Log
+import android.view.MotionEvent
+import android.view.PixelCopy
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.rustbrowser.engine.BrowserSurfaceView
+import dev.rustbrowser.ffi.Browser
+import dev.rustbrowser.ffi.LoadState
+import dev.rustbrowser.ui.ADDRESS_BAR
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+
+/** What the tests of the whole app share. They use it the way a person does. */
+abstract class AppTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<MainActivity>()
+
+    protected val instrumentation = InstrumentationRegistry.getInstrumentation()
+    protected val engine get() = (compose.activity.application as BrowserApplication).engine
+    protected val tab get() = engine.state.value.activeTab
+    protected abstract val site: TestSite
+
+    /** All tests run in one process, because the engine can only start once in each. */
+    @Before
+    fun startWithOneTab() {
+        for (permission in listOf("POST_NOTIFICATIONS", "WRITE_EXTERNAL_STORAGE", "READ_EXTERNAL_STORAGE")) {
+            shell("pm grant ${compose.activity.packageName} android.permission.$permission")
+        }
+        waitUntil("the engine runs") { engine.settings.value != null && tab != null }
+        query { newTab(false) }
+        waitUntil("there is a new tab") { tab?.url == null && tab?.private == false }
+        val current = tab?.id
+        engine.state.value.tabs.filter { it.id != current }.forEach { query { closeTabById(it.id) } }
+        waitUntil("the other tabs are closed") { engine.state.value.tabs.size == 1 }
+    }
+
+    @After
+    fun tearDown() = site.close()
+
+    protected fun page(title: String, style: String, body: String = "") =
+        "<!doctype html><meta name=viewport content='width=device-width'>" +
+            "<title>$title</title><body style='$style'>$body"
+
+    protected fun string(id: Int, vararg arguments: Any) = compose.activity.getString(id, *arguments)
+
+    protected fun button(label: Int) = compose.onNodeWithContentDescription(string(label))
+
+    protected fun click(label: Int) = click(string(label))
+
+    protected fun click(text: String) {
+        waitUntil("'$text' is shown") { isShown(text) }
+        compose.onNodeWithText(text).performClick()
+        compose.waitForIdle()
+    }
+
+    protected fun isShown(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().size == 1
+
+    protected fun isTagShown(tag: String) = compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+
+    /** Opens the menu and chooses something in it. */
+    protected fun menu(label: Int) {
+        button(R.string.menu).performClick()
+        waitUntil("the menu is open") { isShown(string(R.string.settings)) }
+        compose.onNodeWithText(string(label)).performScrollTo().performClick()
+        compose.waitForIdle()
+    }
+
+    protected fun <T> query(block: Browser.() -> T): T = runBlocking { engine.query(block) }
+
+    protected fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }
+
+    protected fun open(address: String) {
+        compose.onNodeWithTag(ADDRESS_BAR).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(ADDRESS_BAR).performTextReplacement(address)
+        compose.onNodeWithTag(ADDRESS_BAR).performImeAction()
+    }
+
+    protected fun waitForPage(title: String) = waitUntil("page '$title' loaded") {
+        tab?.title == title && tab?.state == LoadState.COMPLETE
+    }
+
+    protected fun waitForColor(color: Int) = waitUntil("the page shows ${Integer.toHexString(color)}") {
+        val pixels = capture() ?: return@waitUntil false
+        isClose(pixels.getPixel(pixels.width / 2, pixels.height * 3 / 4), color)
+    }
+
+    protected fun waitUntil(what: String, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
+        while (!condition()) {
+            if (SystemClock.elapsedRealtime() > deadline) {
+                screenshot("failure")
+                throw AssertionError("Timed out until $what; tab: $tab; failure: ${engine.failure.value}")
+            }
+            compose.waitForIdle()
+            SystemClock.sleep(50)
+        }
+        compose.waitForIdle()
+    }
+
+    protected fun isClose(a: Int, b: Int) =
+        abs(Color.red(a) - Color.red(b)) < 8 &&
+            abs(Color.green(a) - Color.green(b)) < 8 &&
+            abs(Color.blue(a) - Color.blue(b)) < 8
+
+    protected fun surface(): BrowserSurfaceView {
+        fun find(view: View): BrowserSurfaceView? = when (view) {
+            is BrowserSurfaceView -> view
+            is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { find(view.getChildAt(it)) }
+            else -> null
+        }
+        return checkNotNull(find(compose.activity.window.decorView)) { "There is no page view" }
+    }
+
+    /** What the compositor shows for the page, or null if there is no surface now. */
+    protected fun capture(): Bitmap? {
+        val view = surface()
+        if (view.width == 0 || !view.holder.surface.isValid) return null
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        val done = CountDownLatch(1)
+        var result = PixelCopy.ERROR_UNKNOWN
+        PixelCopy.request(view, bitmap, { result = it; done.countDown() }, Handler(Looper.getMainLooper()))
+        done.await(5, TimeUnit.SECONDS)
+        return bitmap.takeIf { result == PixelCopy.SUCCESS }
+    }
+
+    /** The colour of the toolbar's lower edge as it is on screen. */
+    protected fun colorAbovePage(): Int {
+        val location = IntArray(2).also(surface()::getLocationOnScreen)
+        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        return screen.copy(Bitmap.Config.ARGB_8888, false).getPixel(location[0] + 2, location[1] - 2)
+    }
+
+    protected fun tap(y: Float = 0.5f) = gesture(listOf(y, y), stepMs = 40)
+
+    protected fun drag(fromY: Float, toY: Float) =
+        gesture(List(16) { fromY + (toY - fromY) * it / 15 }, stepMs = 16)
+
+    /** Sends a finger through [ys], as fractions of the page's height. */
+    protected fun gesture(ys: List<Float>, stepMs: Long) {
+        val view = surface()
+        val origin = IntArray(2).also(view::getLocationOnScreen)
+        val start = SystemClock.uptimeMillis()
+        fun send(action: Int, y: Float) {
+            val event = MotionEvent.obtain(
+                start, SystemClock.uptimeMillis(), action,
+                origin[0] + view.width / 2f, origin[1] + view.height * y, 0,
+            )
+            instrumentation.sendPointerSync(event)
+            event.recycle()
+            SystemClock.sleep(stepMs)
+        }
+        send(MotionEvent.ACTION_DOWN, ys.first())
+        ys.drop(1).dropLast(1).forEach { send(MotionEvent.ACTION_MOVE, it) }
+        send(MotionEvent.ACTION_UP, ys.last())
+    }
+
+    /** Saved where CI picks it up with adb. */
+    protected fun screenshot(name: String) {
+        val bitmap = instrumentation.uiAutomation.takeScreenshot() ?: return
+        val directory = File(compose.activity.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
+        val file = File(directory, "$name.png")
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        Log.i("BrowserTest", "Saved $file")
+    }
+
+    protected companion object {
+        const val TIMEOUT_MS = 60_000L
+    }
+}
