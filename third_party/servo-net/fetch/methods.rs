@@ -589,6 +589,8 @@ pub async fn main_fetch(
                 // Note: Although it is not part of the specification, we make an exception here
                 // for custom protocols that are explicitly marked as active for fetch.
                 context.protocols.is_fetchable(current_scheme) ||
+                // Sent by the page about a bad certificate, and only accepted with its secret.
+                request.current_url().as_str() == "chrome:allowcert" ||
                 // request's mode is "navigate" or "websocket"
                 matches!(
                     request.mode,
@@ -1075,35 +1077,30 @@ fn handle_allowcert_request(request: &mut Request, context: &FetchContext) -> io
         _ => return error("Certificate not sent in a single chunk"),
     };
 
-    let split_idx = match body_bytes.iter().position(|b| *b == b'&') {
-        Some(split_idx) => split_idx,
-        None => return error("Could not find ampersand in data"),
+    // The host comes along because the error page has an opaque origin.
+    let mut parts = body_bytes.splitn(3, |byte| *byte == b'&');
+    let (Some(secret), Some(host), Some(cert_base64)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return error("Could not find ampersands in data");
     };
-    let (secret, cert_base64) = body_bytes.split_at(split_idx);
 
     let secret = str::from_utf8(secret).ok().and_then(|s| s.parse().ok());
     if secret != Some(*net_traits::PRIVILEGED_SECRET) {
         return error("Invalid secret sent. Ignoring request");
     }
 
-    let cert_bytes = match general_purpose::STANDARD_NO_PAD.decode(&cert_base64[1..]) {
+    let cert_bytes = match general_purpose::STANDARD_NO_PAD.decode(cert_base64) {
         Ok(bytes) => bytes,
         Err(_) => return error("Could not decode certificate base64"),
     };
 
-    // The page that asks is the error page of the host in question, so its origin says
-    // which host the user has agreed to.
-    let host = match &request.origin {
-        Origin::Origin(origin) => origin.host().map(ToString::to_string),
-        Origin::Client => None,
-    };
-    let Some(host) = host else {
-        return error("The request does not come from a host");
+    let Ok(host) = str::from_utf8(host) else {
+        return error("Could not read the host");
     };
     context
         .state
         .override_manager
-        .add_override(&host, &CertificateDer::from_slice(&cert_bytes).into_owned());
+        .add_override(host, &CertificateDer::from_slice(&cert_bytes).into_owned());
     Ok(())
 }
 

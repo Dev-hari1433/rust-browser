@@ -71,10 +71,10 @@ impl AccessibilityTree {
         self.changed = true;
         self.root = root;
         let tree = update.tree_id;
-        if let Some(info) = update.tree {
-            if self.roots.insert(tree, info.root).is_some_and(|old| old != info.root) {
-                self.nodes.retain(|(owner, _), _| *owner != tree);
-            }
+        if let Some(info) = update.tree
+            && self.roots.insert(tree, info.root).is_some_and(|old| old != info.root)
+        {
+            self.nodes.retain(|(owner, _), _| *owner != tree);
         }
         for (id, node) in update.nodes {
             self.nodes.insert((tree, id), node);
@@ -83,11 +83,6 @@ impl AccessibilityTree {
 
     pub fn clear(&mut self) {
         *self = Self::default();
-    }
-
-    /// The node as the engine knows it.
-    pub fn key(&self, id: u32) -> Option<Key> {
-        self.keys.get(id.checked_sub(1)? as usize).copied()
     }
 
     /// The list for a surface of this size, if it changed since the last call.
@@ -101,7 +96,7 @@ impl AccessibilityTree {
         if let Some(root) = self.root.and_then(|tree| Some((tree, *self.roots.get(&tree)?))) {
             let mut ids = std::mem::take(&mut self.ids);
             let mut keys = std::mem::take(&mut self.keys);
-            self.visit(root, Affine::IDENTITY, 0, &mut walk, &mut |key| {
+            self.visit(root, Affine::IDENTITY, 0, false, &mut walk, &mut |key| {
                 *ids.entry(key).or_insert_with(|| {
                     keys.push(key);
                     keys.len() as u32
@@ -134,11 +129,14 @@ impl AccessibilityTree {
         }
     }
 
+    /// `spoken` means that the text of the element around this one was reported, along
+    /// with that of the inline elements in it.
     fn visit(
         &self,
         key: Key,
         outer: Affine,
         depth: usize,
+        spoken: bool,
         walk: &mut Walk,
         id: &mut impl FnMut(Key) -> u32,
     ) {
@@ -153,9 +151,12 @@ impl AccessibilityTree {
         let role = role(node);
         // Text directly inside belongs to this element, unlike that of nested blocks.
         let has_text = children.iter().any(|child| {
-            self.nodes.get(child).is_some_and(|child| child.role() == Role::TextRun && !child.is_hidden())
+            self.nodes
+                .get(child)
+                .is_some_and(|child| child.role() == Role::TextRun && !child.is_hidden())
         });
-        let role = role.or(has_text.then_some(AccessibleRole::Text));
+        let mut spoken = spoken && is_inline(node);
+        let role = role.or((has_text && !spoken).then_some(AccessibleRole::Text));
         if let (Some(role), Some(bounds)) = (role, bounds)
             && !bounds.intersect(walk.area).is_empty()
         {
@@ -167,15 +168,21 @@ impl AccessibilityTree {
             if label.is_empty() && role != AccessibleRole::TextField {
                 self.text(key, interactive, 0, &mut label);
             }
-            let label: String =
-                label.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_LABEL_CHARS).collect();
+            let label: String = label
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(MAX_LABEL_CHARS)
+                .collect();
             if !label.is_empty() || interactive {
                 walk.found.push(AccessibleNode {
                     id: id(key),
                     role,
                     label,
                     value: node.value().map(str::to_owned),
-                    bounds: [bounds.x0, bounds.y0, bounds.x1, bounds.y1].map(|edge| edge.round() as i32),
+                    bounds: [bounds.x0, bounds.y0, bounds.x1, bounds.y1]
+                        .map(|edge| edge.round() as i32),
                     clickable: interactive || node.supports_action(Action::Click),
                     checked: node.toggled().map(|toggled| toggled == Toggled::True),
                     disabled: node.is_disabled(),
@@ -184,9 +191,10 @@ impl AccessibilityTree {
             if interactive {
                 return;
             }
+            spoken = true;
         }
         for child in children {
-            self.visit(child, transform, depth + 1, walk, id);
+            self.visit(child, transform, depth + 1, spoken, walk, id);
         }
     }
 
@@ -201,7 +209,7 @@ impl AccessibilityTree {
             if node.role() == Role::TextRun {
                 text.push_str(node.value().unwrap_or_default());
             } else if depth < MAX_DEPTH && text.len() < MAX_LABEL_CHARS * 4 {
-                let inline = all || (role(node).is_none() && self.is_inline(node));
+                let inline = all || (role(node).is_none() && is_inline(node));
                 if inline {
                     self.text(child, all, depth + 1, text);
                 } else {
@@ -210,23 +218,27 @@ impl AccessibilityTree {
             }
         }
     }
+}
 
-    /// Elements that hold text of their own become stops of their own, except for those
-    /// that only format a few words.
-    fn is_inline(&self, node: &Node) -> bool {
-        matches!(node.html_tag(), Some(
-            "b" | "i" | "em" | "strong" | "span" | "code" | "small" | "mark" | "sub" | "sup" | "u" | "abbr" | "time" | "q" | "cite" | "font" | "kbd" | "s" | "del" | "ins" | "bdi"
-        ))
-    }
+/// Elements that hold text of their own become stops of their own, except for those
+/// that only format a few words.
+fn is_inline(node: &Node) -> bool {
+    const TAGS: [&str; 20] = [
+        "abbr", "b", "bdi", "cite", "code", "del", "em", "font", "i", "ins", "kbd", "mark", "q",
+        "s", "small", "span", "strong", "sub", "sup", "time",
+    ];
+    node.html_tag().is_some_and(|tag| tag == "u" || TAGS.contains(&tag))
 }
 
 fn role(node: &Node) -> Option<AccessibleRole> {
     Some(match node.role() {
         Role::Heading => AccessibleRole::Heading,
         Role::Link => AccessibleRole::Link,
-        Role::Button | Role::DefaultButton | Role::Tab | Role::MenuItem | Role::DisclosureTriangle => {
-            AccessibleRole::Button
-        }
+        Role::Button
+        | Role::DefaultButton
+        | Role::Tab
+        | Role::MenuItem
+        | Role::DisclosureTriangle => AccessibleRole::Button,
         Role::CheckBox | Role::Switch => AccessibleRole::CheckBox,
         Role::RadioButton => AccessibleRole::RadioButton,
         Role::TextInput
@@ -283,7 +295,8 @@ mod tests {
         root.set_transform(Affine::scale(2.0));
         let mut graft = node(Role::GenericContainer, &[], None);
         graft.set_tree_id(inner);
-        let whole = |root| Some(Tree { root: NodeId(root), toolkit_name: None, toolkit_version: None });
+        let whole =
+            |root| Some(Tree { root: NodeId(root), toolkit_name: None, toolkit_version: None });
         tree.update(
             Some(outer),
             TreeUpdate {
@@ -313,8 +326,10 @@ mod tests {
             TreeUpdate { nodes: page, tree: whole(1), tree_id: inner, focus: NodeId(1) },
         );
         let found = tree.take_changes(200.0, 400.0).unwrap();
-        let summary: Vec<_> =
-            found.iter().map(|node| (node.role, node.label.as_str(), node.bounds, node.clickable)).collect();
+        let summary: Vec<_> = found
+            .iter()
+            .map(|node| (node.role, node.label.as_str(), node.bounds, node.clickable))
+            .collect();
         assert_eq!(
             summary,
             [
@@ -322,9 +337,6 @@ mod tests {
                 (AccessibleRole::Link, "more", [100, 20, 120, 40], true),
             ]
         );
-        assert_eq!(tree.key(found[1].id), Some((inner, NodeId(4))));
-        assert_eq!(tree.key(0), None);
-        assert_eq!(tree.key(99), None);
         assert!(tree.take_changes(200.0, 400.0).is_none());
     }
 }

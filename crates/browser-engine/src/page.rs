@@ -8,9 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use browser_core::external::{Navigation, classify};
 use browser_core::{Security, TabId, TabIdAllocator};
 use browser_net::download::file_name;
-use browser_net::{
-    BlockReason, ContentBlocker, Decision, PolicyEngine, RequestInfo, ResourceKind,
-};
+use browser_net::{BlockReason, ContentBlocker, Decision, PolicyEngine, RequestInfo, ResourceKind};
 use content_security_policy::Destination;
 use euclid::Scale;
 use http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, HeaderValue};
@@ -22,9 +20,9 @@ use servo::{
     AuthenticationRequest, ClipboardDelegate, CreateNewWebViewRequest, EmbedderControl,
     EmbedderControlId, GeolocationDelegate, GeolocationWatchId, JSValue, LoadStatus,
     NavigationRequest, PermissionFeature, PermissionRequest, PositionRequest, PositionWatch,
-    RenderingContext, Servo, ServoDelegate, ServoError, ServoUrl, StringRequest,
-    UserAgentPlatform, UserContentManager, UserScript, WebResourceLoad, WebResourceResponse,
-    WebView, WebViewBuilder, WebViewDelegate, WebViewId,
+    RenderingContext, Servo, ServoDelegate, ServoError, ServoUrl, StringRequest, UserAgentPlatform,
+    UserContentManager, UserScript, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId,
 };
 use url::Url;
 
@@ -56,11 +54,15 @@ pub(crate) struct PageState {
     user_agent_script: RefCell<Option<Rc<UserScript>>>,
     security: Cell<Security>,
     keyboard: Cell<Option<EmbedderControlId>>,
+    /// Whether any document has arrived yet.
+    pub shown: Cell<bool>,
 }
 
 impl PageState {
     fn new(tab: TabId, options: PageOptions, shared: &Shared) -> Rc<Self> {
         let content = UserContentManager::new(&shared.servo);
+        let focus = scripts::FOCUS_BEFORE_OPENING.to_owned();
+        content.add_script(Rc::new(UserScript::new(focus, None)));
         if shared.global_privacy_control {
             content.add_script(Rc::new(UserScript::new(scripts::PRIVACY_CONTROL.to_owned(), None)));
         }
@@ -74,6 +76,7 @@ impl PageState {
             user_agent_script: RefCell::default(),
             security: Cell::default(),
             keyboard: Cell::default(),
+            shown: Cell::default(),
         })
     }
 
@@ -175,6 +178,9 @@ pub(crate) struct Shared {
     pub density: Cell<f32>,
     /// The active page has produced a frame that is not on screen yet.
     pub frame_due: Cell<bool>,
+    /// Scripts to run after Servo's event loop, which cannot start one while it hands
+    /// over the result of another.
+    pub scripts_due: RefCell<Vec<(WebView, String)>>,
     pub dark: Cell<bool>,
     pub policy: Arc<PolicyEngine>,
     events: EventSink,
@@ -222,6 +228,7 @@ impl Shared {
             surface: RefCell::default(),
             density: Cell::new(1.0),
             frame_due: Cell::default(),
+            scripts_due: RefCell::default(),
             dark: Cell::default(),
             policy: options.policy,
             events: options.events,
@@ -331,7 +338,13 @@ impl Shared {
 
     /// Shows a prompt, or answers it with its default if the user is elsewhere: they
     /// could not tell which page is asking.
-    fn ask(&self, tab: TabId, control: Option<EmbedderControlId>, prompt: Prompt, waiting: Waiting) {
+    fn ask(
+        &self,
+        tab: TabId,
+        control: Option<EmbedderControlId>,
+        prompt: Prompt,
+        waiting: Waiting,
+    ) {
         if self.active.get() != Some(tab) {
             return;
         }
@@ -539,16 +552,16 @@ impl PageDelegate {
     /// Applies the rules that go by the classes and ids of the page.
     fn hide_named_ads(&self, view: &WebView) {
         let Some(url) = view.url().filter(|url| self.shared.blocker.protects(url)) else { return };
-        let (view, blocker) = (view.clone(), self.shared.blocker.clone());
-        view.clone().evaluate_javascript(scripts::names(), move |names| {
+        let (due_in, shared) = (view.clone(), self.shared.clone());
+        view.evaluate_javascript(scripts::names(), move |names| {
             let Ok(JSValue::String(names)) = names else { return };
             let Ok((classes, ids)) = serde_json::from_str::<(Vec<String>, Vec<String>)>(&names)
             else {
                 return;
             };
-            let selectors = blocker.generic_selectors(&url, &classes, &ids);
+            let selectors = shared.blocker.generic_selectors(&url, &classes, &ids);
             if !selectors.is_empty() {
-                view.evaluate_javascript(scripts::hide(&selectors), |_| {});
+                shared.scripts_due.borrow_mut().push((due_in, scripts::hide(&selectors)));
             }
         });
     }
@@ -568,6 +581,9 @@ impl WebViewDelegate for PageDelegate {
             LoadStatus::Complete => LoadPhase::Finished,
             LoadStatus::Stopped => LoadPhase::Stopped,
         };
+        if status == LoadStatus::HeadParsed {
+            self.state.shown.set(true);
+        }
         if status == LoadStatus::Started {
             self.shared.dismiss_prompts(self.state.tab);
         } else if let Some(url) = view.url() {

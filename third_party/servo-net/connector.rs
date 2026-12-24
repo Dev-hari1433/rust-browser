@@ -328,7 +328,7 @@ impl CertificateErrorOverrideManager {
     /// Add a certificate to this manager's list of certificates for which to ignore
     /// validation errors when `host` presents it.
     pub fn add_override(&self, host: &str, certificate: &CertificateDer<'static>) {
-        let Ok(server_name) = ServerName::try_from(host) else {
+        let Ok(server_name) = server_name(host) else {
             return warn!("Could not convert host string into RustTLS ServerName");
         };
         self.0
@@ -339,7 +339,7 @@ impl CertificateErrorOverrideManager {
 
     /// Whether any certificate was accepted for `host` despite an error.
     pub(crate) fn has_override(&self, host: &str) -> bool {
-        ServerName::try_from(host).is_ok_and(|server_name| {
+        server_name(host).is_ok_and(|server_name| {
             let internal = self.0.lock();
             internal.overrides.iter().any(|(name, _)| *name == server_name)
         })
@@ -467,6 +467,11 @@ pub fn prewarm_tls() {
     {
         warn!("Failed to spawn thread to prewarm TLS: {error:?}");
     }
+}
+
+/// Takes the host as it is written in a URL.
+fn server_name(host: &str) -> Result<ServerName<'_>, rustls::pki_types::InvalidDnsNameError> {
+    ServerName::try_from(host.trim_matches(['[', ']']))
 }
 
 /// Says what is wrong with a certificate in words the user can judge.

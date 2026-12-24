@@ -8,7 +8,6 @@ use browser_net::{Decision, RequestInfo};
 use dpi::PhysicalSize;
 use image::codecs::jpeg::JpegEncoder;
 use net::browser_hooks;
-use servo::accesskit::{Action, ActionRequest};
 use servo::{
     DeviceIntRect, DevicePoint, GeolocationError, GeolocationPositionData, ImeEvent, InputEvent,
     JSValue, Key, KeyState, KeyboardEvent, MouseButton, MouseButtonAction, MouseButtonEvent,
@@ -137,9 +136,14 @@ impl ServoBackend {
             _ => url,
         };
         if let Some((view, state)) = self.shared.page(tab) {
+            let options = PageOptions { private: state.options.get().private, ..options };
+            if !state.shown.get() {
+                // Servo ignores a new address while it waits for the very first one.
+                self.shared.close_page(tab);
+                return self.load(tab, url, options);
+            }
             state.reader.take();
-            let private = state.options.get().private;
-            self.shared.apply_options(&view, &state, PageOptions { private, ..options });
+            self.shared.apply_options(&view, &state, options);
             view.load(url);
             return Ok(());
         }
@@ -147,17 +151,16 @@ impl ServoBackend {
             self.waiting.insert(tab, (url, options));
             return Ok(());
         };
-        // The options have to be in place before the first request, which a page created
-        // with an address would send right away. A private page has to be created as such.
-        let builder = WebViewBuilder::new(&self.servo, context);
-        let builder = if options.private {
-            let start = format!("{PRIVATE_PREFIX}about:blank");
-            builder.url(Url::parse(&start).map_err(|error| EngineError::Script(error.to_string()))?)
+        let start = if options.private {
+            Url::parse(&format!("{PRIVATE_PREFIX}{url}"))
+                .map_err(|error| EngineError::Script(error.to_string()))?
         } else {
-            builder
+            url
         };
+        // The options are applied right after the page is created. That is in time for the
+        // first request, which waits for this thread to let it through.
+        let builder = WebViewBuilder::new(&self.servo, context).url(start);
         self.shared.create_page(tab, options, builder);
-        self.require_page(tab)?.0.load(url);
         self.update_visibility();
         Ok(())
     }
@@ -225,9 +228,14 @@ impl ServoBackend {
             point.into(),
             TouchPointerType::Touch,
         )));
+        self.click(MouseButton::Secondary, x, y);
+    }
+
+    fn click(&self, button: MouseButton, x: f32, y: f32) {
+        let point = DevicePoint::new(x, y);
         self.input(InputEvent::MouseMove(MouseMoveEvent::new(point.into())));
         for action in [MouseButtonAction::Down, MouseButtonAction::Up] {
-            let event = MouseButtonEvent::new(action, MouseButton::Secondary, point.into());
+            let event = MouseButtonEvent::new(action, button, point.into());
             self.input(InputEvent::MouseButton(event));
         }
     }
@@ -279,35 +287,28 @@ impl ServoBackend {
         });
     }
 
+    /// Works by position, because Servo's own actions only know a click, and one that
+    /// pages can tell from a real one.
     fn accessibility_action(&self, id: u32, action: AccessibilityAction) {
-        let Some((_, state)) = self.shared.active_page() else { return };
-        let target = state.accessibility.borrow().key(id);
-        let forward = |action: Action| {
-            let Some((target_tree, target_node)) = target else { return };
-            self.servo.forward_accessibility_action(ActionRequest {
-                action,
-                target_tree,
-                target_node,
-                data: None,
-            });
-        };
-        match action {
-            AccessibilityAction::Focus => forward(Action::Focus),
-            // A tap works for every element, also for those that Servo's own click does
-            // not reach yet.
-            AccessibilityAction::Click => {
-                let node = self.accessible.iter().find(|node| node.id == id);
-                let Some([left, top, right, bottom]) = node.map(|node| node.bounds) else { return };
-                let (x, y) = ((left + right) as f32 / 2.0, (top + bottom) as f32 / 2.0);
-                self.touch(0, TouchPhase::Down, x, y);
-                self.touch(0, TouchPhase::Up, x, y);
+        let node = self.accessible.iter().find(|node| node.id == id);
+        let center = node.map(|AccessibleNode { bounds: [left, top, right, bottom], .. }| {
+            ((left + right) as f32 / 2.0, (top + bottom) as f32 / 2.0)
+        });
+        match (action, center) {
+            (AccessibilityAction::ScrollForward, _) => {
+                self.script(scripts::scroll_page(true), |_| {});
             }
-            AccessibilityAction::ScrollForward => self.script(scripts::scroll_page(true), |_| {}),
-            AccessibilityAction::ScrollBackward => self.script(scripts::scroll_page(false), |_| {}),
-            AccessibilityAction::SetText(text) => {
-                forward(Action::Focus);
-                self.script(scripts::set_text(&text), |_| {});
+            (AccessibilityAction::ScrollBackward, _) => {
+                self.script(scripts::scroll_page(false), |_| {});
             }
+            (AccessibilityAction::Focus, Some((x, y))) => {
+                self.script(scripts::focus(x, y), |_| {});
+            }
+            (AccessibilityAction::SetText(text), Some((x, y))) => {
+                self.script(scripts::set_text(x, y, &text), |_| {});
+            }
+            (AccessibilityAction::Click, Some((x, y))) => self.click(MouseButton::Primary, x, y),
+            (_, None) => {}
         }
     }
 
@@ -356,7 +357,8 @@ impl ServoBackend {
     fn thumbnail(&self, max_width: u32) -> Result<Vec<u8>, EngineError> {
         let image = self.capture()?;
         let width = image.width().min(max_width.max(1));
-        let height = (u64::from(image.height()) * u64::from(width) / u64::from(image.width())) as u32;
+        let height =
+            (u64::from(image.height()) * u64::from(width) / u64::from(image.width())) as u32;
         let small = image::imageops::thumbnail(&image, width, height.max(1));
         let small = image::DynamicImage::ImageRgba8(small).into_rgb8();
         let mut jpeg = Vec::new();
@@ -503,6 +505,9 @@ impl RenderBackend for ServoBackend {
 
     fn pump(&mut self) {
         self.servo.spin_event_loop();
+        for (view, script) in self.shared.scripts_due.take() {
+            view.evaluate_javascript(script, |_| {});
+        }
         self.report_accessibility();
         self.draw();
     }

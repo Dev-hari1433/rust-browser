@@ -1363,6 +1363,19 @@ where
                         return warn!("{}: LoadUrl for unknown browsing context", webview_id);
                     },
                 };
+                // What the user asks for now replaces what they asked for before, even if
+                // that server has not answered yet.
+                let pending: Vec<_> = self
+                    .webviews
+                    .get(&webview_id)
+                    .into_iter()
+                    .flat_map(|webview| &webview.pending_changes)
+                    .filter(|change| change.browsing_context_id == ctx_id)
+                    .map(|change| change.new_pipeline_id)
+                    .collect();
+                for pending_pipeline_id in pending {
+                    self.close_pipeline(pending_pipeline_id, DiscardBrowsingContext::No);
+                }
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
                 self.load_url(

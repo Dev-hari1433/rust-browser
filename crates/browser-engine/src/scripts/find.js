@@ -2,6 +2,9 @@
 // search, 1 and -1 move on from the current match, and an empty query ends the search.
 // Returns "current total". Marks are boxes above the page, so its own elements stay
 // untouched, and only the CSSOM is used, which content security policies allow.
+//
+// Servo cannot tell where a part of a text is. So while this runs, copies stand in for the
+// texts with matches, with elements around the matches that can be measured.
 (query, step) => {
   const KEY = Symbol.for('browser.find');
   const old = document[KEY];
@@ -47,29 +50,67 @@
         if (starts[middle] <= offset) low = middle;
         else high = middle - 1;
       }
-      return [nodes[low], offset - starts[low]];
+      return low;
     };
     const matches = [];
     for (let found; matches.length < LIMIT && (found = pattern.exec(text)); ) {
-      const range = document.createRange();
-      range.setStart(...position(found.index));
-      // The end belongs to the node of the last character.
-      const [node, offset] = position(found.index + found[0].length - 1);
-      range.setEnd(node, offset + 1);
-      const parent = range.startContainer.parentElement;
-      if (range.getClientRects().length && getComputedStyle(parent).visibility !== 'hidden') {
-        matches.push(range);
+      const end = found.index + found[0].length;
+      const parts = [];
+      for (let index = position(found.index); index < nodes.length && starts[index] < end; index++) {
+        const part = {
+          node: nodes[index],
+          start: Math.max(found.index - starts[index], 0),
+          end: Math.min(end - starts[index], nodes[index].length),
+        };
+        if (part.start < part.end) parts.push(part);
       }
+      matches.push(parts);
     }
     return matches;
   };
 
+  // Calls `use` with the elements that stand for each match.
+  const withElements = (matches, use) => {
+    const copies = new Map();
+    const elements = matches.map((parts) =>
+      parts.map(({ node, start, end }) => {
+        if (!copies.has(node)) copies.set(node, { pieces: [], used: 0 });
+        const copy = copies.get(node);
+        const element = document.createElement('browser-match');
+        element.append(node.data.slice(start, end));
+        copy.pieces.push(node.data.slice(copy.used, start), element);
+        copy.used = end;
+        return element;
+      }),
+    );
+    for (const [node, copy] of copies) {
+      copy.pieces = copy.pieces
+        .concat(node.data.slice(copy.used))
+        .filter((piece) => piece !== '')
+        .map((piece) => (typeof piece === 'string' ? document.createTextNode(piece) : piece));
+      node.replaceWith(...copy.pieces);
+    }
+    try {
+      return use(elements);
+    } finally {
+      for (const [node, { pieces }] of copies) {
+        pieces[0].before(node);
+        pieces.forEach((piece) => piece.remove());
+      }
+    }
+  };
+  const boxes = (elements) => elements.flatMap((element) => [...element.getClientRects()]);
+  const isShown = (elements) =>
+    elements.some(
+      (element) => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden',
+    );
+
+  const isCurrent = ({ node, end }) => node.isConnected && node.length >= end;
   let state = old;
-  if (!state || step === 0 || state.query !== query) {
+  if (!state || step === 0 || state.query !== query || !state.matches.flat().every(isCurrent)) {
     const matches = search();
-    // Start with what the user is looking at.
-    const visible = matches.findIndex((range) => range.getBoundingClientRect().bottom >= 0);
-    state = { query, matches, current: Math.max(visible, 0) };
+    const shown = withElements(matches, (elements) => elements.map(isShown));
+    state = { query, matches: matches.filter((_, index) => shown[index]), current: -1 };
   } else if (state.matches.length) {
     state.current = (state.current + step + state.matches.length) % state.matches.length;
   }
@@ -79,20 +120,27 @@
   layer.setAttribute('aria-hidden', 'true');
   layer.style.cssText = 'all:initial;position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2147483647';
   state.layer = layer;
-  const current = state.matches[state.current];
-  if (current) {
-    const box = current.getBoundingClientRect();
-    if (box.top < 0 || box.bottom > innerHeight * 0.8 || box.left < 0 || box.right > innerWidth) {
-      current.startContainer.parentElement.scrollIntoView({ block: 'center', inline: 'nearest' });
-    }
+  if (state.matches.length) {
+    const found = withElements(state.matches, (elements) => {
+      if (state.current < 0) {
+        // Start with what the user is looking at.
+        const visible = elements.findIndex(([first]) => first.getBoundingClientRect().bottom >= 0);
+        state.current = Math.max(visible, 0);
+      }
+      const [current] = elements[state.current];
+      const box = current.getBoundingClientRect();
+      if (box.top < 0 || box.bottom > innerHeight * 0.8 || box.left < 0 || box.right > innerWidth) {
+        current.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
+      // Marking thousands would make scrolling slow.
+      return elements.map((each, index) => (Math.abs(index - state.current) > 100 ? [] : boxes(each)));
+    });
     document.documentElement.appendChild(layer);
     const origin = layer.getBoundingClientRect();
-    state.matches.forEach((range, index) => {
-      // Marking thousands would make scrolling slow.
-      if (Math.abs(index - state.current) > 100) return;
-      for (const rect of range.getClientRects()) {
+    found.forEach((rects, index) => {
+      const color = index === state.current ? 'rgba(255,110,0,.55)' : 'rgba(255,214,0,.4)';
+      for (const rect of rects) {
         const mark = document.createElement('div');
-        const color = index === state.current ? 'rgba(255,110,0,.55)' : 'rgba(255,214,0,.4)';
         mark.style.cssText = `all:initial;position:absolute;left:${rect.left - origin.left}px;top:${rect.top - origin.top}px;width:${rect.width}px;height:${rect.height}px;background:${color}`;
         layer.appendChild(mark);
       }

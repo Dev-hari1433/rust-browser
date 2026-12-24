@@ -19,6 +19,13 @@ fn without_comments(script: &str) -> &str {
 pub(crate) const PRIVACY_CONTROL: &str = "Object.defineProperty(Navigator.prototype, \
      'globalPrivacyControl', { get: () => true, configurable: true, enumerable: true });";
 
+/// Servo opens a drop-down on `mousedown` and closes it again when the element then gets
+/// the focus. This gives it the focus first.
+pub(crate) const FOCUS_BEFORE_OPENING: &str = "addEventListener('mousedown', event => { \
+     const element = event.composedPath()[0]; \
+     const select = element instanceof Element && element.closest('select'); \
+     if (event.isTrusted && select) select.focus({ preventScroll: true }); }, true);";
+
 /// `null` if there is too much of it to process.
 pub(crate) const PAGE_SOURCE: &str =
     "(html => html.length > 8e6 ? null : html)(document.documentElement.outerHTML)";
@@ -58,11 +65,20 @@ pub(crate) fn user_agent(user_agent: &str) -> String {
     )
 }
 
-/// Replaces the text of the focused field like a user would.
-pub(crate) fn set_text(text: &str) -> String {
-    let text = json!(text);
+/// Focuses what is at a point of the surface.
+pub(crate) fn focus(x: f32, y: f32) -> String {
     format!(
-        "((field, text) => {{ if (!field) return; \
+        "(element => element && (element.closest('a,button,input,select,textarea,[tabindex],\
+         [contenteditable]') || element).focus())\
+         (document.elementFromPoint({x} / devicePixelRatio, {y} / devicePixelRatio))"
+    )
+}
+
+/// Replaces the text of the field at a point like a user would.
+pub(crate) fn set_text(x: f32, y: f32, text: &str) -> String {
+    let (focus, text) = (focus(x, y), json!(text));
+    format!(
+        "{focus}; ((field, text) => {{ if (!field) return; \
          if ('value' in field) field.value = text; \
          else if (field.isContentEditable) field.textContent = text; \
          field.dispatchEvent(new InputEvent('input', {{ bubbles: true }})); }})\

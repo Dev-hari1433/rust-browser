@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use browser_core::{BrowserConfig, DohMode, Security, TabId, TabIdAllocator, Url};
 use browser_engine::{
-    AccessibilityAction, AccessibleRole, EditKey, EngineCommand, EngineError, EngineEvent,
-    EngineHandle, EngineOptions, LoadPhase, PageOptions, Permission, Position, Prompt,
+    AccessibilityAction, AccessibleNode, AccessibleRole, EditKey, EngineCommand, EngineError,
+    EngineEvent, EngineHandle, EngineOptions, LoadPhase, PageOptions, Permission, Position, Prompt,
     PromptAnswer, PromptId, RgbaImage, SurfaceTarget, TouchPhase,
 };
 use browser_net::{ContentBlocker, DohConfig, PolicyEngine, ProxyServer, Resolver, tls_config};
@@ -62,13 +62,19 @@ fn page(path: &str) -> Option<&'static str> {
 
 fn special(path: &str, head: &str) -> Option<String> {
     let (headers, body) = match path {
-        "/file" => {
-            ("Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
-              Content-Type: application/pdf\r\n", "%PDF")
-        }
-        "/login" => ("Content-Type: text/html\r\nSet-Cookie: id=7; Max-Age=600\r\n",
-            "<!doctype html><title>Login</title>"),
-        "/secret" if !head.contains("Authorization: Basic dTpw") && !head.contains("authorization: Basic dTpw") => {
+        "/file" => (
+            "Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+              Content-Type: application/pdf\r\n",
+            "%PDF",
+        ),
+        "/login" => (
+            "Content-Type: text/html\r\nSet-Cookie: id=7; Max-Age=600\r\n",
+            "<!doctype html><title>Login</title>",
+        ),
+        "/secret"
+            if !head.contains("Authorization: Basic dTpw")
+                && !head.contains("authorization: Basic dTpw") =>
+        {
             let answer = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
                  Content-Length: 0\r\nConnection: close\r\n\r\n";
             return Some(answer.to_owned());
@@ -94,10 +100,8 @@ fn serve() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
             thread::spawn(move || {
                 let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
                 let Some(Ok(request)) = lines.next() else { return };
-                let head: Vec<_> = lines
-                    .map_while(Result::ok)
-                    .take_while(|line| !line.is_empty())
-                    .collect();
+                let head: Vec<_> =
+                    lines.map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
                 let head = head.join("\n");
                 let path = request.split(' ').nth(1).unwrap_or("/").to_owned();
                 if let Some(answer) = special(&path, &head) {
@@ -107,6 +111,11 @@ fn serve() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                 }
                 if path == "/agent" {
                     log.lock().unwrap().push(head);
+                }
+                if path.starts_with("/hang") {
+                    log.lock().unwrap().push(path);
+                    thread::sleep(Duration::from_secs(600));
+                    return;
                 }
                 let (status, body) = match page(&path) {
                     Some(body) => ("200 OK", body),
@@ -251,9 +260,21 @@ impl Browser {
             if found.as_deref().is_ok_and(|found| found == expected) {
                 return;
             }
-            assert!(Instant::now() < deadline, "{script} is {found:?}, not {expected:?}");
+            assert!(
+                Instant::now() < deadline,
+                "{script} is {found:?}, not {expected:?}; saw {:?}",
+                self.events.try_iter().collect::<Vec<_>>()
+            );
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Makes the engine send the whole tree again, and forgets the ones before.
+    fn restart_accessibility(&self) {
+        self.send(EngineCommand::SetAccessibility(false));
+        self.evaluate("0").unwrap();
+        self.events.try_iter().for_each(drop);
+        self.send(EngineCommand::SetAccessibility(true));
     }
 
     fn find_result(&self) -> (u32, u32) {
@@ -290,7 +311,10 @@ fn browses_with_servo() {
     let profile = tempfile::tempdir().unwrap();
     let tab_ids = TabIdAllocator::default();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let resolver = Resolver::new(DohConfig::new(DohMode::Off, "https://dns.test/").unwrap(), tls_config([]).unwrap());
+    let resolver = Resolver::new(
+        DohConfig::new(DohMode::Off, "https://dns.test/").unwrap(),
+        tls_config([]).unwrap(),
+    );
     let proxy = runtime.block_on(ProxyServer::start(resolver)).unwrap();
     let blocker = ContentBlocker::new();
     blocker.install(rules());
@@ -315,11 +339,22 @@ fn browses_with_servo() {
     ));
     let browser = Browser { engine, events };
 
+    // Loads a page that never arrives, which must not keep others from loading.
+    let hang = |tab: TabId, path: &str| {
+        browser.load(tab, url(path), PageOptions::default());
+        browser.attach(WIDTH, HEIGHT);
+        let deadline = Instant::now() + TIMEOUT;
+        while hits(path) == 0 {
+            assert!(Instant::now() < deadline, "{path} was not requested");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+
     // A page requested before the surface exists loads once it does.
     let tab = tab_ids.next_id();
     browser.send(EngineCommand::ActivateTab(Some(tab)));
+    hang(tab, "/hang/first");
     browser.send(EngineCommand::Load { tab, url: url("/red"), options: PageOptions::default() });
-    browser.attach(WIDTH, HEIGHT);
     browser.wait_for("the title", |event| {
         *event == EngineEvent::TitleChanged { tab, title: Some("Red".into()) }
     });
@@ -395,6 +430,8 @@ fn browses_with_servo() {
             if url.as_str() == "https://insecure.test/x?y")
     });
 
+    hang(tab, "/hang/later");
+
     // Typing into a field through the soft keyboard.
     browser.send(EngineCommand::Load { tab, url: url("/form"), options: PageOptions::default() });
     browser.wait_for("the form", |event| {
@@ -450,7 +487,9 @@ fn browses_with_servo() {
 
 fn prompts_reach_the_user(browser: &Browser, tab: TabId, url: &dyn Fn(&str) -> Url) {
     browser.open(tab, url("/controls"), "Controls");
-    browser.start("alert('Hi'); window.said = [confirm('Sure?'), confirm('No?'), prompt('Name', 'x')].join()");
+    browser.start(
+        "alert('Hi'); window.said = [confirm('Sure?'), confirm('No?'), prompt('Name', 'x')].join()",
+    );
     let (id, prompt) = browser.prompt();
     assert_eq!(prompt, Prompt::Alert { message: "Hi".into() });
     browser.answer(id, PromptAnswer::Accept);
@@ -475,7 +514,8 @@ fn prompts_reach_the_user(browser: &Browser, tab: TabId, url: &dyn Fn(&str) -> U
         .iter()
         .map(|option| (option.label.as_str(), option.group.as_deref(), option.disabled))
         .collect();
-    let expected = [("One", None, false), ("Two", Some("More"), false), ("Three", Some("More"), true)];
+    let expected =
+        [("One", None, false), ("Two", Some("More"), false), ("Three", Some("More"), true)];
     assert_eq!(labels, expected);
     assert_eq!(selected, [options[0].id]);
     browser.answer(id, PromptAnswer::Options(vec![options[1].id]));
@@ -556,10 +596,21 @@ fn page_tools_work(
 ) {
     browser.open(tab, url("/article"), "Article");
     browser.wait_until("getComputedStyle(document.querySelector('.built-in-ad')).display", "none");
-    browser.wait_until("getComputedStyle(document.querySelector('.sponsored-box')).display", "none");
+    browser
+        .wait_until("getComputedStyle(document.querySelector('.sponsored-box')).display", "none");
 
     browser.send(EngineCommand::Find("needle".into()));
     assert_eq!(browser.find_result(), (1, 4));
+    // The frame with the marks may still be on its way.
+    let marked = |image: &RgbaImage| {
+        image.pixels().filter(|pixel| pixel[2] < 160 && pixel[0] > 200).count() > 500
+    };
+    let deadline = Instant::now() + TIMEOUT;
+    while !marked(&browser.capture()) {
+        assert!(Instant::now() < deadline, "the matches are not marked");
+        thread::sleep(Duration::from_millis(50));
+    }
+    save(&browser.capture(), "find.png");
     browser.send(EngineCommand::FindNext { forward: false });
     assert_eq!(browser.find_result(), (4, 4));
     browser.wait_until("scrollY > 4000", "true");
@@ -724,9 +775,7 @@ fn a_bad_certificate_needs_consent(browser: &Browser, tab: TabId) {
 fn a_screen_reader_can_use_the_page(browser: &Browser, tab: TabId, url: &dyn Fn(&str) -> Url) {
     browser.send(EngineCommand::SetAccessibility(true));
     browser.open(tab, url("/controls"), "Controls");
-    // Asking again resends the whole tree, whatever was skipped above.
-    browser.send(EngineCommand::SetAccessibility(false));
-    browser.send(EngineCommand::SetAccessibility(true));
+    browser.restart_accessibility();
     let has_link = |event: &EngineEvent| {
         matches!(event, EngineEvent::AccessibilityTree(nodes)
             if nodes.iter().any(|node| node.label == "A link"))
@@ -741,6 +790,17 @@ fn a_screen_reader_can_use_the_page(browser: &Browser, tab: TabId, url: &dyn Fn(
     let action = AccessibilityAction::Click;
     browser.send(EngineCommand::AccessibilityAction { node: link.id, action });
     browser.wait_until("location.hash", "#link");
+    browser.open(tab, url("/form"), "Form");
+    let is_field = |node: &&AccessibleNode| node.role == AccessibleRole::TextField;
+    let has_field = |event: &EngineEvent| matches!(event, EngineEvent::AccessibilityTree(nodes) if nodes.iter().any(|node| is_field(&node)));
+    browser.restart_accessibility();
+    let EngineEvent::AccessibilityTree(nodes) = browser.wait_for("the field", has_field) else {
+        unreachable!()
+    };
+    let field = nodes.iter().find(is_field).unwrap().id;
+    let action = AccessibilityAction::SetText("spoken".into());
+    browser.send(EngineCommand::AccessibilityAction { node: field, action });
+    browser.wait_until("field.value", "spoken");
     browser.send(EngineCommand::SetAccessibility(false));
 }
 
