@@ -1,4 +1,4 @@
-//! Crash-safe file replacement shared by everything the browser keeps on disk.
+//! Crash-safe file replacement for everything the browser keeps in plain files.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
