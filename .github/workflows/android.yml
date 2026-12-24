@@ -94,7 +94,7 @@ jobs:
           pattern: jniLibs-*
           path: jniLibs
           merge-multiple: true
-          run-id: 51483419765
+          run-id: 51487724875
           github-token: ${{ github.token }}
       - name: Build, unit test and lint
         working-directory: android
@@ -126,7 +126,7 @@ jobs:
       fail-fast: false
       matrix:
         # The oldest supported version and a recent one.
-        api: [26, 28]
+        api: [26, 28, 34]
     steps:
       - uses: actions/checkout@v4
         with:
