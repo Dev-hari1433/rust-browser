@@ -598,6 +598,7 @@ dependencies = [
  "euclid",
  "http",
  "image",
+ "libc",
  "ndk",
  "ndk-sys",
  "raw-window-handle",
@@ -618,6 +619,7 @@ dependencies = [
  "browser-engine",
  "browser-net",
  "jni-sys 0.3.1",
+ "libc",
  "log",
  "tempfile",
  "thiserror 2.0.21",
@@ -5520,8 +5522,6 @@ dependencies = [
 [[package]]
 name = "servo-fonts"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6f04078b19855639a8226ebf47d02966f39e240f6c765941f68391872794763"
 dependencies = [
  "app_units",
  "atomic_refcell",

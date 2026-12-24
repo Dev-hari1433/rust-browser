@@ -157,7 +157,15 @@ impl Browser {
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
-#[test]
+fn main() {
+    browses_with_servo();
+    println!("browses_with_servo ... ok");
+    // Servo leaves SpiderMonkey's helper threads waiting on global locks, so
+    // the C++ destructors that a normal exit runs would crash. Android never
+    // runs them either: it kills the process.
+    unsafe { libc::_exit(0) }
+}
+
 fn browses_with_servo() {
     let (address, requests) = serve();
     let url = |path: &str| Url::parse(&format!("http://{address}{path}")).unwrap();
