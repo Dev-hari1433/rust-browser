@@ -4,8 +4,9 @@ set -euo pipefail
 
 app=dev.rustbrowser
 mkdir -p results
-adb logcat -G 16M
-adb logcat -c
+# Old Android versions sometimes refuse these, which does no harm.
+adb logcat -G 16M || true
+adb logcat -c || true
 adb install -r "$(find apk -name app-debug.apk)"
 adb install -r "$(find apk -name app-debug-androidTest.apk)"
 
