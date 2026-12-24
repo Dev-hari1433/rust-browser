@@ -153,3 +153,10 @@ jobs:
           name: emulator-${{ matrix.api }}
           path: results
           if-no-files-found: ignore
+      - name: Print the screenshots
+        if: always()
+        run: |
+          sudo apt-get install -y imagemagick > /dev/null
+          for file in results/screenshots/*.png; do
+            echo "SHOT $(basename "$file") $(convert "$file" -resize 360x -quality 60 jpg:- | base64 -w0)"
+          done
