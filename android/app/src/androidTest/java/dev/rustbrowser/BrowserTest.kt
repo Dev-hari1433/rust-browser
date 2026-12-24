@@ -163,7 +163,7 @@ class BrowserTest : AppTest() {
             tab?.state == LoadState.COMPLETE && tab?.title == "Example Domain"
         }
         assertTrue("uses HTTPS: ${tab?.url}", tab?.url.orEmpty().startsWith("https://example.com"))
-        SystemClock.sleep(1_000) // Only for the screenshot.
+        waitForText()
         screenshot("example")
 
         open("https://servo.org/")

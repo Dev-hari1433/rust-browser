@@ -116,6 +116,19 @@ abstract class AppTest {
         isClose(pixels.getPixel(pixels.width / 2, pixels.height * 3 / 4), color)
     }
 
+    /** Waits until something dark is drawn, because a loaded page can still be blank. */
+    protected fun waitForText() {
+        val start = SystemClock.elapsedRealtime()
+        waitUntil("the text is on screen") {
+            val pixels = capture() ?: return@waitUntil false
+            (0 until pixels.width * pixels.height step 5).any {
+                val color = pixels.getPixel(it % pixels.width, it / pixels.width)
+                Color.red(color) < 100 && Color.green(color) < 100
+            }
+        }
+        Log.i("RustBrowser", "text of ${tab?.url} drawn after ${SystemClock.elapsedRealtime() - start} ms")
+    }
+
     protected fun waitUntil(what: String, condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
         while (!condition()) {

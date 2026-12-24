@@ -3,6 +3,7 @@ package dev.rustbrowser
 import android.graphics.Color
 import android.net.Uri
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
@@ -229,9 +230,9 @@ class FeaturesTest : AppTest() {
         menu(R.string.settings)
         screenshot("settings")
         click(R.string.toolbar_position)
-        click(R.string.bottom)
-        waitUntil("the address bar is at the bottom") {
-            engine.settings.value?.toolbarPosition == ToolbarPosition.BOTTOM
+        click(R.string.top)
+        waitUntil("the address bar is at the top") {
+            engine.settings.value?.toolbarPosition == ToolbarPosition.TOP
         }
         click(R.string.theme)
         click(R.string.theme_amoled)
@@ -239,16 +240,16 @@ class FeaturesTest : AppTest() {
         pressBack()
         visit("/green", "green")
         waitForColor(Color.GREEN)
-        screenshot("bottom")
+        screenshot("black")
 
         val saved = File(compose.activity.filesDir, "browser/config.json").readText()
-        assertTrue(saved, saved.contains("\"bottom\"") && saved.contains("\"amoled\""))
+        assertTrue(saved, saved.contains("\"top\"") && saved.contains("\"amoled\""))
         compose.activityRule.scenario.recreate()
         waitForColor(Color.GREEN)
         val bar = compose.onNodeWithTag(ADDRESS_BAR).fetchSemanticsNode().boundsInWindow
-        assertTrue("below the page: $bar", bar.top > compose.activity.window.decorView.height / 2)
+        assertTrue("above the page: $bar", bar.bottom < compose.activity.window.decorView.height / 2)
 
-        query { updateSettings(settings().copy(toolbarPosition = ToolbarPosition.TOP, theme = Theme.SYSTEM)) }
+        query { updateSettings(settings().copy(toolbarPosition = ToolbarPosition.BOTTOM, theme = Theme.SYSTEM)) }
         waitUntil("the settings are as before") { engine.settings.value?.theme == Theme.SYSTEM }
     }
 
@@ -270,7 +271,7 @@ class FeaturesTest : AppTest() {
         visit("/article", "Tides")
         menu(R.string.reader_mode)
         waitUntil("the article is shown") { tab?.readerActive == true && !loading() }
-        SystemClock.sleep(1_000)
+        waitForText()
         screenshot("reader")
         menu(R.string.reader_mode)
         waitUntil("the page is back") { tab?.readerActive == false && !loading() }
@@ -359,7 +360,8 @@ class FeaturesTest : AppTest() {
     }
 
     private fun pressBack() {
-        instrumentation.runOnMainSync { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        // The real key, because it also has to reach menus, which are windows of their own.
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.waitForIdle()
     }
 

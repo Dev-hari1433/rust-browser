@@ -41,6 +41,7 @@ import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.engine.BrowserSurfaceView
 import dev.rustbrowser.ffi.LoadState
 import dev.rustbrowser.ffi.ToolbarPosition
+import kotlinx.coroutines.flow.collectLatest
 
 /** What covers the page, if anything. */
 enum class Screen { PAGE, TABS, BOOKMARKS, HISTORY, DOWNLOADS, SETTINGS, STATUS }
@@ -63,7 +64,10 @@ fun BrowserScreen(engine: BrowserEngine) {
     var finding by remember { mutableStateOf(false) }
     val tab = state.activeTab
 
-    LaunchedEffect(engine) { engine.messages.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(engine) { 
+        // A new message replaces an older one, instead of waiting behind it.
+        engine.messages.collectLatest { snackbar.showSnackbar(it) }
+     }
     HidePrivateTabs(tab?.private == true || (screen == Screen.TABS && privateTabs))
 
     fun stopEditing() {
@@ -147,6 +151,8 @@ fun BrowserScreen(engine: BrowserEngine) {
                             onDismiss = ::stopEditing,
                         )
                     }
+                    // Inside the page, so that it never covers the toolbar.
+                    if (screen == Screen.PAGE) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
                 }
                 if (atBottom) {
                     LoadProgress(tab)
@@ -168,7 +174,9 @@ fun BrowserScreen(engine: BrowserEngine) {
             Screen.SETTINGS -> SettingsScreen(engine, back, onStatus = { screen = Screen.STATUS })
             Screen.STATUS -> StatusScreen(engine, state, onBack = { screen = Screen.SETTINGS })
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
+        if (screen != Screen.PAGE) {
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
+        }
     }
 
     when (sheet) {
