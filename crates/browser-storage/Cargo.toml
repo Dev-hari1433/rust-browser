@@ -1,0 +1,23 @@
+[package]
+name = "browser-storage"
+description = "Bookmarks, history, per-site choices and downloads in a local database"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+idna = "1"
+percent-encoding = "2"
+# Must be the version Servo uses: only one copy of SQLite can be linked.
+rusqlite = { version = "0.38", features = ["bundled"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
