@@ -79,6 +79,10 @@ class BrowserTest {
         open(site.url("/red"))
         waitForPage("red")
         waitForColor(Color.RED)
+        waitUntil("the keyboard is closed") {
+            surface().height > compose.activity.window.decorView.height * 2 / 3
+        }
+        assertTrue("the toolbar is visible", colorAbovePage() != Color.BLACK)
         screenshot("red")
 
         open(site.url("/green"))
@@ -256,6 +260,13 @@ class BrowserTest {
         PixelCopy.request(view, bitmap, { result = it; done.countDown() }, Handler(Looper.getMainLooper()))
         done.await(5, TimeUnit.SECONDS)
         return bitmap.takeIf { result == PixelCopy.SUCCESS }
+    }
+
+    /** The colour of the toolbar's lower edge as it is on screen. */
+    private fun colorAbovePage(): Int {
+        val location = IntArray(2).also(surface()::getLocationOnScreen)
+        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        return screen.copy(Bitmap.Config.ARGB_8888, false).getPixel(location[0] + 2, location[1] - 2)
     }
 
     private fun tap(y: Float = 0.5f) = gesture(listOf(y, y), stepMs = 40)
