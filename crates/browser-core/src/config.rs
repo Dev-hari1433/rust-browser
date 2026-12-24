@@ -1,5 +1,6 @@
 //! User configuration: defaults, validation and persistence.
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::{fs, io};
 
@@ -8,6 +9,9 @@ use thiserror::Error;
 use url::Url;
 
 use crate::persist::write_atomically;
+
+/// Every live page costs tens of megabytes, and the engine stops at 32.
+const LIVE_TABS: RangeInclusive<u32> = 1..=32;
 
 /// Placeholder replaced by the encoded query in a search template.
 const QUERY_PLACEHOLDER: &str = "{query}";
@@ -27,12 +31,33 @@ pub enum ConfigError {
 #[serde(rename_all = "snake_case")]
 pub enum DohMode {
     /// Use the operating system resolver.
-    #[default]
     Off,
     /// Prefer DNS-over-HTTPS and fall back to the system resolver.
+    #[default]
     Opportunistic,
     /// Only ever use DNS-over-HTTPS; fail the lookup otherwise.
     Strict,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolbarPosition {
+    Top,
+    /// Within reach of the thumb.
+    #[default]
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    /// Follow the device.
+    #[default]
+    System,
+    Light,
+    Dark,
+    /// Dark on pure black, which saves power on OLED screens.
+    Amoled,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -92,6 +117,14 @@ pub struct BrowserConfig {
     pub blocked_hosts: Vec<String>,
     /// Restore the previous session's tabs at launch.
     pub restore_session: bool,
+    /// Block ads and trackers with filter lists.
+    pub block_ads: bool,
+    /// Remember visited pages. Private tabs are never remembered.
+    pub save_history: bool,
+    pub toolbar_position: ToolbarPosition,
+    pub theme: Theme,
+    /// How many tabs keep their page in memory, from 1 to 32.
+    pub max_live_tabs: u32,
 }
 
 impl Default for BrowserConfig {
@@ -101,10 +134,15 @@ impl Default for BrowserConfig {
             search_engine: SearchEngine::default(),
             https_only: true,
             global_privacy_control: true,
-            doh_mode: DohMode::Off,
+            doh_mode: DohMode::default(),
             doh_endpoint: "https://cloudflare-dns.com/dns-query".into(),
             blocked_hosts: Vec::new(),
             restore_session: true,
+            block_ads: true,
+            save_history: true,
+            toolbar_position: ToolbarPosition::default(),
+            theme: Theme::default(),
+            max_live_tabs: 8,
         }
     }
 }
@@ -126,6 +164,12 @@ impl BrowserConfig {
             return Err(ConfigError::Invalid {
                 field: "doh_endpoint",
                 reason: "must use https".into(),
+            });
+        }
+        if !LIVE_TABS.contains(&self.max_live_tabs) {
+            return Err(ConfigError::Invalid {
+                field: "max_live_tabs",
+                reason: format!("must be from {} to {}", LIVE_TABS.start(), LIVE_TABS.end()),
             });
         }
         Ok(())
@@ -186,6 +230,30 @@ mod tests {
     }
 
     #[test]
+    fn files_from_phase_1_get_the_new_defaults() {
+        let config: BrowserConfig =
+            serde_json::from_str(r#"{"doh_mode": "off", "restore_session": false}"#).unwrap();
+        assert_eq!(config.doh_mode, DohMode::Off, "an explicit choice is kept");
+        assert!(config.block_ads && config.save_history);
+        assert_eq!(config.max_live_tabs, 8);
+        assert_eq!(BrowserConfig::default().doh_mode, DohMode::Opportunistic);
+    }
+
+    #[test]
+    fn choices_are_written_in_snake_case() {
+        let config = BrowserConfig {
+            toolbar_position: ToolbarPosition::Top,
+            theme: Theme::Amoled,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["toolbar_position"], "top");
+        assert_eq!(json["theme"], "amoled");
+        assert_eq!(json["doh_mode"], "opportunistic");
+        assert_eq!(serde_json::from_value::<BrowserConfig>(json).unwrap(), config);
+    }
+
+    #[test]
     fn rejects_bad_values() {
         let insecure_doh =
             BrowserConfig { doh_endpoint: "http://dns.example/query".into(), ..Default::default() };
@@ -193,6 +261,14 @@ mod tests {
             insecure_doh.validate(),
             Err(ConfigError::Invalid { field: "doh_endpoint", .. })
         ));
+
+        for max_live_tabs in [0, 33] {
+            let config = BrowserConfig { max_live_tabs, ..Default::default() };
+            assert!(matches!(
+                config.validate(),
+                Err(ConfigError::Invalid { field: "max_live_tabs", .. })
+            ));
+        }
 
         for template in ["https://search.example/", "javascript:{query}"] {
             let engine = SearchEngine { name: "x".into(), template: template.into() };

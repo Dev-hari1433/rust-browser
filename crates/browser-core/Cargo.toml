@@ -7,11 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+# Already in the tree through `url`.
+percent-encoding = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
-tracing = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]

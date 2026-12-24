@@ -11,6 +11,9 @@
 //!   any live state ──Crashed──► Crashed ──Navigate / Reload──► Loading
 //!   any state ──Close──► Closed (terminal)
 //! ```
+//!
+//! Whether the engine holds a page for the tab is a separate flag. A tab without
+//! one is `Blank`; if it has an address it is *hibernated*, and any load wakes it.
 
 use std::fmt;
 use std::sync::Arc;
@@ -18,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use url::Url;
+use url::{Position, Url};
 
 use crate::history::NavigationHistory;
 
@@ -92,9 +95,57 @@ pub struct TransitionError {
     pub input: &'static str,
 }
 
+/// How far the connection to the current page can be trusted.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Security {
+    /// Not known yet, or not a page from the network.
+    #[default]
+    None,
+    /// Plain HTTP.
+    Insecure,
+    Secure,
+    /// The certificate was refused and the page did not load.
+    CertificateError,
+    /// The user chose to continue despite the certificate.
+    CertificateBypassed,
+}
+
+/// What the interface shows about a tab besides its load state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TabDetails {
+    pub zoom_percent: u32,
+    pub desktop_mode: bool,
+    /// Requests blocked on the current page. Starts again with every load.
+    pub blocked_requests: u32,
+    /// Goes up with every new thumbnail; 0 means there is none.
+    pub thumbnail_version: u32,
+    /// Unknown again with every load, until the engine reports it.
+    pub security: Security,
+    /// Ends when the tab moves to another page.
+    pub reader_active: bool,
+}
+
+impl Default for TabDetails {
+    fn default() -> Self {
+        Self {
+            zoom_percent: 100,
+            desktop_mode: false,
+            blocked_requests: 0,
+            thumbnail_version: 0,
+            security: Security::None,
+            reader_active: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
     id: TabId,
+    private: bool,
+    live: bool,
+    /// Value of the session's activation counter when this tab was last in use.
+    pub(crate) last_used: u64,
+    pub(crate) details: TabDetails,
     state: TabState,
     url: Option<Url>,
     title: Option<String>,
@@ -107,6 +158,10 @@ impl Tab {
     pub fn new(id: TabId) -> Self {
         Self {
             id,
+            private: false,
+            live: false,
+            last_used: 0,
+            details: TabDetails::default(),
             state: TabState::Blank,
             url: None,
             title: None,
@@ -116,7 +171,12 @@ impl Tab {
         }
     }
 
-    /// Recreates a tab from a saved session. It stays `Blank` until loaded.
+    /// A tab whose traces must never reach the disk.
+    pub(crate) fn new_private(id: TabId) -> Self {
+        Self { private: true, ..Self::new(id) }
+    }
+
+    /// Recreates a tab from a saved session. It is hibernated until loaded.
     pub(crate) fn restored(id: TabId, history: NavigationHistory) -> Self {
         let mut tab = Self::new(id);
         tab.url = history.current().map(|entry| entry.url.clone());
@@ -125,8 +185,34 @@ impl Tab {
         tab
     }
 
+    /// The same tab under a new id and without a page, for undoing a close.
+    pub(crate) fn reopened(mut self, id: TabId) -> Self {
+        self.id = id;
+        self.hibernate();
+        self.details.thumbnail_version = 0;
+        self
+    }
+
     pub fn id(&self) -> TabId {
         self.id
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.private
+    }
+
+    /// Whether the engine holds a page for this tab.
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
+    /// Whether there is a page to bring back, but only its address is kept.
+    pub fn is_hibernated(&self) -> bool {
+        !self.live && self.url.is_some()
+    }
+
+    pub fn details(&self) -> &TabDetails {
+        &self.details
     }
 
     pub fn state(&self) -> TabState {
@@ -158,32 +244,47 @@ impl Tab {
         matches!(self.state, TabState::Loading | TabState::Interactive)
     }
 
+    pub(crate) fn mark_live(&mut self) {
+        self.live = true;
+    }
+
+    /// Drops everything that belonged to the page itself.
+    pub(crate) fn hibernate(&mut self) {
+        self.live = false;
+        self.state = TabState::Blank;
+        self.progress = 0;
+        self.crash_reason = None;
+        self.details.reader_active = false;
+        self.forget_load();
+    }
+
     /// Advances the state machine. Returns whether anything observable changed.
     pub fn apply(&mut self, input: TabInput) -> Result<bool, TransitionError> {
         if self.state == TabState::Closed {
             return Err(self.reject(&input));
         }
-        // After a crash the engine may still flush events for the dead page.
-        if self.state == TabState::Crashed
+        // The engine may still flush events for a page that crashed or was discarded.
+        if (self.state == TabState::Crashed || self.is_hibernated())
             && !matches!(input, TabInput::Navigate(_) | TabInput::Reload | TabInput::Close)
         {
             return Err(self.reject(&input));
         }
+        if self.url.is_none() && matches!(input, TabInput::Reload) {
+            return Err(self.reject(&input));
+        }
 
-        let before = (self.state, self.progress);
+        let before = (self.state, self.progress, self.details);
+        // The engine only reports on, and only loads into, a page that exists.
+        self.live = !matches!(input, TabInput::Close);
         match input {
             TabInput::Navigate(url) => {
+                self.details.reader_active = false;
                 self.url = Some(url);
                 self.title = None;
                 self.begin_load();
                 return Ok(true);
             }
-            TabInput::Reload => {
-                if self.url.is_none() {
-                    return Err(self.reject(&TabInput::Reload));
-                }
-                self.begin_load();
-            }
+            TabInput::Reload => self.begin_load(),
             TabInput::Close => self.state = TabState::Closed,
             TabInput::LoadStarted => {
                 // Already `Loading` when the load was requested through the UI.
@@ -214,6 +315,9 @@ impl Tab {
             }
             TabInput::UrlChanged(url) => {
                 let changed = self.url.as_ref() != Some(&url);
+                if !self.url.as_ref().is_some_and(|previous| is_same_page(previous, &url)) {
+                    self.details.reader_active = false;
+                }
                 self.url = Some(url);
                 return Ok(changed);
             }
@@ -232,15 +336,22 @@ impl Tab {
                 self.state = TabState::Crashed;
                 self.progress = 0;
                 self.crash_reason = Some(reason);
+                self.details.reader_active = false;
             }
         }
-        Ok(before != (self.state, self.progress))
+        Ok(before != (self.state, self.progress, self.details))
     }
 
     fn begin_load(&mut self) {
         self.state = TabState::Loading;
         self.progress = PROGRESS_STARTED;
         self.crash_reason = None;
+        self.forget_load();
+    }
+
+    fn forget_load(&mut self) {
+        self.details.blocked_requests = 0;
+        self.details.security = Security::None;
     }
 
     fn reject(&self, input: &TabInput) -> TransitionError {
@@ -263,6 +374,11 @@ impl Tab {
             },
         }
     }
+}
+
+/// Whether two addresses differ in nothing but the fragment.
+fn is_same_page(a: &Url, b: &Url) -> bool {
+    a[..Position::AfterQuery] == b[..Position::AfterQuery]
 }
 
 #[cfg(test)]
@@ -351,5 +467,61 @@ mod tests {
         assert!(!tab.apply(TabInput::TitleChanged(Some("B".into()))).unwrap());
         assert_eq!(tab.history().current().unwrap().title.as_deref(), Some("B"));
         assert!(!tab.apply(TabInput::UrlChanged(url("a"))).unwrap());
+    }
+
+    #[test]
+    fn discarded_pages_keep_their_address_and_ignore_the_engine() {
+        let mut tab = tab_after([
+            TabInput::Navigate(url("a")),
+            TabInput::TitleChanged(Some("A".into())),
+            TabInput::LoadFinished,
+        ]);
+        assert!(tab.is_live() && !tab.is_hibernated());
+        tab.details.zoom_percent = 150;
+        tab.details.security = Security::Secure;
+        tab.hibernate();
+        assert!(tab.is_hibernated());
+        assert_eq!((tab.state(), tab.progress()), (TabState::Blank, 0));
+        assert_eq!((tab.url(), tab.title()), (Some(&url("a")), Some("A")));
+        assert_eq!((tab.details().zoom_percent, tab.details().security), (150, Security::None));
+
+        // Accepting this would leave a tab that seems to load forever.
+        assert!(tab.apply(TabInput::LoadStarted).is_err());
+        assert!(tab.is_hibernated());
+        tab.apply(TabInput::Reload).unwrap();
+        assert_eq!((tab.state(), tab.is_live()), (TabState::Loading, true));
+    }
+
+    #[test]
+    fn a_blank_tab_is_neither_live_nor_hibernated() {
+        let mut tab = Tab::new(TabId(1));
+        assert!(!tab.is_live() && !tab.is_hibernated());
+        assert!(tab.apply(TabInput::Reload).is_err());
+        assert!(!tab.is_live());
+        tab.apply(TabInput::LoadStarted).unwrap();
+        assert!(tab.is_live());
+    }
+
+    #[test]
+    fn every_load_starts_with_fresh_page_details() {
+        let mut tab = tab_after([TabInput::Navigate(url("a"))]);
+        tab.details.blocked_requests = 3;
+        tab.details.security = Security::Secure;
+        assert!(!tab.apply(TabInput::LoadStarted).unwrap(), "still the same load");
+        assert_eq!(tab.details().blocked_requests, 3);
+        assert!(tab.apply(TabInput::Reload).unwrap(), "the count alone is a change");
+        assert_eq!(*tab.details(), TabDetails::default());
+    }
+
+    #[test]
+    fn the_reader_survives_reloads_and_fragments_but_not_other_pages() {
+        let mut tab = tab_after([TabInput::Navigate(url("a")), TabInput::LoadFinished]);
+        tab.details.reader_active = true;
+        // Showing the reader is itself a reload.
+        tab.apply(TabInput::LoadStarted).unwrap();
+        tab.apply(TabInput::UrlChanged(url("a#notes"))).unwrap();
+        assert!(tab.details().reader_active);
+        tab.apply(TabInput::UrlChanged(url("b"))).unwrap();
+        assert!(!tab.details().reader_active);
     }
 }
