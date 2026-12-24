@@ -93,8 +93,19 @@ impl TlsServer {
         Fut: Future<Output = Answer> + Send + 'static,
     {
         let issued = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
-        let certificate = issued.cert.der().clone();
-        let key = PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der());
+        Self::with_certificate(issued.cert.der().clone(), &issued.signing_key, handler).await
+    }
+
+    pub async fn with_certificate<F, Fut>(
+        certificate: CertificateDer<'static>,
+        key: &rcgen::KeyPair,
+        handler: F,
+    ) -> Self
+    where
+        F: Fn(Request<Incoming>) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = Answer> + Send + 'static,
+    {
+        let key = PrivatePkcs8KeyDer::from(key.serialize_der());
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

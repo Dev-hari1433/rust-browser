@@ -1,7 +1,8 @@
 //! A small HTTPS client for the browser's own requests: DNS, filter lists and
 //! downloads. Pages are loaded by the rendering engine, not by this.
 
-use std::error::Error as _;
+use std::error::Error;
+use std::io;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -24,6 +25,8 @@ const MAX_REDIRECTS: usize = 10;
 pub enum HttpError {
     #[error("{0}")]
     Connection(String),
+    #[error("the secure connection failed: {0}")]
+    Tls(String),
     #[error("the server answered {0}")]
     Status(StatusCode),
     #[error("the server redirected too often, or to an unusable address")]
@@ -32,20 +35,27 @@ pub enum HttpError {
     TooLarge,
 }
 
-/// Trusts the same certificate authorities as the pages Servo loads on Android.
+/// The same certificate authorities as for the pages Servo loads on Android.
 /// `extra` adds more, which is only meant for tests.
-pub fn tls_config(
+pub(crate) fn trusted_roots(
     extra: impl IntoIterator<Item = rustls::pki_types::CertificateDer<'static>>,
-) -> Result<Arc<rustls::ClientConfig>, rustls::Error> {
+) -> Result<rustls::RootCertStore, rustls::Error> {
     let mut roots =
         rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     for certificate in extra {
         roots.add(certificate)?;
     }
+    Ok(roots)
+}
+
+/// Trusts [`trusted_roots`].
+pub fn tls_config(
+    extra: impl IntoIterator<Item = rustls::pki_types::CertificateDer<'static>>,
+) -> Result<Arc<rustls::ClientConfig>, rustls::Error> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
+        .with_root_certificates(trusted_roots(extra)?)
         .with_no_client_auth();
     Ok(Arc::new(config))
 }
@@ -75,6 +85,15 @@ impl HttpClient {
         url: &Url,
         headers: impl IntoIterator<Item = (HeaderName, HeaderValue)>,
     ) -> Result<Response<Incoming>, HttpError> {
+        self.get_with_address(url, headers).await.map(|(_, response)| response)
+    }
+
+    /// Like [`Self::get`], and also returns the address that answered in the end.
+    pub(crate) async fn get_with_address(
+        &self,
+        url: &Url,
+        headers: impl IntoIterator<Item = (HeaderName, HeaderValue)>,
+    ) -> Result<(Url, Response<Incoming>), HttpError> {
         let mut headers: http::HeaderMap = headers.into_iter().collect();
         let mut url = url.clone();
         for _ in 0..=MAX_REDIRECTS {
@@ -85,7 +104,7 @@ impl HttpClient {
             *request.headers_mut() = headers.clone();
             let response = self.0.request(request).await.map_err(|error| describe(&error))?;
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-                return Ok(response);
+                return Ok((url, response));
             }
             let next = response
                 .headers()
@@ -112,9 +131,20 @@ fn describe(error: &hyper_util::client::legacy::Error) -> HttpError {
     let mut source = error.source();
     while let Some(cause) = source {
         message = cause.to_string();
+        if is_tls(cause) {
+            return HttpError::Tls(message);
+        }
         source = cause.source();
     }
     HttpError::Connection(message)
+}
+
+/// Looks inside `io::Error`s, which skip themselves when asked for their source.
+fn is_tls(mut error: &(dyn Error + 'static)) -> bool {
+    while let Some(inner) = error.downcast_ref::<io::Error>().and_then(io::Error::get_ref) {
+        error = inner;
+    }
+    error.is::<rustls::Error>()
 }
 
 pub(crate) async fn read_body(

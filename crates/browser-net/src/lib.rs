@@ -7,9 +7,11 @@
 
 pub mod blocker;
 pub mod cache;
+pub mod certificate;
 pub mod client;
 pub mod doh;
 pub mod filters;
+pub mod download;
 pub mod policy;
 pub mod proxy;
 pub mod request;
@@ -20,9 +22,11 @@ mod testing;
 
 pub use blocker::{AdblockPolicy, ContentBlocker};
 pub use cache::{CacheControl, CacheKey, Freshness, MemoryCache, StoredResponse, freshness};
+pub use certificate::{CertificateError, CertificateInfo};
 pub use client::{HttpClient, HttpError, tls_config};
 pub use doh::{DohConfig, DohError};
 pub use filters::{FilterError, FilterStore, UpdateReport};
+pub use download::{DownloadError, Transfer, Validator};
 pub use policy::{
     BlockReason, Decision, HostBlocklist, HttpsUpgrade, PolicyEngine, PrivateNetworkGuard,
     RequestPolicy,
