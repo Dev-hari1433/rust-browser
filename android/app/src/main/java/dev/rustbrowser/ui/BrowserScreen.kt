@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -126,6 +127,7 @@ private fun ToolbarButton(
 @Composable
 private fun AddressBar(url: String, onSubmit: (String) -> Unit, modifier: Modifier = Modifier) {
     val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var focused by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(TextFieldValue()) }
 
@@ -158,6 +160,7 @@ private fun AddressBar(url: String, onSubmit: (String) -> Unit, modifier: Modifi
         keyboardActions = KeyboardActions(
             onGo = {
                 val input = draft.text
+                keyboard?.hide()
                 focus.clearFocus()
                 if (input.isNotBlank()) onSubmit(input)
             },

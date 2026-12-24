@@ -122,10 +122,10 @@ class BrowserTest {
         waitForPage("form")
         waitForColor(Color.WHITE)
         tap(y = 0.25f)
-        waitUntil("the page view has focus") { surface().hasFocus() }
+        waitUntil("the page asks for the keyboard") { surface().hasFocus() && surface().onCheckIsTextEditor() }
         // The same calls an on-screen keyboard makes while it corrects a word.
         instrumentation.runOnMainSync {
-            val keyboard = surface().onCreateInputConnection(EditorInfo())
+            val keyboard = checkNotNull(surface().onCreateInputConnection(EditorInfo()))
             keyboard.setComposingText("helo", 1)
             keyboard.setComposingText("hello", 1)
             keyboard.commitText("hello", 1)
