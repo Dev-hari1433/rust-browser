@@ -97,6 +97,8 @@ class BrowserSurfaceView(context: Context, private val engine: BrowserEngine) :
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        // Otherwise the address bar gets the focus at launch before Android 9.
+        post(::requestFocus)
         scope = CoroutineScope(Dispatchers.Main.immediate).also { scope ->
             scope.launch {
                 engine.keyboard.collect { request ->

@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
@@ -64,6 +65,7 @@ fun BrowserScreen(engine: BrowserEngine) {
     val state by engine.state.collectAsStateWithLifecycle()
     val failure by engine.failure.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    var page by remember { mutableStateOf<BrowserSurfaceView?>(null) }
     val tab = state.activeTab
 
     LaunchedEffect(engine) {
@@ -76,12 +78,19 @@ fun BrowserScreen(engine: BrowserEngine) {
 
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding()) {
-            Toolbar(tab, engine)
+            Toolbar(tab, engine) { input ->
+                // Give the focus to the page. Merely clearing it would hand it straight
+                // back to the address bar before Android 9, and keep the keyboard open.
+                page?.requestFocus()
+                engine.open(input)
+            }
             LoadProgress(tab)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 AndroidView(
-                    factory = { BrowserSurfaceView(it, engine) },
-                    modifier = Modifier.fillMaxSize(),
+                    factory = { BrowserSurfaceView(it, engine).also { view -> page = view } },
+                    // Before Android 10, a SurfaceView makes everything transparent that
+                    // it is not kept from, including the toolbar.
+                    modifier = Modifier.fillMaxSize().clipToBounds(),
                 )
                 if (failure != null) {
                     Notice(stringResource(R.string.engine_failed))
@@ -97,12 +106,12 @@ fun BrowserScreen(engine: BrowserEngine) {
 }
 
 @Composable
-private fun Toolbar(tab: TabInfo?, engine: BrowserEngine) {
+private fun Toolbar(tab: TabInfo?, engine: BrowserEngine, onOpen: (String) -> Unit) {
     val loading = tab.isLoading
     Row(verticalAlignment = Alignment.CenterVertically) {
         ToolbarButton(R.drawable.ic_arrow_back, R.string.back, tab?.canGoBack == true, engine::goBack)
         ToolbarButton(R.drawable.ic_arrow_forward, R.string.forward, tab?.canGoForward == true, engine::goForward)
-        AddressBar(tab?.url.orEmpty(), engine::open, Modifier.weight(1f))
+        AddressBar(tab?.url.orEmpty(), onOpen, Modifier.weight(1f))
         if (loading) {
             ToolbarButton(R.drawable.ic_stop, R.string.stop, true, engine::stop)
         } else {
@@ -161,8 +170,7 @@ private fun AddressBar(url: String, onSubmit: (String) -> Unit, modifier: Modifi
             onGo = {
                 val input = draft.text
                 keyboard?.hide()
-                focus.clearFocus()
-                if (input.isNotBlank()) onSubmit(input)
+                if (input.isNotBlank()) onSubmit(input) else focus.clearFocus()
             },
         ),
     )
