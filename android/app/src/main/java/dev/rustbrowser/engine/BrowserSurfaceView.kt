@@ -26,6 +26,8 @@ class BrowserSurfaceView(context: Context, private val engine: BrowserEngine) :
     SurfaceView(context), SurfaceHolder.Callback {
 
     private var attached = false
+    /** Whether a field of the page wants the keyboard. */
+    private var editing = false
     private var multiline = false
     private var scope: CoroutineScope? = null
     private val inputMethods = context.getSystemService(InputMethodManager::class.java)
@@ -100,7 +102,7 @@ class BrowserSurfaceView(context: Context, private val engine: BrowserEngine) :
                 engine.keyboard.collect { request ->
                     when (request) {
                         is KeyboardRequest.Show -> showKeyboard(request.multiline)
-                        KeyboardRequest.Hide -> inputMethods.hideSoftInputFromWindow(windowToken, 0)
+                        KeyboardRequest.Hide -> hideKeyboard()
                     }
                 }
             }
@@ -114,6 +116,7 @@ class BrowserSurfaceView(context: Context, private val engine: BrowserEngine) :
     }
 
     private fun showKeyboard(multiline: Boolean) {
+        editing = true
         this.multiline = multiline
         requestFocus()
         // A different field may need a different keyboard.
@@ -121,9 +124,17 @@ class BrowserSurfaceView(context: Context, private val engine: BrowserEngine) :
         inputMethods.showSoftInput(this, 0)
     }
 
-    override fun onCheckIsTextEditor() = true
+    private fun hideKeyboard() {
+        editing = false
+        inputMethods.hideSoftInputFromWindow(windowToken, 0)
+    }
 
-    override fun onCreateInputConnection(attributes: EditorInfo): InputConnection {
+    // Before Android 9 this view gets the focus whenever the address bar loses it,
+    // and must not keep the keyboard open then.
+    override fun onCheckIsTextEditor() = editing
+
+    override fun onCreateInputConnection(attributes: EditorInfo): InputConnection? {
+        if (!editing) return null
         // The engine does not say whether a field is a password, so never let the
         // keyboard learn from or suggest what is typed.
         attributes.inputType = EditorInfo.TYPE_CLASS_TEXT or EditorInfo.TYPE_TEXT_FLAG_NO_SUGGESTIONS
