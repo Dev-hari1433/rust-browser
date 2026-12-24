@@ -16,17 +16,42 @@ pub enum BrowserEvent {
     TabOpened(TabId),
     TabClosed(TabId),
     ActiveTabChanged(Option<TabId>),
-    LoadStateChanged { tab: TabId, state: TabState, progress: u8 },
-    UrlChanged { tab: TabId, url: Url },
-    TitleChanged { tab: TabId, title: Option<String> },
-    HistoryChanged { tab: TabId, can_go_back: bool, can_go_forward: bool },
+    LoadStateChanged {
+        tab: TabId,
+        state: TabState,
+        progress: u8,
+    },
+    UrlChanged {
+        tab: TabId,
+        url: Url,
+    },
+    TitleChanged {
+        tab: TabId,
+        title: Option<String>,
+    },
+    HistoryChanged {
+        tab: TabId,
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
     /// The request policy stopped a request.
-    RequestBlocked { tab: Option<TabId>, url: Url, reason: String },
+    RequestBlocked {
+        tab: Option<TabId>,
+        url: Url,
+        reason: String,
+    },
     /// A text field gained focus and wants the soft keyboard.
-    KeyboardRequested { tab: TabId, multiline: bool },
-    KeyboardDismissed { tab: TabId },
+    KeyboardRequested {
+        tab: TabId,
+        multiline: bool,
+    },
+    KeyboardDismissed {
+        tab: TabId,
+    },
     /// The rendering engine is gone; nothing will load until the app restarts.
-    EngineFailed { reason: String },
+    EngineFailed {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug)]

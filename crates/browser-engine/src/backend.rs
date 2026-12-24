@@ -66,13 +66,22 @@ type Reply<T> = Box<dyn FnOnce(Result<T, EngineError>) + Send>;
 
 pub enum EngineCommand {
     /// Start drawing into a surface; also used when a previous one was lost.
-    AttachSurface { target: SurfaceTarget, density: f32 },
-    ResizeSurface { width: u32, height: u32 },
+    AttachSurface {
+        target: SurfaceTarget,
+        density: f32,
+    },
+    ResizeSurface {
+        width: u32,
+        height: u32,
+    },
     /// Stop drawing and release the surface. Pages stay alive.
     DetachSurface,
     /// Whether the user can see the browser. Hidden pages are throttled.
     SetVisible(bool),
-    Load { tab: TabId, url: Url },
+    Load {
+        tab: TabId,
+        url: Url,
+    },
     Reload(TabId),
     Stop(TabId),
     GoBack(TabId),
@@ -81,14 +90,24 @@ pub enum EngineCommand {
     CloseTab(TabId),
     /// Raw touch input in surface pixels. Scrolling, flinging, tapping and
     /// pinching are all recognised by the engine from this stream.
-    Touch { pointer: i32, phase: TouchPhase, x: f32, y: f32 },
+    Touch {
+        pointer: i32,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+    },
     InsertText(String),
     PressKey(EditKey),
     ClearBrowsingData,
     /// Runs a script in the active page and replies with its result as text.
-    Evaluate { script: String, reply: Reply<String> },
+    Evaluate {
+        script: String,
+        reply: Reply<String>,
+    },
     /// Reads back the current frame. Slow: for thumbnails and tests only.
-    Capture { reply: Reply<RgbaImage> },
+    Capture {
+        reply: Reply<RgbaImage>,
+    },
 }
 
 impl fmt::Debug for EngineCommand {
@@ -127,21 +146,55 @@ pub enum LoadPhase {
 /// Emitted on the engine thread, so sinks must return quickly.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
-    Load { tab: TabId, phase: LoadPhase },
-    UrlChanged { tab: TabId, url: Url },
-    TitleChanged { tab: TabId, title: Option<String> },
-    HistoryChanged { tab: TabId, urls: Vec<Url>, current: usize },
-    ResourceRequested { tab: TabId },
-    RequestBlocked { tab: Option<TabId>, url: Url, reason: String },
+    Load {
+        tab: TabId,
+        phase: LoadPhase,
+    },
+    UrlChanged {
+        tab: TabId,
+        url: Url,
+    },
+    TitleChanged {
+        tab: TabId,
+        title: Option<String>,
+    },
+    HistoryChanged {
+        tab: TabId,
+        urls: Vec<Url>,
+        current: usize,
+    },
+    ResourceRequested {
+        tab: TabId,
+    },
+    RequestBlocked {
+        tab: Option<TabId>,
+        url: Url,
+        reason: String,
+    },
     /// A page opened a new tab, which already has its own page.
-    PopupOpened { tab: TabId, opener: TabId },
+    PopupOpened {
+        tab: TabId,
+        opener: TabId,
+    },
     /// The page closed itself with `window.close()`.
-    CloseRequested { tab: TabId },
-    PageCrashed { tab: TabId, reason: String },
-    KeyboardRequested { tab: TabId, multiline: bool },
-    KeyboardDismissed { tab: TabId },
+    CloseRequested {
+        tab: TabId,
+    },
+    PageCrashed {
+        tab: TabId,
+        reason: String,
+    },
+    KeyboardRequested {
+        tab: TabId,
+        multiline: bool,
+    },
+    KeyboardDismissed {
+        tab: TabId,
+    },
     /// The engine thread ended because of a bug; nothing will render any more.
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
 }
 
 /// Something that renders web pages. Lives on the engine thread and does not

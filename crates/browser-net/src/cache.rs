@@ -36,7 +36,7 @@ impl CacheControl {
                 // An unreadable lifetime must count as stale (RFC 9111 §4.2.1).
                 "max-age" => parsed.max_age = Some(parse_seconds(value).unwrap_or_default()),
                 "stale-while-revalidate" => parsed.stale_while_revalidate = parse_seconds(value),
-                _ => {},
+                _ => {}
             }
         }
         parsed
@@ -151,9 +151,9 @@ impl MemoryCache {
     /// ones larger than the whole cache are not (any older copy is dropped either way).
     pub fn insert(&mut self, key: CacheKey, response: StoredResponse, now: Instant) -> bool {
         self.remove(&key);
-        let size = key.size() +
-            response.body.len() +
-            response.content_type.as_ref().map_or(0, String::len);
+        let size = key.size()
+            + response.body.len()
+            + response.content_type.as_ref().map_or(0, String::len);
         if response.control.no_store || size > self.capacity {
             return false;
         }
@@ -257,7 +257,10 @@ mod tests {
     fn keys_are_partitioned_by_site_and_ignore_fragments() {
         let shared = "https://cdn.test/lib.js";
         assert_ne!(key("https://a.test/", shared), key("https://b.test/", shared));
-        assert_eq!(key("https://a.test/1", shared), key("https://a.test/2", &format!("{shared}#x")));
+        assert_eq!(
+            key("https://a.test/1", shared),
+            key("https://a.test/2", &format!("{shared}#x"))
+        );
     }
 
     #[test]

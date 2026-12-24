@@ -231,7 +231,7 @@ impl EventKind {
             (Self::Url, Some(url)) => BrowserEvent::UrlChanged { tab: id, url: url.clone() },
             (Self::Title, _) => {
                 BrowserEvent::TitleChanged { tab: id, title: tab.title().map(str::to_owned) }
-            },
+            }
             (Self::History, _) => BrowserEvent::HistoryChanged {
                 tab: id,
                 can_go_back: tab.history().can_go_back(),
@@ -297,14 +297,17 @@ mod tests {
         session.apply(tab, TabInput::LoadFinished).unwrap();
 
         let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
-        assert_eq!(received, [
-            BrowserEvent::TabOpened(tab),
-            BrowserEvent::ActiveTabChanged(Some(tab)),
-            BrowserEvent::UrlChanged { tab, url: url("a") },
-            BrowserEvent::TitleChanged { tab, title: None },
-            BrowserEvent::LoadStateChanged { tab, state: TabState::Loading, progress: 10 },
-            BrowserEvent::LoadStateChanged { tab, state: TabState::Complete, progress: 100 },
-        ]);
+        assert_eq!(
+            received,
+            [
+                BrowserEvent::TabOpened(tab),
+                BrowserEvent::ActiveTabChanged(Some(tab)),
+                BrowserEvent::UrlChanged { tab, url: url("a") },
+                BrowserEvent::TitleChanged { tab, title: None },
+                BrowserEvent::LoadStateChanged { tab, state: TabState::Loading, progress: 10 },
+                BrowserEvent::LoadStateChanged { tab, state: TabState::Complete, progress: 100 },
+            ]
+        );
     }
 
     #[test]
@@ -324,10 +327,10 @@ mod tests {
 
         let mut session = SessionManager::default();
         let restored = session.restore(SessionSnapshot::load(&path).unwrap().unwrap());
-        assert_eq!(restored.iter().map(|(_, url)| url.clone()).collect::<Vec<_>>(), [
-            url("a"),
-            url("c")
-        ]);
+        assert_eq!(
+            restored.iter().map(|(_, url)| url.clone()).collect::<Vec<_>>(),
+            [url("a"), url("c")]
+        );
         let active = session.active().unwrap();
         assert_eq!((active.title(), active.state()), (Some("C"), TabState::Blank));
         assert!(session.tabs()[0].history().can_go_forward());

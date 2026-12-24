@@ -60,12 +60,10 @@ impl SearchEngine {
             });
         }
         let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-        let url = Url::parse(&self.template.replace(QUERY_PLACEHOLDER, &encoded)).map_err(
-            |error| ConfigError::Invalid {
-                field: "search_engine.template",
-                reason: error.to_string(),
-            },
-        )?;
+        let url =
+            Url::parse(&self.template.replace(QUERY_PLACEHOLDER, &encoded)).map_err(|error| {
+                ConfigError::Invalid { field: "search_engine.template", reason: error.to_string() }
+            })?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(ConfigError::Invalid {
                 field: "search_engine.template",
@@ -113,10 +111,8 @@ impl Default for BrowserConfig {
 
 impl BrowserConfig {
     pub fn homepage_url(&self) -> Result<Url, ConfigError> {
-        Url::parse(&self.homepage).map_err(|error| ConfigError::Invalid {
-            field: "homepage",
-            reason: error.to_string(),
-        })
+        Url::parse(&self.homepage)
+            .map_err(|error| ConfigError::Invalid { field: "homepage", reason: error.to_string() })
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -191,10 +187,8 @@ mod tests {
 
     #[test]
     fn rejects_bad_values() {
-        let insecure_doh = BrowserConfig {
-            doh_endpoint: "http://dns.example/query".into(),
-            ..Default::default()
-        };
+        let insecure_doh =
+            BrowserConfig { doh_endpoint: "http://dns.example/query".into(), ..Default::default() };
         assert!(matches!(
             insecure_doh.validate(),
             Err(ConfigError::Invalid { field: "doh_endpoint", .. })

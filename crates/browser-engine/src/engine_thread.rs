@@ -82,7 +82,7 @@ fn run(mut backend: impl RenderBackend, waker: &EngineWaker, receiver: &Receiver
                     if let Err(error) = backend.execute(command) {
                         tracing::warn!(command = name, %error, "engine command failed");
                     }
-                },
+                }
             }
         }
         backend.pump();
@@ -118,7 +118,7 @@ mod tests {
                 EngineCommand::DetachSurface => return Err(EngineError::NoSurface),
                 EngineCommand::ClearBrowsingData => panic!("boom"),
                 EngineCommand::SetVisible(_) => self.rewake = true,
-                _ => {},
+                _ => {}
             }
             self.log.send(format!("{command:?}")).unwrap();
             Ok(())
@@ -137,12 +137,9 @@ mod tests {
         let (log, logged) = mpsc::channel();
         let (sink, events) = mpsc::channel();
         let sink: EventSink = Arc::new(move |event| sink.send(event).unwrap());
-        let handle = EngineHandle::start(sink, move |waker| FakeBackend {
-            log,
-            waker,
-            rewake: false,
-        })
-        .unwrap();
+        let handle =
+            EngineHandle::start(sink, move |waker| FakeBackend { log, waker, rewake: false })
+                .unwrap();
         (handle, logged, events)
     }
 

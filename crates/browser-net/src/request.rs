@@ -49,13 +49,13 @@ pub(crate) fn is_loopback(url: &Url) -> bool {
         Some(Host::Domain(domain)) => {
             let domain = domain.trim_end_matches('.');
             domain == "localhost" || domain.ends_with(".localhost")
-        },
+        }
         Some(Host::Ipv4(address)) => address.is_loopback() || address.is_unspecified(),
         Some(Host::Ipv6(address)) => {
-            address.is_loopback() ||
-                address.is_unspecified() ||
-                address.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        },
+            address.is_loopback()
+                || address.is_unspecified()
+                || address.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
         None => false,
     }
 }

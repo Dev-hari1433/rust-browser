@@ -29,7 +29,7 @@ impl fmt::Display for BlockReason {
             Self::BlockedHost(host) => write!(formatter, "{host} is on your blocklist"),
             Self::PrivateNetwork => {
                 formatter.write_str("a public site tried to reach your local network")
-            },
+            }
             Self::Insecure => formatter.write_str("the connection would not be encrypted"),
             Self::Filter(rule) => write!(formatter, "blocked by filter {rule}"),
         }
@@ -43,7 +43,10 @@ pub enum Decision {
     /// Load this URL instead.
     Upgrade(Url),
     /// Answer locally, for example with an inert stand-in for a tracking script.
-    Respond { content_type: Cow<'static, str>, body: Cow<'static, [u8]> },
+    Respond {
+        content_type: Cow<'static, str>,
+        body: Cow<'static, [u8]>,
+    },
 }
 
 /// One rule in the chain. Runs synchronously for every request, so it must be
@@ -139,7 +142,7 @@ impl HostBlocklist {
                     Err(error) => {
                         tracing::warn!(host, %error, "ignoring invalid blocklist entry");
                         None
-                    },
+                    }
                 }
             })
             .collect();
@@ -210,8 +213,8 @@ impl RequestPolicy for PrivateNetworkGuard {
         let page = request.initiator.as_ref()?;
         let page_is_public = matches!(page.scheme(), "http" | "https") && !is_private_network(page);
         // A LAN page may use the LAN, but not services on this device.
-        let crosses_boundary = (page_is_public && is_private_network(&request.url)) ||
-            (!is_loopback(page) && is_loopback(&request.url));
+        let crosses_boundary = (page_is_public && is_private_network(&request.url))
+            || (!is_loopback(page) && is_loopback(&request.url));
         crosses_boundary.then_some(Decision::Block(BlockReason::PrivateNetwork))
     }
 }
@@ -244,7 +247,8 @@ mod tests {
         ] {
             assert!(list.evaluate(&request(blocked)).is_some(), "{blocked}");
         }
-        for allowed in ["https://badads.example/", "https://example/", "data:text/plain,ads.example"]
+        for allowed in
+            ["https://badads.example/", "https://example/", "data:text/plain,ads.example"]
         {
             assert!(list.evaluate(&request(allowed)).is_none(), "{allowed}");
         }

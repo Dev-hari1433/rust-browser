@@ -26,17 +26,17 @@ fn page(path: &str) -> Option<&'static str> {
             "<!doctype html><title>Red</title><style>html{background:#f00}</style>\
              <a href=/blue style='position:absolute;left:0;top:0;width:100px;height:100px'>go</a>\
              <div style='height:20000px'></div>"
-        },
+        }
         "/blue" => {
             "<!doctype html><title>Blue</title><style>html{background:#00f}</style>\
              <img src=http://ads.blocked.test/pixel.png>"
-        },
+        }
         "/form" => {
             "<!doctype html><title>Form</title>\
              <input id=field style='position:absolute;left:0;top:0;width:200px;height:80px'>\
              <button style='position:absolute;left:0;top:200px;width:200px;height:80px' \
              onclick=\"window.open('/blue')\">pop up</button>"
-        },
+        }
         _ => return None,
     })
 }
@@ -163,8 +163,7 @@ fn browses_with_servo() {
     let url = |path: &str| Url::parse(&format!("http://{address}{path}")).unwrap();
     let hits = |path: &str| requests.lock().unwrap().iter().filter(|hit| *hit == path).count();
 
-    let config =
-        BrowserConfig { blocked_hosts: vec!["blocked.test".into()], ..Default::default() };
+    let config = BrowserConfig { blocked_hosts: vec!["blocked.test".into()], ..Default::default() };
     let profile = tempfile::tempdir().unwrap();
     let tab_ids = TabIdAllocator::default();
     let options = || EngineOptions {
@@ -288,8 +287,8 @@ fn browses_with_servo() {
 
     // A pop-up becomes a tab of its own.
     browser.tap(100.0, 240.0);
-    let opened = browser
-        .wait_for("the pop-up", |event| matches!(event, EngineEvent::PopupOpened { .. }));
+    let opened =
+        browser.wait_for("the pop-up", |event| matches!(event, EngineEvent::PopupOpened { .. }));
     let EngineEvent::PopupOpened { tab: popup, opener } = opened else { unreachable!() };
     assert_eq!(opener, tab);
     assert_ne!(popup, tab);

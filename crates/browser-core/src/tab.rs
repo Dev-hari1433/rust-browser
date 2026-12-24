@@ -77,7 +77,10 @@ pub enum TabInput {
     ResourceRequested,
     UrlChanged(Url),
     TitleChanged(Option<String>),
-    HistoryChanged { urls: Vec<Url>, current: usize },
+    HistoryChanged {
+        urls: Vec<Url>,
+        current: usize,
+    },
     Crashed(String),
 }
 
@@ -161,8 +164,8 @@ impl Tab {
             return Err(self.reject(&input));
         }
         // After a crash the engine may still flush events for the dead page.
-        if self.state == TabState::Crashed &&
-            !matches!(input, TabInput::Navigate(_) | TabInput::Reload | TabInput::Close)
+        if self.state == TabState::Crashed
+            && !matches!(input, TabInput::Navigate(_) | TabInput::Reload | TabInput::Close)
         {
             return Err(self.reject(&input));
         }
@@ -174,33 +177,33 @@ impl Tab {
                 self.title = None;
                 self.begin_load();
                 return Ok(true);
-            },
+            }
             TabInput::Reload => {
                 if self.url.is_none() {
                     return Err(self.reject(&TabInput::Reload));
                 }
                 self.begin_load();
-            },
+            }
             TabInput::Close => self.state = TabState::Closed,
             TabInput::LoadStarted => {
                 // Already `Loading` when the load was requested through the UI.
                 if self.state != TabState::Loading {
                     self.begin_load();
                 }
-            },
+            }
             TabInput::HeadParsed => {
                 // Late or duplicate notifications must not reopen a finished load.
                 if self.state == TabState::Loading {
                     self.state = TabState::Interactive;
                     self.progress = self.progress.max(PROGRESS_INTERACTIVE);
                 }
-            },
+            }
             TabInput::LoadFinished | TabInput::LoadStopped => {
                 if self.is_loading() {
                     self.state = TabState::Complete;
                     self.progress = PROGRESS_DONE;
                 }
-            },
+            }
             TabInput::ResourceRequested => {
                 // The engine does not report byte progress, so approach the
                 // ceiling asymptotically as requests go out.
@@ -208,28 +211,28 @@ impl Tab {
                     let remaining = PROGRESS_MAX_WHILE_LOADING.saturating_sub(self.progress);
                     self.progress += remaining.div_ceil(12);
                 }
-            },
+            }
             TabInput::UrlChanged(url) => {
                 let changed = self.url.as_ref() != Some(&url);
                 self.url = Some(url);
                 return Ok(changed);
-            },
+            }
             TabInput::TitleChanged(title) => {
                 let changed = self.title != title;
                 self.history.set_current_title(title.clone());
                 self.title = title;
                 return Ok(changed);
-            },
+            }
             TabInput::HistoryChanged { urls, current } => {
                 let previous = self.history.clone();
                 self.history.sync(urls, current);
                 return Ok(previous != self.history);
-            },
+            }
             TabInput::Crashed(reason) => {
                 self.state = TabState::Crashed;
                 self.progress = 0;
                 self.crash_reason = Some(reason);
-            },
+            }
         }
         Ok(before != (self.state, self.progress))
     }
@@ -309,8 +312,11 @@ mod tests {
 
     #[test]
     fn page_initiated_loads_and_late_notifications() {
-        let mut tab =
-            tab_after([TabInput::Navigate(url("a")), TabInput::LoadStarted, TabInput::LoadFinished]);
+        let mut tab = tab_after([
+            TabInput::Navigate(url("a")),
+            TabInput::LoadStarted,
+            TabInput::LoadFinished,
+        ]);
         assert!(!tab.apply(TabInput::HeadParsed).unwrap());
         assert_eq!(tab.state(), TabState::Complete);
         assert!(tab.apply(TabInput::LoadStarted).unwrap(), "a link was followed");

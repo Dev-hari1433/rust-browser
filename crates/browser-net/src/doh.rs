@@ -118,7 +118,7 @@ pub fn decode_response(message: &[u8]) -> Result<Vec<Answer>, DohError> {
         return Err(DohError::Malformed);
     }
     match message[3] & 0x0f {
-        0 => {},
+        0 => {}
         code => return Err(DohError::ServerError(code)),
     }
     let mut reader = Reader { message, position: 4 };
@@ -142,11 +142,11 @@ pub fn decode_response(message: &[u8]) -> Result<Vec<Answer>, DohError> {
             (CLASS_IN, TYPE_A) => {
                 let octets: [u8; 4] = data.try_into().map_err(|_| DohError::Malformed)?;
                 IpAddr::from(Ipv4Addr::from(octets))
-            },
+            }
             (CLASS_IN, TYPE_AAAA) => {
                 let octets: [u8; 16] = data.try_into().map_err(|_| DohError::Malformed)?;
                 IpAddr::from(Ipv6Addr::from(octets))
-            },
+            }
             // CNAMEs and the like; the resolver already followed them.
             _ => continue,
         };
@@ -185,7 +185,7 @@ impl<'a> Reader<'a> {
                 length if length & 0xc0 == 0xc0 => return self.take(1).map(|_| ()),
                 length if length & 0xc0 == 0 => {
                     self.take(length.into())?;
-                },
+                }
                 _ => return Err(DohError::Malformed),
             }
         }
@@ -197,8 +197,8 @@ fn base64url(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let group = chunk.iter().fold(0u32, |group, byte| (group << 8) | u32::from(*byte)) <<
-            (8 * (3 - chunk.len()));
+        let group = chunk.iter().fold(0u32, |group, byte| (group << 8) | u32::from(*byte))
+            << (8 * (3 - chunk.len()));
         for index in 0..=chunk.len() {
             let sextet = (group >> (18 - 6 * index)) & 0x3f;
             encoded.push(char::from(ALPHABET[sextet as usize]));
@@ -227,7 +227,8 @@ mod tests {
 
     #[test]
     fn matches_the_rfc_8484_example() {
-        let config = DohConfig::new(DohMode::Strict, "https://dnsserver.example.net/dns-query").unwrap();
+        let config =
+            DohConfig::new(DohMode::Strict, "https://dnsserver.example.net/dns-query").unwrap();
         assert_eq!(
             config.query_url("www.example.com", RecordType::A).unwrap().as_str(),
             "https://dnsserver.example.net/dns-query?dns=AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB"
@@ -236,10 +237,13 @@ mod tests {
 
     #[test]
     fn decodes_addresses_and_skips_aliases() {
-        assert_eq!(decode_response(&response()).unwrap(), [
-            Answer { address: "93.184.216.34".parse().unwrap(), ttl: Duration::from_secs(128) },
-            Answer { address: "::1".parse().unwrap(), ttl: Duration::from_secs(1) },
-        ]);
+        assert_eq!(
+            decode_response(&response()).unwrap(),
+            [
+                Answer { address: "93.184.216.34".parse().unwrap(), ttl: Duration::from_secs(128) },
+                Answer { address: "::1".parse().unwrap(), ttl: Duration::from_secs(1) },
+            ]
+        );
     }
 
     #[test]

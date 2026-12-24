@@ -1,0 +1,13 @@
+[package]
+name = "uniffi-bindgen"
+description = "Generates the Kotlin bindings, pinned to the workspace's UniFFI version"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+uniffi = { workspace = true, features = ["cli"] }
+
+[lints]
+workspace = true

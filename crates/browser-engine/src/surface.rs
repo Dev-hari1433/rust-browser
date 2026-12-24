@@ -52,12 +52,12 @@ impl Surface {
         let context = match target {
             SurfaceTarget::Headless { .. } => {
                 Context::Headless(Rc::new(SoftwareRenderingContext::new(size).map_err(failed)?))
-            },
+            }
             #[cfg(target_os = "android")]
             SurfaceTarget::Window { window, .. } => {
                 let context = android::create(&window, size)?;
                 Context::Window { context: Rc::new(context), window: Some(window) }
-            },
+            }
         };
         let surface = Self { context, attached: true };
         surface.rendering_context().make_current().map_err(failed)?;
@@ -80,7 +80,7 @@ impl Surface {
     pub fn attach(&mut self, target: SurfaceTarget) -> Result<(), EngineError> {
         self.detach();
         match (&mut self.context, target) {
-            (Context::Headless(_), SurfaceTarget::Headless { .. }) => {},
+            (Context::Headless(_), SurfaceTarget::Headless { .. }) => {}
             #[cfg(target_os = "android")]
             (Context::Window { context, window }, target @ SurfaceTarget::Window { .. }) => {
                 let size = target.size();
@@ -89,7 +89,7 @@ impl Surface {
                 };
                 android::rebind(context, &new_window, size)?;
                 *window = Some(new_window);
-            },
+            }
             #[cfg(target_os = "android")]
             _ => return Err(EngineError::Surface("surface kinds cannot be mixed".into())),
         }

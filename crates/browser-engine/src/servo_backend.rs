@@ -97,11 +97,11 @@ impl Shared {
             Decision::Allow => return,
             Decision::Respond { content_type, body } => {
                 return respond(load, StatusCode::OK, &content_type, body.into_owned());
-            },
+            }
             Decision::Upgrade(target) if shows_document && info.method == "GET" => {
                 let page = pages::redirect(&target);
                 return respond(load, StatusCode::OK, HTML, page.into_bytes());
-            },
+            }
             // Resending a form, or a mixed-content subresource, is not worth the
             // risk of doing it insecurely.
             Decision::Upgrade(_) => BlockReason::Insecure,
@@ -136,21 +136,20 @@ fn respond(load: WebResourceLoad, status: StatusCode, content_type: &str, body: 
 fn resource_kind(destination: Destination) -> ResourceKind {
     match destination {
         Destination::Document => ResourceKind::Document,
-        Destination::Frame |
-        Destination::IFrame |
-        Destination::Embed |
-        Destination::Object => ResourceKind::Frame,
+        Destination::Frame | Destination::IFrame | Destination::Embed | Destination::Object => {
+            ResourceKind::Frame
+        }
         Destination::Script | Destination::Json | Destination::Xslt => ResourceKind::Script,
         Destination::Style => ResourceKind::Style,
         Destination::Image => ResourceKind::Image,
         Destination::Font => ResourceKind::Font,
         Destination::Audio | Destination::Video | Destination::Track => ResourceKind::Media,
         Destination::None => ResourceKind::Fetch,
-        Destination::Worker |
-        Destination::ServiceWorker |
-        Destination::SharedWorker |
-        Destination::AudioWorklet |
-        Destination::PaintWorklet => ResourceKind::Worker,
+        Destination::Worker
+        | Destination::ServiceWorker
+        | Destination::SharedWorker
+        | Destination::AudioWorklet
+        | Destination::PaintWorklet => ResourceKind::Worker,
         _ => ResourceKind::Other,
     }
 }
@@ -226,7 +225,7 @@ impl WebViewDelegate for PageDelegate {
             scheme => {
                 tracing::info!(scheme, "refused to navigate to an unsupported scheme");
                 request.deny();
-            },
+            }
         }
     }
 
@@ -258,8 +257,8 @@ impl WebViewDelegate for PageDelegate {
     fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
         // Other controls (menus, pickers, dialogs) answer with their default
         // response when dropped, so pages never hang waiting for one.
-        if let EmbedderControl::InputMethod(input) = control &&
-            input.allow_virtual_keyboard()
+        if let EmbedderControl::InputMethod(input) = control
+            && input.allow_virtual_keyboard()
         {
             self.keyboard.set(Some(input.id()));
             self.shared.emit(EngineEvent::KeyboardRequested {
@@ -485,49 +484,49 @@ impl RenderBackend for ServoBackend {
             EngineCommand::AttachSurface { target, density } => self.attach(target, density)?,
             EngineCommand::ResizeSurface { width, height } => {
                 self.resize(PhysicalSize::new(width.max(1), height.max(1)));
-            },
+            }
             EngineCommand::DetachSurface => {
                 if let Some(surface) = self.shared.surface.borrow_mut().as_mut() {
                     surface.detach();
                 }
-            },
+            }
             EngineCommand::SetVisible(visible) => {
                 self.visible = visible;
                 self.update_visibility();
-            },
+            }
             EngineCommand::Load { tab, url } => self.load(tab, url)?,
             EngineCommand::Reload(tab) => self.require_page(tab)?.reload(),
             EngineCommand::Stop(tab) => {
                 // Servo has no embedder call for this yet.
                 self.require_page(tab)?.evaluate_javascript("window.stop()", |_| {});
-            },
+            }
             EngineCommand::GoBack(tab) => {
                 let page = self.require_page(tab)?;
                 if page.can_go_back() {
                     page.go_back(1);
                 }
-            },
+            }
             EngineCommand::GoForward(tab) => {
                 let page = self.require_page(tab)?;
                 if page.can_go_forward() {
                     page.go_forward(1);
                 }
-            },
+            }
             EngineCommand::ActivateTab(tab) => {
                 self.shared.active.set(tab);
                 self.update_visibility();
-            },
+            }
             EngineCommand::CloseTab(tab) => {
                 self.waiting.remove(&tab);
                 // Bound first: dropping a page calls into Servo, which must not
                 // happen while `pages` is borrowed.
                 let page = self.shared.pages.borrow_mut().remove(&tab);
                 drop(page);
-            },
+            }
             EngineCommand::Touch { pointer, phase, x, y } => self.touch(pointer, phase, x, y)?,
             EngineCommand::InsertText(text) => {
                 self.input(InputEvent::Ime(ImeEvent::Commit(text)))?;
-            },
+            }
             EngineCommand::PressKey(key) => self.press(key)?,
             EngineCommand::ClearBrowsingData => self.clear_browsing_data(),
             EngineCommand::Evaluate { script, reply } => match self.shared.active_page() {

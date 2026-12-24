@@ -41,7 +41,7 @@ pub fn resolve_input(input: &str, search: &SearchEngine) -> Result<Url, OmniboxE
                 // would expose the app's private directory to page content.
                 forbidden @ ("javascript" | "file" | "content" | "resource" | "chrome") => {
                     Err(OmniboxError::ForbiddenScheme(forbidden.to_owned()))
-                },
+                }
                 _ => Ok(search.search_url(input)?),
             };
         }
@@ -56,8 +56,8 @@ pub fn resolve_input(input: &str, search: &SearchEngine) -> Result<Url, OmniboxE
 fn explicit_scheme(input: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = input.split_once(':')?;
     let mut characters = scheme.chars();
-    let valid = characters.next().is_some_and(|c| c.is_ascii_alphabetic()) &&
-        characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    let valid = characters.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
     valid.then_some((scheme, rest))
 }
 
@@ -76,7 +76,7 @@ fn guess_host(input: &str) -> Option<Url> {
             // `Url` also turns a bare `42` into 0.0.0.42, so insist on dotted quads.
             let bare = typed_host.split(':').next().unwrap_or_default();
             (bare.parse::<Ipv4Addr>().is_ok(), is_local_v4(address))
-        },
+        }
         Host::Ipv6(address) => (true, address == Ipv6Addr::LOCALHOST),
         Host::Domain(domain) => {
             let domain = domain.trim_end_matches('.');
@@ -85,7 +85,7 @@ fn guess_host(input: &str) -> Option<Url> {
                 !name.is_empty() && tld.len() >= 2 && !tld.chars().all(|c| c.is_ascii_digit())
             });
             (local || plausible_tld, local)
-        },
+        }
     };
     if !looks_like_host {
         return None;
@@ -152,10 +152,7 @@ mod tests {
     fn dangerous_schemes_and_empty_input_are_refused() {
         let engine = SearchEngine::default();
         for input in ["javascript:alert(1)", "JavaScript:alert(1)", "file:///data/data"] {
-            assert!(matches!(
-                resolve_input(input, &engine),
-                Err(OmniboxError::ForbiddenScheme(_))
-            ));
+            assert!(matches!(resolve_input(input, &engine), Err(OmniboxError::ForbiddenScheme(_))));
         }
         assert!(matches!(resolve_input(" \n", &engine), Err(OmniboxError::Empty)));
     }

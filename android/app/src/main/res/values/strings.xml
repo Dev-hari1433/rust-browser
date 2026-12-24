@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Rust Browser</string>
+    <string name="address_hint">Search or type an address</string>
+    <string name="back">Back</string>
+    <string name="forward">Forward</string>
+    <string name="reload">Reload</string>
+    <string name="stop">Stop loading</string>
+    <string name="page_crashed">This page crashed.</string>
+    <string name="engine_failed">The browser engine stopped. Close the app and open it again.</string>
+</resources>
