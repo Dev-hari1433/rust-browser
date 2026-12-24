@@ -13,6 +13,7 @@ license = "MIT"
 browser-core = { path = "crates/browser-core" }
 browser-net = { path = "crates/browser-net" }
 browser-engine = { path = "crates/browser-engine" }
+browser-storage = { path = "crates/browser-storage" }
 # Pinned exactly: Servo's embedding API still changes between minor releases.
 servo = { version = "=0.9.0", default-features = false }
 serde = { version = "1", features = ["derive"] }

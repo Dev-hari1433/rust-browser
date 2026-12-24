@@ -744,6 +744,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "browser-storage"
+version = "0.1.0"
+dependencies = [
+ "idna",
+ "percent-encoding",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
