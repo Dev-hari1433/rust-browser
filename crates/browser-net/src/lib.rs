@@ -9,6 +9,7 @@ pub mod blocker;
 pub mod cache;
 pub mod client;
 pub mod doh;
+pub mod filters;
 pub mod policy;
 pub mod proxy;
 pub mod request;
@@ -21,6 +22,7 @@ pub use blocker::{AdblockPolicy, ContentBlocker};
 pub use cache::{CacheControl, CacheKey, Freshness, MemoryCache, StoredResponse, freshness};
 pub use client::{HttpClient, HttpError, tls_config};
 pub use doh::{DohConfig, DohError};
+pub use filters::{FilterError, FilterStore, UpdateReport};
 pub use policy::{
     BlockReason, Decision, HostBlocklist, HttpsUpgrade, PolicyEngine, PrivateNetworkGuard,
     RequestPolicy,
