@@ -5,6 +5,7 @@
 //! allowed leave through the [`ProxyServer`], which looks names up privately and
 //! keeps public sites out of the local network.
 
+pub mod blocker;
 pub mod cache;
 pub mod client;
 pub mod doh;
@@ -16,6 +17,7 @@ mod stats;
 #[cfg(test)]
 mod testing;
 
+pub use blocker::{AdblockPolicy, ContentBlocker};
 pub use cache::{CacheControl, CacheKey, Freshness, MemoryCache, StoredResponse, freshness};
 pub use client::{HttpClient, HttpError, tls_config};
 pub use doh::{DohConfig, DohError};

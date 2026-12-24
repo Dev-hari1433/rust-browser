@@ -10,6 +10,7 @@ pub mod history;
 pub mod omnibox;
 mod persist;
 pub mod session;
+pub mod site;
 pub mod tab;
 
 pub use config::{BrowserConfig, ConfigError, DohMode, SearchEngine};
@@ -17,5 +18,6 @@ pub use events::{BrowserEvent, EventBus};
 pub use history::{HistoryEntry, NavigationHistory};
 pub use omnibox::{OmniboxError, resolve_input};
 pub use session::{SessionError, SessionManager, SessionSnapshot, TabSnapshot};
+pub use site::site_of;
 pub use tab::{Tab, TabId, TabIdAllocator, TabInput, TabState, TransitionError};
 pub use url::Url;
