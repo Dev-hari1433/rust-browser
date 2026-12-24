@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -41,3 +42,7 @@ debug = false
 inherits = "release"
 debug = false
 strip = "debuginfo"
+
+[patch.crates-io]
+# Text in most non-Latin scripts; see third_party/servo-fonts/README.md.
+servo-fonts = { path = "third_party/servo-fonts" }

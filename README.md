@@ -16,6 +16,7 @@ crates/
   browser-engine/          RenderBackend trait and its Servo implementation
   browser-ffi/             the API Kotlin sees: UniFFI, plus one JNI function
   uniffi-bindgen/          generates the Kotlin bindings
+third_party/servo-fonts/   Servo's font crate with a fix for Android, see its README
 android/                   Gradle project, Kotlin and Compose
 .github/workflows/         native builds, APK, emulator tests
 ```
@@ -109,4 +110,4 @@ adb shell am force-stop dev.rustbrowser
 
 ## License
 
-[MIT](LICENSE). Servo is under the Mozilla Public License 2.0.
+[MIT](LICENSE). Servo, including `third_party/servo-fonts`, is under the Mozilla Public License 2.0.

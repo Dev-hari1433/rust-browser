@@ -67,6 +67,7 @@ class BrowserTest {
                 "margin:0",
                 "<input id=i style='width:100%;height:50vh' oninput=\"document.title='typed '+this.value\">",
             ),
+            "/scripts" to page("scripts", "font-size:28px", SCRIPTS),
         ),
     )
 
@@ -133,6 +134,15 @@ class BrowserTest {
             keyboard.deleteSurroundingText(1, 0)
         }
         waitUntil("the field holds the text") { tab?.title == "typed hello!" }
+    }
+
+    @Test
+    fun drawsTheWorldsScripts() {
+        open(site.url("/scripts"))
+        waitUntil("the page measured its text") { tab?.title.orEmpty().startsWith("missing:") }
+        SystemClock.sleep(500) // Only for the screenshot.
+        screenshot("scripts")
+        assertEquals("missing:", tab?.title)
     }
 
     @Test
@@ -283,5 +293,22 @@ class BrowserTest {
 
     private companion object {
         const val TIMEOUT_MS = 60_000L
+
+        /** Names the letters that are as wide as a character no font has: an empty box. */
+        const val SCRIPTS = """
+            <p>हिन्दी తెలుగు தமிழ் ಕನ್ನಡ മലയാളം বাংলা ગુજરાતી ਪੰਜਾਬੀ</p>
+            <p>العربية עברית ไทย 中文 日本語 한국어 😀</p>
+            <script>
+            const width = text => {
+              const span = document.body.appendChild(document.createElement('span'));
+              span.textContent = text.repeat(20);
+              const result = span.getBoundingClientRect().width;
+              span.remove();
+              return result;
+            };
+            const box = width('\u0378');
+            const letters = [...'हతதಕമবગਪعעท中日한😀'];
+            document.title = 'missing:' + letters.filter(letter => width(letter) === box).join('');
+            </script>"""
     }
 }
