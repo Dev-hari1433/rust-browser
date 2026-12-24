@@ -19,7 +19,7 @@ pub enum BlockReason {
     PrivateNetwork,
     /// The request is unencrypted and cannot be upgraded.
     Insecure,
-    /// A filter-list rule matched (used by Phase 2 content blocking).
+    /// An ad or tracker rule matched.
     Filter(String),
 }
 
@@ -195,8 +195,8 @@ impl RequestPolicy for HttpsUpgrade {
 
 /// Stops public pages from probing routers, printers and services on this phone.
 ///
-/// Only literal addresses and `localhost`/`.local` names are recognised. A public
-/// name that resolves to a private address (DNS rebinding) needs a resolver hook.
+/// Recognises literal addresses and local names. Public names that resolve to a
+/// private address (DNS rebinding) are refused by the [`Resolver`](crate::Resolver).
 #[derive(Debug)]
 pub struct PrivateNetworkGuard;
 
