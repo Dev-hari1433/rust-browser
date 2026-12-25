@@ -16,6 +16,7 @@ import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import java.io.File
 import java.util.regex.Pattern
+import kotlin.concurrent.thread
 
 const val APP = "dev.rustbrowser"
 private const val TAG = "E2E"
@@ -41,15 +42,15 @@ class App {
 
     /** As if it had just been installed. */
     fun startFresh() {
-        shell("pm clear $APP")
+        shellInTime("pm clear $APP")
         start()
     }
 
     fun start() {
-        shell("am force-stop $APP")
+        shellInTime("am force-stop $APP")
         startedAt = "${System.currentTimeMillis() / 1000}.000"
         closeCrashDialog(0)
-        shell("am start -W -n $APP/.MainActivity")
+        shellInTime("am start -W -n $APP/.MainActivity")
         check(find(address, 60_000) != null) { "The app does not show its address bar" }
     }
 
@@ -62,6 +63,32 @@ class App {
     }
 
     fun shell(command: String): String = device.executeShellCommand(command)
+
+    /**
+     * Android 14's emulator sometimes stood still for a quarter of an hour in one of these.
+     * They can be given twice, and what Android was doing then goes to the log.
+     */
+    private fun shellInTime(command: String) {
+        repeat(3) { attempt ->
+            val begin = SystemClock.uptimeMillis()
+            val worker = thread(isDaemon = true) { runCatching { shell(command) } }
+            worker.join(90_000)
+            if (!worker.isAlive) {
+                val time = SystemClock.uptimeMillis() - begin
+                if (time > 20_000) Log.i(TAG, "SLOW $command took $time ms")
+                return
+            }
+            Log.e(TAG, "STUCK $command, attempt ${attempt + 1}")
+            thread(isDaemon = true) {
+                runCatching {
+                    for (line in shell("ps -A -o PID,PPID,STAT,WCHAN,ARGS").lineSequence()) {
+                        if ("pm " in line || "am " in line || "cmd " in line || APP in line) Log.e(TAG, "STUCK $line")
+                    }
+                }
+            }.join(20_000)
+        }
+        error("Android does not answer to: $command")
+    }
 
     fun pid(): String = shell("pidof $APP").trim()
 
@@ -210,7 +237,7 @@ class App {
         seeInPage(text)
         SystemClock.sleep(700)
         val place = seeInPage(text)
-        device.swipe(place.centerX(), place.centerY(), place.centerX(), place.centerY(), 200)
+        device.swipe(place.centerX(), place.centerY(), place.centerX(), place.centerY(), 500)
     }
 
     /** Answers Android's own question, if this version asks one. */
