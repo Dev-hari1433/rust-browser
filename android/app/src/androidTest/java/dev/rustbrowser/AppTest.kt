@@ -142,7 +142,11 @@ abstract class AppTest {
     protected fun waitForMessage(part: String) {
         fun isTold() = compose.onAllNodes(hasText(part, substring = true)).fetchSemanticsNodes().isNotEmpty()
         waitUntil("the user is told '$part'") { isTold() }
-        waitUntil("the message is gone") { !isTold() }
+        waitUntil("the message is gone") {
+            // The clock of the user interface hardly moves by itself in tests.
+            compose.mainClock.advanceTimeBy(1_000)
+            !isTold()
+        }
     }
 
     protected fun cornerColor() = capture()?.getPixel(5, 5) ?: Color.BLACK

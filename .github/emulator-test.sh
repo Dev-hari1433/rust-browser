@@ -9,6 +9,8 @@ mkdir -p results
 # Old Android versions sometimes refuse these, which does no harm.
 adb logcat -G 16M || true
 adb logcat -c || true
+# Which kind of emoji a version has decides how they are drawn.
+adb shell 'ls -l /system/fonts | grep -i emoji; grep -i -B 2 -A 2 emoji /etc/fonts.xml' || true
 adb install -r "$(find apk -name app-debug.apk)"
 adb install -r "$(find apk -name app-debug-androidTest.apk)"
 

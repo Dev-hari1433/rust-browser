@@ -63,3 +63,5 @@ servo-constellation = { path = "third_party/servo-constellation" }
 servo-default-resources = { path = "third_party/servo-default-resources" }
 servo-net = { path = "third_party/servo-net" }
 servo-storage = { path = "third_party/servo-storage" }
+# Emoji that are shapes instead of bitmaps; see its README.md.
+wr_glyph_rasterizer = { path = "third_party/wr_glyph_rasterizer" }

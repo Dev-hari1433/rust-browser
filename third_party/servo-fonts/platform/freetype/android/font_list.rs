@@ -118,8 +118,11 @@ struct Font {
 
 struct FontFamily {
     /// The name or, for the unnamed families that Android falls back to, their
-    /// first language tag, such as `und-Deva` or `ja`.
+    /// first language tag, such as `und-Deva` or `ja`. If several have the same one, the
+    /// later ones get a number, as in `und-Zsye 2`.
     name: String,
+    /// The language tag of an unnamed family.
+    language: Option<String>,
     fonts: Vec<Font>,
 }
 
@@ -220,6 +223,7 @@ impl FontList {
             .filter(|item| Path::new(&Self::font_absolute_path(item.1)).exists())
             .map(|item| FontFamily {
                 name: item.0.into(),
+                language: None,
                 fonts: vec![Font {
                     filename: item.1.into(),
                     weight: None,
@@ -271,13 +275,28 @@ impl FontList {
             return;
         }
 
+        // Android itself skips these, such as the outdated emoji of Android 13.
+        if Self::find_attrib("ignore", attrs).as_deref() == Some("true") {
+            return;
+        }
+
         // Parse family name
+        let mut language = None;
         let name = if let Some(name) = Self::find_attrib("name", attrs) {
             name
-        } else if let Some(language) = Self::find_attrib("lang", attrs)
+        } else if let Some(tag) = Self::find_attrib("lang", attrs)
             .and_then(|languages| Some(languages.split([' ', ',']).next()?.to_owned()))
         {
-            language
+            language = Some(tag.clone());
+            let earlier = out
+                .iter()
+                .filter(|family| family.language.as_ref() == Some(&tag))
+                .count();
+            if earlier == 0 {
+                tag
+            } else {
+                format!("{tag} {}", earlier + 1)
+            }
         } else {
             return;
         };
@@ -297,7 +316,17 @@ impl FontList {
             }
         }
 
-        out.push(FontFamily { name, fonts });
+        // The file lists fonts that not every device has.
+        fonts.retain(|font| Path::new(&Self::font_absolute_path(&font.filename)).exists());
+        if fonts.is_empty() {
+            return;
+        }
+
+        out.push(FontFamily {
+            name,
+            language,
+            fonts,
+        });
     }
 
     // Parse family and font file names for Androi API < 21
@@ -343,7 +372,11 @@ impl FontList {
                 .collect();
 
             if !fonts.is_empty() {
-                out.push(FontFamily { name, fonts })
+                out.push(FontFamily {
+                    name,
+                    language: None,
+                    fonts,
+                })
             }
         }
     }
@@ -502,35 +535,42 @@ fn add_language_families(
     options: &FallbackFontSelectionOptions,
     families: &mut Vec<&'static str>,
 ) {
+    // Several families can be for the same language, such as one with only the flags.
+    let mut add = |language: &str| {
+        families.extend(
+            FONT_LIST
+                .families
+                .iter()
+                .filter(|family| family.language.as_deref() == Some(language))
+                .map(|family| family.name.as_str()),
+        );
+    };
+
     if options.presentation_preference == EmojiPresentationPreference::Emoji {
-        families.push("und-Zsye");
+        add("und-Zsye");
     }
 
     let script = Script::from(options.character);
     if is_cjk(options.character) {
         if script == Script::Hangul {
-            families.push("ko");
+            add("ko");
         } else if options.language == language!("ja") ||
             matches!(script, Script::Hiragana | Script::Katakana)
         {
-            families.push("ja");
+            add("ja");
         }
-        families.extend(["zh-Hans", "zh-Hant", "ja", "ko"]);
+        for language in ["zh-Hans", "zh-Hant", "ja", "ko"] {
+            add(language);
+        }
     } else {
         // Punctuation such as the Devanagari danda belongs to several scripts.
         for script in options.character.script_extension().iter() {
-            let script = script.short_name();
-            families.extend(
-                FONT_LIST
-                    .families
-                    .iter()
-                    .map(|family| family.name.as_str())
-                    .find(|name| name.strip_prefix("und-") == Some(script)),
-            );
+            add(&format!("und-{}", script.short_name()));
         }
     }
 
-    families.extend(["und-Zsym", "und-Zsye"]);
+    add("und-Zsym");
+    add("und-Zsye");
 }
 
 // Based on gfxAndroidPlatform::GetCommonFallbackFonts() in Gecko

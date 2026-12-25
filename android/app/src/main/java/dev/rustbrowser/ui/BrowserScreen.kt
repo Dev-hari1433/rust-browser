@@ -1,6 +1,5 @@
 package dev.rustbrowser.ui
 
-import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -111,10 +110,10 @@ fun BrowserScreen(engine: BrowserEngine) {
     // The search belongs to one page.
     LaunchedEffect(tab?.id, tab.shownUrl) { if (finding) stopFinding() }
 
-    // The later ones go first. With none of them, the app is left but goes on: Android 12
-    // and later do that, with an animation, and older versions would end the activity.
+    // The later ones go first. With none of them, the app is left but goes on. Android 12 and
+    // later do that by themselves, but only if the app was started from the home screen.
     val activity = LocalActivity.current
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) BackHandler { activity?.moveTaskToBack(true) }
+    BackHandler { activity?.moveTaskToBack(true) }
     BackHandler(enabled = tab.canLeavePage) { engine.send { goBack() } }
     BackHandler(enabled = tab?.readerActive == true && !tab.home) { engine.send { toggleReader() } }
     BackHandler(enabled = finding, onBack = ::stopFinding)
@@ -185,8 +184,9 @@ fun BrowserScreen(engine: BrowserEngine) {
                                 onDismiss = ::stopEditing,
                             )
                         }
-                        // Inside the page, so that it never covers the toolbar.
-                        if (screen == null) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+                        // Inside the page, so that it never covers the toolbar, nor what is there
+                        // to choose from while typing.
+                        if (screen == null && draft == null) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
                     }
                     if (atBottom) {
                         LoadProgress(tab)

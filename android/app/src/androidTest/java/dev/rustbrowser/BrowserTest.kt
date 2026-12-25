@@ -58,6 +58,8 @@ class BrowserTest : AppTest() {
         waitUntil("the keyboard is closed") {
             surface().height > compose.activity.window.decorView.height * 2 / 3
         }
+        // The part that the keyboard covered has to be drawn, too.
+        waitForColor(Color.RED)
         assertTrue("the toolbar is visible", colorAbovePage() != Color.BLACK)
         screenshot("red")
 

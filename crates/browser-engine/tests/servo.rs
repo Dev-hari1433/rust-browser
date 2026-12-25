@@ -63,6 +63,7 @@ fn page(path: &str) -> Option<&'static str> {
              <p id=text>Text</p><img id=picture style='background:#0f0'>\
              <script>console.warn('from', 'page'); window.early = window.byScript</script>"
         }
+        "/colors" => include_str!("colors.html"),
         "/late" => "<!doctype html><title>Late</title>",
         "/agent" => "<!doctype html><title>Agent</title><p>Agent",
         _ => return None,
@@ -509,6 +510,7 @@ fn browses_with_servo() {
     prompts_reach_the_user(&browser, tab, &url);
     links_and_files_leave_the_browser(&browser, tab, &url);
     page_tools_work(&browser, tab, &url, &requests);
+    glyphs_have_colors(&browser, tab, &url);
     the_user_can_add_to_pages(&browser, tab, &url, &extensions);
     addresses_and_copies(&browser, tab, tab_ids.next_id(), &url, &requests);
     private_tabs_are_kept_apart(&browser, tab, tab_ids.next_id(), &url);
@@ -955,6 +957,38 @@ fn a_screen_reader_can_use_the_page(browser: &Browser, tab: TabId, url: &dyn Fn(
     browser.send(EngineCommand::AccessibilityAction { node: field, action });
     browser.wait_until("field.value", "spoken");
     browser.send(EngineCommand::SetAccessibility(false));
+}
+
+fn glyphs_have_colors(browser: &Browser, tab: TabId, url: &dyn Fn(&str) -> Url) {
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+    browser.open(tab, url("/colors"), "Colors");
+    let expected = [
+        ("the composition", (50, 50), RED),
+        ("the start of the linear gradient", (120, 50), GREEN),
+        ("the end of the linear gradient", (180, 50), BLUE),
+        ("the middle of the radial gradient", (50, 150), [255, 255, 0, 255]),
+        ("the edge of the radial gradient", (90, 150), BLUE),
+        ("the start of the sweep gradient", (150, 120), [0, 255, 255, 255]),
+        ("the end of the sweep gradient", (150, 180), [255, 0, 255, 255]),
+        ("the moved square", (150, 250), GREEN),
+        ("next to the moved square", (50, 250), WHITE),
+        ("below the moved square", (150, 350), WHITE),
+    ];
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let image = browser.capture();
+        let wrong = expected.iter().find(|(_, (x, y), color)| image.get_pixel(*x, *y).0 != *color);
+        let Some((what, (x, y), _)) = wrong else {
+            save(&image, "colors.png");
+            return;
+        };
+        if Instant::now() > deadline {
+            save(&image, "colors.png");
+            panic!("{what} is {:?}", image.get_pixel(*x, *y));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Keeps a picture for a person to look at, if they asked for it.

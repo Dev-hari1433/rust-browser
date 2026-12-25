@@ -224,7 +224,7 @@ a link and reads the history, all from outside.
 - **Certificate errors** show a page of ours that explains the problem. Going on anyway is
   a choice for one host until the app is closed. The certificate viewer opens a connection
   of its own, because Servo does not hand out the certificate.
-- **`third_party/` holds patched copies of Servo crates.** Each has a README or a
+- **`third_party/` holds patched copies of Servo and WebRender crates.** Each has a README or a
   comment that says what was changed and why. Drop them once Servo has a fix.
 - **Reader mode loads the page again** and answers with the article only, sanitized and with
   scripts off. That way it has the site's address, and going back works.

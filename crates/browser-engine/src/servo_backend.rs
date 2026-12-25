@@ -1,5 +1,6 @@
 //! [`RenderBackend`] implemented with Servo.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -44,6 +45,8 @@ pub struct ServoBackend {
     shared: Rc<Shared>,
     /// Loads requested before there was a surface to create a page with.
     waiting: HashMap<TabId, Load>,
+    /// No frame was drawn yet since the window got its size.
+    resized: Cell<bool>,
     visible: bool,
     accessibility: bool,
     /// What the screen reader was told last.
@@ -87,6 +90,7 @@ impl ServoBackend {
         Self {
             shared,
             waiting: HashMap::new(),
+            resized: Cell::default(),
             visible: true,
             accessibility: false,
             accessible: Vec::new(),
@@ -135,6 +139,7 @@ impl ServoBackend {
         }
         // A new or resized window starts out empty.
         self.shared.frame_due.set(true);
+        self.resized.set(true);
     }
 
     /// Follows the request policy to the address it wants to be loaded in the end. Doing
@@ -360,6 +365,13 @@ impl ServoBackend {
             view.paint();
             context.present();
             STATS.drawn();
+            if self.resized.replace(false) {
+                // The buffer for the first frame may still have the size from before, which
+                // leaves a part of the window black. A page without changes would never draw
+                // over it.
+                view.paint();
+                context.present();
+            }
         }
     }
 
