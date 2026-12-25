@@ -241,6 +241,12 @@ class App {
         .filter { line -> LOG_TAGS.any { it in line } && LOG_NOISE.none { it in line } }
         .toList().takeLast(80).joinToString("\n")
 
+    /** What Android has on the screen for the app, and how large. */
+    fun surfaces(): String = (shell("dumpsys SurfaceFlinger").lineSequence().filter { line ->
+        ("SurfaceView[" in line || "GeckoSurface" in line || "[BBQ]" in line) && line.length < 400
+    }.take(60) + shell("dumpsys activity top").lineSequence().filter { "GeckoView" in it || "SurfaceView" in it })
+        .joinToString("\n") { it.trim() }
+
     /** The app on top, by its package name. */
     fun appOnTop(): String = device.currentPackageName.orEmpty()
 

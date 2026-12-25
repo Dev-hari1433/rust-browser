@@ -21,6 +21,8 @@ abstract class FeatureTest {
             runCatching { app.screenshot("failed-${description.testClass.simpleName}-${description.methodName}") }
             Log.e("E2E", "FAILED ${description.methodName}: ${error.message}\nPAGE ${app.pageTexts().take(600)}")
             Log.e("E2E", "REQUESTS ${site.requests.map { "${it.method} ${it.target}" }}")
+            Log.e("E2E", "SIZES ${site.sizes}")
+            for (line in runCatching { app.surfaces() }.getOrDefault("").lineSequence()) Log.e("E2E", "SURFACE $line")
             for (line in runCatching { app.log() }.getOrDefault("").lineSequence()) Log.e("E2E", "LOG $line")
         }
 

@@ -20,9 +20,9 @@ import org.junit.runner.RunWith
 class TabsTest : FeatureTest() {
     @Before
     fun pages() {
-        site.page("/red", "Red", "#f00")
-        site.page("/green", "Green", "#0f0")
-        site.page("/blue", "Blue", "#00f")
+        site.measuredPage("/red", "Red", "#f00")
+        site.measuredPage("/green", "Green", "#0f0")
+        site.measuredPage("/blue", "Blue", "#00f")
     }
 
     private fun openTabs() = app.tap(By.res("tabs-button"))
@@ -171,6 +171,7 @@ class TabsTest : FeatureTest() {
             "Hibernated tabs | 1" in texts && "Tabs in memory | 2" in texts
         }
         app.back()
+        app.screenshot("after-about-perf")
         site.forget()
         openTabs()
         app.tap(By.res("tab-0"))

@@ -52,6 +52,9 @@ class TestSite : Closeable {
 
     fun url(path: String) = "http://127.0.0.1:$port$path"
 
+    /** What the pages of [measuredPage] told. */
+    val sizes = CopyOnWriteArrayList<String>()
+
     fun on(path: String, answer: (Request) -> Answer) {
         answers[path] = answer
     }
@@ -80,6 +83,18 @@ class TestSite : Closeable {
           }
         </script><body>$body</body></html>"""
 
+    /** A page like that, which also tells how much room the engine gives it, see [sizes]. */
+    fun measuredPage(path: String, title: String, color: String) = page(
+        path, title, color,
+        """<h1>$title</h1><script>
+             let last;
+             setInterval(() => {
+               const size = '$title:' + innerWidth + 'x' + innerHeight + ',' + Math.round(visualViewport.height);
+               if (size != last) fetch('/size?' + (last = size));
+             }, 500)
+           </script>""",
+    )
+
     fun hits(path: String) = requests.count { it.path == path }
 
     /** Waits until a page said something that `what` matches, and returns it. */
@@ -107,6 +122,10 @@ class TestSite : Closeable {
         val answer = when {
             request.path == "/say" -> {
                 said += URLDecoder.decode(request.target.substringAfter('?').replace("+", "%2B"), "UTF-8")
+                Answer("")
+            }
+            request.path == "/size" -> {
+                sizes += request.target.substringAfter('?')
                 Answer("")
             }
             else -> answers[request.path]?.invoke(request) ?: Answer("nothing here", "404 Not Found")
