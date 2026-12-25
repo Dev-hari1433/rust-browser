@@ -8,7 +8,9 @@ require(abi in listOf("arm64-v8a", "x86_64")) { "abi must be arm64-v8a or x86_64
 
 android {
     namespace = "dev.rustbrowser"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
     ndkVersion = "28.2.13676358"
 
     defaultConfig {

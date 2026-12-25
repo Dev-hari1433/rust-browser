@@ -25,8 +25,7 @@ pub struct BuiltInEngine {
 pub const BUILT_IN_ENGINES: [BuiltInEngine; 7] = [
     BuiltInEngine {
         name: "DuckDuckGo",
-        // The version without scripts, which also works where the other one fails.
-        template: "https://duckduckgo.com/html/?q={query}",
+        template: "https://duckduckgo.com/?q={query}",
         suggestions: "https://duckduckgo.com/ac/?type=list&q={query}",
     },
     BuiltInEngine {

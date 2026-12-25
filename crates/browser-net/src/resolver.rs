@@ -64,8 +64,6 @@ struct Inner {
     state: RwLock<State>,
     cache: Mutex<HashMap<String, Cached>>,
     tls: Arc<rustls::ClientConfig>,
-    #[cfg(test)]
-    treated_as_public: Vec<IpAddr>,
 }
 
 /// Cheap to clone; all clones share one cache and one configuration.
@@ -75,20 +73,7 @@ pub struct Resolver(Arc<Inner>);
 impl Resolver {
     pub fn new(config: DohConfig, tls: Arc<rustls::ClientConfig>) -> Self {
         let state = RwLock::new(State::new(config, &tls, 0));
-        Self(Arc::new(Inner {
-            state,
-            cache: Mutex::default(),
-            tls,
-            #[cfg(test)]
-            treated_as_public: Vec::new(),
-        }))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn treating_as_public(self, address: IpAddr) -> Self {
-        let mut inner = Arc::into_inner(self.0).expect("not cloned yet");
-        inner.treated_as_public.push(address);
-        Self(Arc::new(inner))
+        Self(Arc::new(Inner { state, cache: Mutex::default(), tls }))
     }
 
     /// Applies to every lookup from now on.
@@ -135,7 +120,7 @@ impl Resolver {
         let (mut addresses, lifetime) = answer?;
 
         if !is_local_name(&host) {
-            addresses.retain(|address| !self.is_forbidden(*address));
+            addresses.retain(|address| !is_private_address(*address));
             if addresses.is_empty() {
                 tracing::warn!("refused a public name that points into the local network");
                 return Err(ResolveError::PrivateAddress(host));
@@ -143,14 +128,6 @@ impl Resolver {
         }
         self.store(host, &addresses, lifetime, generation);
         Ok(addresses)
-    }
-
-    fn is_forbidden(&self, address: IpAddr) -> bool {
-        #[cfg(test)]
-        if self.0.treated_as_public.contains(&address) {
-            return false;
-        }
-        is_private_address(address)
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cached>> {

@@ -1,0 +1,8 @@
+[bindings.kotlin]
+package_name = "dev.rustbrowser.ffi"
+cdylib_name = "browser_ffi"
+android = true
+# The cleaner that Android itself provides needs API 33; JNA's works from API 26.
+android_cleaner = false
+# `Reference.reachabilityFence` needs API 28. This uses a replacement for it.
+java_8_compatible = true

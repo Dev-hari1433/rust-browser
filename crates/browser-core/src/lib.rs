@@ -10,12 +10,15 @@ pub mod downloads;
 pub mod events;
 pub mod external;
 pub mod history;
+pub mod load;
 pub mod omnibox;
 mod persist;
+pub mod report;
 pub mod search;
 pub mod session;
 pub mod site;
 pub mod tab;
+pub mod tombstone;
 
 pub use config::{BrowserConfig, ConfigError, DohMode, HOME, Theme, ToolbarPosition};
 pub use crash::{CrashReport, CrashReports, LaunchGuard};
@@ -26,8 +29,10 @@ pub use downloads::{
 pub use events::{BrowserEvent, EventBus};
 pub use external::{ExternalLink, Navigation, classify};
 pub use history::{HistoryEntry, NavigationHistory};
+pub use load::{BackAction, EngineEvent, LoadError, LoadFacts, PageLoad, PageView};
 pub use omnibox::{OmniboxError, resolve_input};
 pub use persist::write_atomically;
+pub use report::{AppFacts, NetworkFacts, error_report};
 pub use search::{BUILT_IN_ENGINES, BuiltInEngine, SearchEngine};
 pub use session::{MemoryPressure, SessionError, SessionManager, SessionSnapshot, TabSnapshot};
 pub use site::site_of;

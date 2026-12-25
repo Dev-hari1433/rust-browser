@@ -142,7 +142,7 @@ mod tests {
             "https://",
         ] {
             assert!(
-                resolve(input).starts_with("https://duckduckgo.com/html/?q="),
+                resolve(input).starts_with("https://duckduckgo.com/?q="),
                 "{input:?} resolved to {}",
                 resolve(input)
             );

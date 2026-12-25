@@ -201,16 +201,6 @@ fn base64url(bytes: &[u8]) -> String {
     encode(bytes, b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 }
 
-/// Standard base64 with padding (RFC 4648 §4), as HTTP authentication uses it.
-pub(crate) fn base64(bytes: &[u8]) -> String {
-    let mut encoded =
-        encode(bytes, b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
-    while !encoded.len().is_multiple_of(4) {
-        encoded.push('=');
-    }
-    encoded
-}
-
 fn encode(bytes: &[u8], alphabet: &[u8; 64]) -> String {
     let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -300,9 +290,7 @@ mod tests {
             [("", ""), ("f", "Zg"), ("fo", "Zm8"), ("foo", "Zm9v"), ("foob", "Zm9vYg")]
         {
             assert_eq!(base64url(input.as_bytes()), expected);
-            assert_eq!(base64(input.as_bytes()).trim_end_matches('='), expected);
         }
-        assert_eq!(base64(b"foob"), "Zm9vYg==");
         assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
     }
 }
