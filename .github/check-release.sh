@@ -41,6 +41,9 @@ megabytes() { awk -v bytes="$1" 'BEGIN { printf "%.1f MB", bytes / 1048576 }'; }
   for file in "$apk" "$aab"; do
     echo "| $(basename "$file") | $(megabytes "$(stat -c %s "$file")") |"
   done
+  # Google Play sends each phone only what it can use, compressed.
+  (cd "$work/apk" && zip -qr "$work/phone.zip" lib/arm64-v8a ./*.dex res resources.arsc assets 2> /dev/null) || true
+  echo "| Download for a 64-bit ARM phone, about | $(megabytes "$(stat -c %s "$work/phone.zip")") |"
   echo
   echo "| Part of the APK | Unpacked | In the APK |"
   echo "|---|---|---|"

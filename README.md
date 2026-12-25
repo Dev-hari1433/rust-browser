@@ -144,8 +144,8 @@ cd android
 ./gradlew connectedDebugAndroidTest           # the whole app, on a device or emulator
 ```
 
-The Servo tests draw in software and need EGL:
-`sudo apt install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libegl-dev`.
+The Servo tests draw in software and need EGL and fontconfig:
+`sudo apt install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libegl-dev libfontconfig1-dev`.
 Unset `http_proxy` and similar variables for them, because they serve pages on localhost.
 
 Logs: `adb logcat -s RustBrowser`.

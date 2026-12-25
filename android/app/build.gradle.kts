@@ -58,6 +58,8 @@ android {
             isShrinkResources = true
             // Without a key, the build still works, and its files end in "-unsigned".
             signingConfig = signingConfigs.findByName("release")
+            // Goes into the AAB next to the app, for readable crash reports in the Play Console.
+            ndk { debugSymbolLevel = "SYMBOL_TABLE" }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
