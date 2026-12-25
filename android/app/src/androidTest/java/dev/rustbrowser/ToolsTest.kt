@@ -19,7 +19,7 @@ import dev.rustbrowser.ui.TABS_BUTTON
 import dev.rustbrowser.ui.URL_FIELD
 import dev.rustbrowser.ui.tabTag
 import java.io.File
-import java.net.HttpURLConnection
+import java.net.Socket
 import java.net.URL
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -304,7 +304,7 @@ class ToolsTest : AppTest() {
 
         query { updateSettings(settings().copy(diagnosticServer = true)) }
         val address = checkNotNull(query { diagnosticsAddress() })
-        val report = (URL(address).openConnection() as HttpURLConnection).inputStream.bufferedReader().readText()
+        val report = read(URL(address))
         assertTrue(report, report.contains("\"servo\":\"0.9.0\""))
         query { updateSettings(settings().copy(developerTools = false, diagnosticServer = false)) }
         assertEquals(null, query { diagnosticsAddress() })
@@ -328,6 +328,12 @@ class ToolsTest : AppTest() {
         compose.activityRule.scenario.recreate()
         waitUntil("the app is back") { isTagShown(TABS_BUTTON) }
         assertFalse(isShown(string(R.string.crashed_before)))
+    }
+
+    /** Over a plain socket, because Android forbids the app's own code requests without TLS. */
+    private fun read(url: URL): String = Socket(url.host, url.port).use { socket ->
+        socket.getOutputStream().write("GET ${url.path} HTTP/1.1\r\nHost: ${url.authority}\r\nConnection: close\r\n\r\n".toByteArray())
+        socket.getInputStream().bufferedReader().readText()
     }
 
     private fun isTextShown(part: String) =
