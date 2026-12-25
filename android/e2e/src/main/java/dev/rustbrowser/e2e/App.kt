@@ -36,6 +36,9 @@ class App {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     val device: UiDevice = UiDevice.getInstance(instrumentation)
 
+    /** The way `logcat` wants it. */
+    private var startedAt = "0.000"
+
     /** As if it had just been installed. */
     fun startFresh() {
         shell("pm clear $APP")
@@ -44,6 +47,7 @@ class App {
 
     fun start() {
         shell("am force-stop $APP")
+        startedAt = "${System.currentTimeMillis() / 1000}.000"
         closeCrashDialog(0)
         shell("am start -W -n $APP/.MainActivity")
         check(find(address, 60_000) != null) { "The app does not show its address bar" }
@@ -234,8 +238,9 @@ class App {
     }
 
     /** What the app and the engine wrote to Android's log lately. */
-    fun log(): String = shell("logcat -d -t 1500 -v brief *:I").lineSequence()
-        .filter { line -> LOG_TAGS.any { it in line } }.toList().takeLast(60).joinToString("\n")
+    fun log(): String = shell("logcat -d -v time -T $startedAt *:I").lineSequence()
+        .filter { line -> LOG_TAGS.any { it in line } && LOG_NOISE.none { it in line } }
+        .toList().takeLast(80).joinToString("\n")
 
     /** The app on top, by its package name. */
     fun appOnTop(): String = device.currentPackageName.orEmpty()
@@ -448,6 +453,7 @@ class App {
         private const val PATIENCE = 75_000L
 
         private val LOG_TAGS = listOf("Gecko", "RustBrowser", "AndroidRuntime", "JavaScript")
+        private val LOG_NOISE = listOf("GeckoLibLoad", "No listener for", "avc:", "zerdatime", "Start proc", "preparing to run")
 
         private val ADDRESS_FIELD: BySelector = By.res("address-bar").clazz("android.widget.EditText")
         val address: BySelector = By.res("address-bar")

@@ -126,6 +126,8 @@ pub enum EngineEvent {
     },
     /// The address turned out to be a file, which this version does not keep.
     Download,
+    /// Asked whether to leave the page or to send a form again, the user said no.
+    Kept,
     Crashed,
     Killed,
     /// Nothing happened; time went by.
@@ -361,7 +363,9 @@ impl PageLoad {
                 self.phase = Phase::Failed(error);
                 self.refused = Some((url, error));
             }
-            EngineEvent::Download => {
+            // Links in a page ask before a load begins, and then there is nothing to undo.
+            EngineEvent::Kept if !loading => {}
+            EngineEvent::Download | EngineEvent::Kept => {
                 if self.committed.is_some() {
                     self.show_committed();
                 } else {
@@ -836,5 +840,19 @@ mod tests {
         assert_eq!(host_of("https://user@bücher.example:8080/a?b"), "xn--bcher-kva.example");
         assert_eq!(host_of("about:crashcontent"), "about:crashcontent");
         assert_eq!(host_of("data:text/html,x?secret"), "data:text/html,x");
+    }
+
+    #[test]
+    fn a_page_that_the_user_keeps_is_shown_as_before() {
+        let mut page = showing_a();
+        page.handle(EngineEvent::Security { secure: true }, 100);
+        let before = page.view(100);
+        // Another address, and the same one again.
+        for url in [B, A] {
+            page.request(url, 200);
+            assert!(page.view(200).loading);
+            assert_eq!(page.handle(EngineEvent::Kept, 300), before);
+        }
+        assert_eq!(page.handle(EngineEvent::Kept, 400), before);
     }
 }

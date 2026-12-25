@@ -878,6 +878,7 @@ pub enum PageEvent {
     Security { secure: bool },
     Refused { url: String, error: LoadError },
     Download,
+    Kept,
     Crashed,
     Killed,
     Tick,

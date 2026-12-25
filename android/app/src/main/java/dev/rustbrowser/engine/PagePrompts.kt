@@ -9,6 +9,7 @@ import dev.rustbrowser.ffi.DateKind
 import dev.rustbrowser.ffi.EngineAnswer
 import dev.rustbrowser.ffi.EngineNews
 import dev.rustbrowser.ffi.EnginePrompt
+import dev.rustbrowser.ffi.PageEvent
 import dev.rustbrowser.ffi.Permission
 import dev.rustbrowser.ffi.SelectOption
 import org.mozilla.geckoview.AllowOrDeny
@@ -83,8 +84,13 @@ class PagePrompts(
             return result
         }
 
-        private fun <P : BasePrompt> P.askAllow(prompt: EnginePrompt, confirm: P.(AllowOrDeny) -> PromptResponse) =
-            ask(prompt) { confirm(if (it == EngineAnswer.Accept) AllowOrDeny.ALLOW else AllowOrDeny.DENY) }
+        /** Whether a load may go on. Gecko says nothing more about one that may not. */
+        private fun <P : BasePrompt> P.askToGoOn(prompt: EnginePrompt, confirm: P.(AllowOrDeny) -> PromptResponse) =
+            ask(prompt) { answer ->
+                val goOn = answer == EngineAnswer.Accept
+                if (!goOn) news(EngineNews.Page(page.tab, PageEvent.Kept))
+                confirm(if (goOn) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+            }
 
         override fun onAlertPrompt(session: GeckoSession, prompt: PromptDelegate.AlertPrompt) =
             prompt.ask(EnginePrompt.Alert(prompt.message.orEmpty())) { null }
@@ -113,10 +119,10 @@ class PagePrompts(
         }
 
         override fun onBeforeUnloadPrompt(session: GeckoSession, prompt: PromptDelegate.BeforeUnloadPrompt) =
-            prompt.askAllow(EnginePrompt.LeavePage) { confirm(it) }
+            prompt.askToGoOn(EnginePrompt.LeavePage) { confirm(it) }
 
         override fun onRepostConfirmPrompt(session: GeckoSession, prompt: PromptDelegate.RepostConfirmPrompt) =
-            prompt.askAllow(EnginePrompt.Confirm(context.getString(R.string.send_again))) { confirm(it) }
+            prompt.askToGoOn(EnginePrompt.Confirm(context.getString(R.string.send_again))) { confirm(it) }
 
         /** Pages may open tabs when the user taps something, and not otherwise. */
         override fun onPopupPrompt(session: GeckoSession, prompt: PromptDelegate.PopupPrompt): GeckoResult<PromptResponse> =

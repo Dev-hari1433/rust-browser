@@ -141,10 +141,8 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         if (view.session === session) return
         view.releaseSession()
         if (session != null) {
-            // Otherwise the page before stays visible until this one draws. Gecko reports the
-            // first picture of a page only once, so a cover over an older page would stay.
-            val drawn = tab.let(pages::get)?.drawn == true
-            view.coverUntilFirstPaint(if (drawn) Color.TRANSPARENT else if (isDark()) Color.BLACK else Color.WHITE)
+            // Otherwise the page before stays visible until this one draws.
+            view.coverUntilFirstPaint(if (isDark()) Color.BLACK else Color.WHITE)
             view.setSession(session)
             redrawSoon()
         }

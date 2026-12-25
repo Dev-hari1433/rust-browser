@@ -92,7 +92,7 @@ class PromptsTest : FeatureTest() {
         app.tapInPage("Pick day")
         app.see(By.textContains("Mar"))
         app.screenshot("date")
-        app.tap(By.textContains("March 20"))
+        app.tap(By.textContains("March 20,"))
         app.tap("OK")
         site.waitForWords("day: 2026-03-20")
 
@@ -103,7 +103,7 @@ class PromptsTest : FeatureTest() {
         site.waitForWords("clock: ")
 
         app.tapInPage("Pick moment")
-        app.tap(By.textContains("March 21"))
+        app.tap(By.textContains("March 21,"))
         app.tap("Next")
         app.tap("OK")
         site.waitForWords("moment: 2026-03-21T09:26")

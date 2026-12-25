@@ -91,10 +91,6 @@ class PageEvents(
 
     override fun onTitleChange(session: GeckoSession, title: String?) = report(PageEvent.Title(title))
 
-    override fun onFirstComposite(session: GeckoSession) {
-        page.drawn = true
-    }
-
     override fun onFirstContentfulPaint(session: GeckoSession) = report(PageEvent.Painted)
 
     override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) = host.onFullScreen(fullScreen)

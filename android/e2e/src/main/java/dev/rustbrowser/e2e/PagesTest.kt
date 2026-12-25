@@ -67,7 +67,8 @@ class PagesTest : FeatureTest() {
         app.tap(By.desc("Reload"))
         app.see(By.textContains("send your entries once more"))
         app.tap("Cancel")
-        SystemClock.sleep(1_000)
+        // The page is as it was, not waiting for an answer that never comes.
+        app.see(By.desc("Reload"))
         assertEquals(1, site.hits("/sent"))
         app.tap(By.desc("Reload"))
         app.see(By.textContains("send your entries once more"))
@@ -80,7 +81,7 @@ class PagesTest : FeatureTest() {
         site.page(
             "/opener", "Opener", "#fff",
             """<h1>Opener</h1><a class=big href='/other' target=_blank>In a new tab</a>
-               <button onclick="open('/child')">Open a window</button>
+               <button onclick="window.open('/child')">Open a window</button>
                <script>say('without a tap: ' + open('/pushy')); onmessage = e => say('heard ' + e.data)</script>""",
         )
         site.page("/other", "Other")
@@ -173,6 +174,8 @@ class PagesTest : FeatureTest() {
         app.see("Leave this page?")
         app.tap("Stay")
         app.seeInPage("Draft")
+        app.see(By.desc("Reload"))
+        app.see(By.desc(site.url("/draft")))
         assertEquals(0, site.hits("/next"))
         app.type(site.url("/next"))
         app.see("Leave this page?")
