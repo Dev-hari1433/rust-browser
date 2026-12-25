@@ -33,15 +33,31 @@
       Android 8 and 14: ad blocking, tabs, private tabs, history, bookmarks, dialogs,
       `<select>`, settings, find, reader, downloads, permissions, other apps, screen readers
 - [ ] Try it on real phones, and measure frame times at 60 and 120 Hz. README.md says how
-- [ ] A release signed with a key of your own, and crash reports that ask first
+
+## Phase 3
+
+- [x] `browser-net`: tracking parameters, suggestions, a log of requests, pages as one file,
+      a diagnostic server for this device only
+- [x] `browser-storage`: speed dial, saved pages, counters, user scripts and styles
+- [x] `browser-core`: seven search engines and your own, the start page, crash reports without
+      addresses, a start that survives crash loops
+- [x] `browser-ext`: user scripts, styles for a site, dark colours for bright pages
+- [x] `browser-engine` and `browser-ffi`: all of it for Kotlin, clearing chosen data, burn
+- [x] `android/`: start page and private start page, a toolbar and menu where every control
+      works, Back, sharing from and to other apps, saved pages, diagnostics, icon, splash
+      screen. Every button has a test on emulators with Android 8, 14 and 16
+- [x] Release: optimised and minified APK and AAB, signing from outside the repository, checks
+      for 16 KB pages, a smoke test of the minified app, a workflow for tags
+- [ ] Everything in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) that needs a real phone, a key
+      or a Google Play account
 
 ## Known limits
 
 Limits of Servo 0.9.0 that the embedder cannot fix:
 
-- No sound or video on Android; media elements do nothing. Sites can ask for the camera and
-  microphone, but Servo has nothing on Android to record with, so they get no picture or
-  sound even if you agree.
+- No sound or video on Android; media elements do nothing. Holding a link to a film offers other
+  apps. Requests for the camera and microphone are refused with a message, because Servo has
+  nothing on Android to record with.
 - Certificates installed by the user or an administrator are ignored. Only the public web
   authorities count.
 - `navigator.globalPrivacyControl` is set, but the `Sec-GPC` header is not sent.
@@ -53,6 +69,7 @@ Limits of the app:
 
 - All tabs share one process, because Servo can only run once in each.
 - A crash of the engine means restarting the app.
+- User scripts have no `GM_*` functions.
 - Colour and date pickers do not open.
 - The screen reader support covers text, headings, links, buttons and form fields, not
   tables or live regions.

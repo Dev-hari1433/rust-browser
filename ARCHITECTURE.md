@@ -11,15 +11,15 @@
                controller: commands in, state out     |
                  |     |      |                       |
  browser-core  tabs    |   browser-net  policy, blocker, proxy, downloads
-              browser-storage ^  browser-reader       |
+              browser-storage ^  browser-reader, -ext |
                  |            |                       |
  browser-engine  EngineHandle | asks before each load |
                  |            |                       v
                ServoBackend: Servo ---- EGL / GLES ---- ANativeWindow
 ```
 
-`browser-core`, `browser-net`, `browser-storage` and `browser-reader` know nothing about
-Servo or Android, so their tests run in seconds. `browser-engine` hides Servo behind the `RenderBackend` trait. `browser-ffi`
+`browser-core`, `browser-net`, `browser-storage`, `browser-reader` and `browser-ext` know
+nothing about Servo or Android, so their tests run in seconds. `browser-engine` hides Servo behind the `RenderBackend` trait. `browser-ffi`
 is the only crate Kotlin sees.
 
 ## Threads
@@ -68,6 +68,15 @@ Compose as a `Prompt`. The page waits until `answerPrompt` comes back with that 
 tab in front can ask, and switching tabs or leaving the page answers with "dismiss", so
 that a page can neither hang forever nor speak through another one.
 
+**The start page is not a page.** Compose draws it over the surface while `Tab.home` is set.
+The page below stays loaded, so Back uncovers it without a request. Addresses such as
+`about:perf` never reach Servo either: the controller turns them into a message that opens
+a screen.
+
+**Back** undoes one thing at a time: a dialog, sheet or screen, then the search in the page,
+the reader, a step in the history, a tab that a link opened, and at last it leaves the app.
+Compose handles the first ones, and the controller the rest, because only it knows them.
+
 **Hibernation.** Every tab in memory holds a whole page. If there are more than
 `max_live_tabs`, or Android calls `onTrimMemory`, the tabs that were used longest ago lose
 their `WebView` but keep address, title, zoom and picture. Opening such a tab loads its
@@ -78,8 +87,10 @@ address again; Servo 0.9.0 cannot restore the back list.
 | Where, under `files/browser` | What |
 | --- | --- |
 | `config.json` | the settings |
-| `browser.db` | SQLite in WAL mode: bookmarks, history with a full-text index, choices per site, downloads. The schema version is in `user_version` |
+| `browser.db` | SQLite in WAL mode: bookmarks, history with a full-text index, choices per site, downloads, speed dial, saved pages, user scripts and styles, the count of blocked requests. The schema version is in `user_version` |
 | `session.json`, `thumbnails/` | open tabs and their pictures |
+| `saved/` | pages for reading offline, one file each |
+| `crashes/` | the last ten crash reports, and how often the start failed |
 | `filters/` | block lists, their `ETag`s and the compiled rules |
 | `engine/` | Servo's cookies and site data |
 
@@ -87,6 +98,11 @@ address again; Servo 0.9.0 cannot restore the back list.
 separate set in memory, choices for sites live in `PrivateOverlay`, and thumbnails in a map.
 All of it is dropped when the last private tab is closed. Files that the user downloads
 from a private tab do stay, but not in the list of downloads.
+
+**Deleting.** *Burn* closes all tabs and deletes history, cookies, site data and the cache.
+In private tabs it does the same to them and leaves everything else alone. *Clear data*
+lets the user choose. Servo deletes its part on its own thread, so the app says "done"
+only when the engine has answered.
 
 ## The FFI boundary
 
@@ -141,6 +157,35 @@ into a `RequestInfo` and asks `PolicyEngine`, which runs its policies in order:
 - `HttpsUpgrade`: pages move to HTTPS, and insecure subresources are blocked. Loopback and
   private addresses are exempt.
 
+- `TrackingParamPolicy`: pages open without `utm_*`, `gclid` and other parameters that only
+  recognise people. Only for pages: what they load themselves may be signed.
+
+**Search suggestions** are the one request that the user's typing causes. They are off until
+turned on, never used in private tabs, and not sent for anything that looks like an address.
+
+## What users add to pages
+
+`browser-ext` decides what belongs to a page: scripts with `@match` rules like those of
+Greasemonkey, styles for a site, and a style that darkens bright pages. The engine passes
+it to Servo's `UserContentManager` before the page loads. There are no `GM_*` functions: a
+script can do what the page itself can, and no more.
+
+**Saved pages** are the document as it was on screen, with pictures, fonts and styles
+written into it, and with a content policy that allows neither scripts nor the network. They
+are fetched under the same rules as for the open page.
+
+## Crashes
+
+| What failed | What happens |
+| --- | --- |
+| A page | the tab says so and offers to load it again |
+| Rust, caught at the FFI | the call does nothing, a report is written |
+| Kotlin or native code | the app ends. The next start finds the reason (`ApplicationExitInfo` on Android 11 and later) and asks whether to share a report |
+| The start, twice in a row | the last tab shows the start page instead of loading, so that a page that crashes the app cannot do it forever |
+
+Reports stay on the device until the user shares one through Android's share sheet. There is
+no server. `crash.rs` removes addresses, paths, long numbers and everything quoted from them.
+
 ## The local proxy
 
 Servo 0.9.0 has no way to replace its DNS resolver, but it can use a proxy. So `browser-net`
@@ -158,6 +203,19 @@ not start either: there is no way around it. In the mode "always", a failed priv
 fails the page; in "when it works", the system's resolver is asked instead.
 
 Downloads and filter updates use the same resolver and the same check.
+
+## Release builds
+
+| Part | Setting | Why |
+| --- | --- | --- |
+| Rust | `opt-level = 3`, thin LTO, one codegen unit | speed; fat LTO needs more memory than build machines have |
+| Rust | `panic = "unwind"` | a bug in one call must not end the app. `abort` would turn off every `catch_unwind` above |
+| Native libraries | segments aligned to 16 KB | newer phones use such memory pages. NDK 28 does it, and `check-release.sh` checks it |
+| Kotlin | R8 with resource shrinking | size. `proguard-rules.pro` keeps what JNA finds by reflection and the name that Rust exports |
+
+The instrumented tests need a debug build. What only R8 can break is found by
+`.github/smoke-test.py`: it starts the minified app on each emulator, opens a page, follows
+a link and reads the history, all from outside.
 
 ## Decisions worth knowing
 

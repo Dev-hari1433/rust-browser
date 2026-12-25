@@ -229,8 +229,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The oldest supported version and a recent one.
-        api: [26, 34]
+        # The oldest supported version, a common one, and the one that the app targets.
+        include:
+          - { api: 26, image: default }
+          - { api: 34, image: default }
+          - { api: 36, image: google_apis }
     steps:
       - uses: actions/checkout@v6
         with:
@@ -247,6 +250,7 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
+          target: ${{ matrix.image }}
           arch: x86_64
           profile: pixel_5
           ram-size: 4096M

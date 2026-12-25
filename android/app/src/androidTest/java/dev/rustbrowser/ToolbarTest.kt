@@ -171,10 +171,8 @@ class ToolbarTest : AppTest() {
         waitUntil("the home screen asks") { !compose.activity.hasWindowFocus() }
         SystemClock.sleep(1_000)
         screenshot("pin")
-        while (!compose.activity.hasWindowFocus()) {
-            instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-            SystemClock.sleep(1_000)
-        }
+        instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        waitUntil("the question is gone") { compose.activity.hasWindowFocus() }
         val shortcut = HomeScreen.shortcut(compose.activity, site.url("/green"), "Green")
         assertEquals("Green", shortcut.shortLabel.toString())
         instrumentation.runOnMainSync { compose.activity.startActivity(shortcut.intent) }

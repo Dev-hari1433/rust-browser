@@ -5,6 +5,7 @@ A privacy-first web browser for Android. Rust does the work, [Servo](https://ser
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): threads, ownership across the FFI, surface lifecycle
 - [PROGRESS.md](PROGRESS.md): what works, and what does not yet
+- [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md): from a green build to Google Play
 
 ## Layout
 
@@ -13,14 +14,15 @@ Cargo.toml                 Rust workspace
 crates/
   browser-core/            tabs, sessions, hibernation, configuration, event bus
   browser-net/             request policy, ad blocker, DNS over HTTPS, local proxy, downloads
-  browser-storage/         SQLite: bookmarks, history, choices per site
+  browser-storage/         SQLite: bookmarks, history, saved pages, choices per site
   browser-reader/          finds the article of a page and renders it
+  browser-ext/             user scripts, styles per site, dark colours
   browser-engine/          RenderBackend trait and its Servo implementation
   browser-ffi/             the API Kotlin sees: UniFFI, plus one JNI function
   uniffi-bindgen/          generates the Kotlin bindings
 third_party/               Servo crates with small fixes
 android/                   Gradle project, Kotlin and Compose
-.github/workflows/         native builds, APK, emulator tests
+.github/                   native builds, release files, emulator tests
 ```
 
 ## Put it on a phone
@@ -49,7 +51,7 @@ the update, uninstall the old one first, which also deletes its data.
 
 ## Measure speed on a phone
 
-*Settings → Speed and memory* shows live figures. The same figures go to the log every 30
+*Settings → Speed and memory*, or `about:perf` in the address bar, shows live figures. The same figures go to the log every 30
 seconds while something is drawn:
 
 ```sh
@@ -80,7 +82,7 @@ Building on Windows itself or on macOS has not been tried.
 
    ```sh
    export ANDROID_HOME="$HOME/Android/Sdk"
-   sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+   sdkmanager "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358"
    ```
 
 3. Install cargo-ndk. The Rust toolchain and Android targets in `rust-toolchain.toml`
@@ -108,11 +110,32 @@ Building on Windows itself or on macOS has not been tried.
 
 Emulators need Android 8 (API 26) or newer and OpenGL ES 3.
 
+## Make a release
+
+```sh
+cd android
+./gradlew assembleRelease bundleRelease
+```
+
+builds an APK and an AAB, minified and with both ABIs. Without a key they are unsigned. To
+sign them, set these in `~/.gradle/gradle.properties` or in the environment, never in this
+repository:
+
+```properties
+RELEASE_STORE_FILE=/home/you/keys/release.jks
+RELEASE_STORE_PASSWORD=…
+RELEASE_KEY_ALIAS=…
+RELEASE_KEY_PASSWORD=…
+```
+
+On GitHub, the **Release** workflow does it for every tag that starts with `v`. See
+[RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for the secrets it reads.
+
 ## Test
 
 ```sh
 # Seconds, no Servo:
-cargo test -p browser-core -p browser-net -p browser-storage -p browser-reader
+cargo test -p browser-core -p browser-net -p browser-storage -p browser-reader -p browser-ext
 cargo test --workspace                        # also renders pages with Servo; Linux
 cargo clippy --workspace --all-targets -- -D warnings
 
@@ -126,6 +149,18 @@ The Servo tests draw in software and need EGL:
 Unset `http_proxy` and similar variables for them, because they serve pages on localhost.
 
 Logs: `adb logcat -s RustBrowser`.
+
+## Look inside
+
+These work in the address bar, and need nothing but the app: `about:perf`, `about:adblock`,
+`about:version`, `about:settings`. *Settings → Developer tools* also records the requests and
+console messages of pages that are not private. With *Diagnostics for a computer* on, the same comes
+as JSON on the phone's port 9333, at an address with a random word that the settings show:
+
+```sh
+adb forward tcp:9333 tcp:9333
+curl http://127.0.0.1:9333/<random word>/diagnostics.json
+```
 
 ## Settings
 
