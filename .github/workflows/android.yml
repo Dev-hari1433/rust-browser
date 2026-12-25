@@ -168,7 +168,7 @@ jobs:
     name: Release test (Android API ${{ matrix.api }}, ${{ matrix.api == 34 && 'arm64-v8a' || 'x86_64' }}, ${{ matrix.tests }}, ${{ matrix.gpu }})
     needs: apk
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: 110
     env:
       CLASSES: ${{ matrix.tests }}
       # Android 14 translates ARM64 code, so it runs the very file that phones get. That

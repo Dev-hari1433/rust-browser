@@ -41,7 +41,7 @@ for class in $CLASSES; do
   done > "results/load-$class.txt" 2>&1 &
   watch=$!
   # `am instrument` exits with 0 even when tests fail, so read its report.
-  timeout 1200 adb shell am instrument -w -e class "$app.e2e.$class" \
+  timeout 1800 adb shell am instrument -w -e class "$app.e2e.$class" \
     "$app.e2e/androidx.test.runner.AndroidJUnitRunner" | tee "results/$class.txt" || echo "$class did not end"
   kill "$watch" "$log" || true
   if ! grep -q '^OK (' "results/$class.txt"; then

@@ -72,7 +72,7 @@ class App {
         repeat(3) { attempt ->
             val begin = SystemClock.uptimeMillis()
             val worker = thread(isDaemon = true) { runCatching { shell(command) } }
-            worker.join(90_000)
+            worker.join(60_000)
             if (!worker.isAlive) {
                 val time = SystemClock.uptimeMillis() - begin
                 if (time > 20_000) Log.i(TAG, "SLOW $command took $time ms")
