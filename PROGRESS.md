@@ -64,6 +64,10 @@ Limits of Servo 0.9.0 that the embedder cannot fix:
 - A restored or hibernated tab reopens its last page, without its back list.
 - The progress bar is an estimate: Servo reports stages, not bytes.
 - Servo is young. Expect some sites to look or work wrong.
+  Wikipedia shows some of its icons as black squares, for example.
+- Search engines decide what they send to a browser they do not know. Google sends a simpler
+  page, on which no AI summary was seen. In the emulator tests, Ecosia asked for proof of not
+  being a robot and Startpage was still checking. Not yet tried from a home connection.
 
 Limits of the app:
 
