@@ -183,6 +183,23 @@ class TabsTest : FeatureTest() {
         assertTrue(site.hits("/blue") >= 1)
     }
 
+    /** It loads completely before it is on the screen for the first time. */
+    @Test
+    fun aPageFromTheBackgroundCanBeRead() {
+        site.page("/links", "Links", "#fff", "<h1>Links</h1><a class=big href='/loaded'>Read later</a>")
+        site.page("/loaded", "Loaded", "#0f0", "<h1>Loaded</h1><script>onload = () => say('loaded')</script>")
+        open("/links", "Links")
+        app.holdInPage("Read later")
+        app.tapInList("Open in new tab")
+        tabCount(2)
+        site.waitForWords("loaded")
+        SystemClock.sleep(2_000)
+        openTabs()
+        app.tap(By.res("tab-1"))
+        app.waitForColor(GREEN)
+        app.seeInPage("Loaded")
+    }
+
     @Test
     fun burningEndsTheSession() {
         site.page("/login", "Login", "#fff", "<h1>Login</h1><script>document.cookie='user=me;max-age=9999'</script>")

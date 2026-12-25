@@ -88,7 +88,7 @@ class PagesTest : FeatureTest() {
         site.page("/pushy", "Pushy")
         site.page(
             "/child", "Child", "#0f0",
-            "<h1>Child</h1><script>opener.postMessage('hello', '*')</script><button onclick='close()'>Close me</button>",
+            "<h1>Child</h1><script>opener.postMessage('hello', '*')</script><button onclick='window.close()'>Close me</button>",
         )
         open("/opener", "Opener")
         site.waitForWords("without a tap: null")

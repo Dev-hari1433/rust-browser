@@ -316,6 +316,9 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         page.session.promptDelegate = prompts.of(page)
         page.session.permissionDelegate = prompts.permissionsOf(page)
         extension?.watch(page)
+        // Creates it. Gecko leaves out every page that arrives before it is there, and the view
+        // would only ask for it later: such a page would be empty for screen readers.
+        page.session.accessibility
         pages[tab] = page
         return page
     }

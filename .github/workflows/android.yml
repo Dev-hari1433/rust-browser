@@ -24,6 +24,9 @@ on:
         description: Only these Android API levels, as a JSON list
         type: string
         default: "[26, 34, 36]"
+      gpus:
+        description: How the emulator draws, as a JSON list, to compare its renderers
+        type: string
       apk_run:
         description: Test the APKs of this earlier run instead of building them again (only for changed tests)
         type: string
@@ -162,7 +165,7 @@ jobs:
           if-no-files-found: ignore
 
   emulator:
-    name: Release test (Android API ${{ matrix.api }}, ${{ matrix.api == 34 && 'arm64-v8a' || 'x86_64' }}, ${{ matrix.tests }})
+    name: Release test (Android API ${{ matrix.api }}, ${{ matrix.api == 34 && 'arm64-v8a' || 'x86_64' }}, ${{ matrix.tests }}, ${{ matrix.gpu }})
     needs: apk
     runs-on: ubuntu-24.04
     timeout-minutes: 80
@@ -175,6 +178,8 @@ jobs:
       fail-fast: false
       matrix:
         api: ${{ fromJSON(inputs.apis || '[26, 34, 36]') }}
+        # Not swiftshader_indirect: it is deprecated, and it hangs on YouTube.
+        gpu: ${{ fromJSON(inputs.gpus || '["swangle_indirect"]') }}
         # Side by side, so that nobody waits two hours for the results.
         tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["PagesTest TabsTest PrivacyTest", "PromptsTest LibraryTest SettingsTest MicrophoneTest", "FaultsTest LiveSitesTest YouTubeTest"]') }}
     steps:
@@ -200,7 +205,7 @@ jobs:
           ram-size: 4096M
           disk-size: 6000M
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -camera-back none
           script: bash .github/release-test.sh $ABI
       - name: Print the screenshots
         if: ${{ !cancelled() && inputs.print_screenshots }}

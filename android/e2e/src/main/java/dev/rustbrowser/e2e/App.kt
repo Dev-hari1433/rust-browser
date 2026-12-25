@@ -430,25 +430,6 @@ class App {
         return filled < 5
     }
 
-    /**
-     * Has the engine start without WebGL, which it allows for the app that Android's
-     * developer settings name.
-     */
-    fun switchWebGl(on: Boolean) {
-        val config = "/data/local/tmp/$APP-geckoview-config.yaml"
-        if (on) {
-            shell("am clear-debug-app")
-            shell("rm -f $config")
-            return
-        }
-        // Commands get no quotes and no `>` here, so the text goes there as a file.
-        val file = File(instrumentation.targetContext.getExternalFilesDir(null), "engine.yaml")
-        file.writeText("prefs:\n  webgl.disabled: true\n")
-        shell("cp $file $config")
-        shell("chmod 644 $config")
-        shell("am set-debug-app --persistent $APP")
-    }
-
     fun setAirplaneMode(on: Boolean) {
         if (Build.VERSION.SDK_INT >= 30) {
             shell("cmd connectivity airplane-mode ${if (on) "enable" else "disable"}")
