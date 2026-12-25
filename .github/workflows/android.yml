@@ -31,7 +31,7 @@ jobs:
             ./gradlew --no-daemon --no-configuration-cache -Pabi=$abi assembleRelease
             mkdir -p /tmp/apk && cp app/build/outputs/apk/release/app-release.apk /tmp/apk/spike-$abi.apk
           done
-          ls -l /tmp/apk && sha256sum /tmp/apk/*
+          ls -l /tmp/apk; sha256sum /tmp/apk/*
       - run: bash .github/check-alignment.sh /tmp/apk/spike-arm64-v8a.apk
       - run: sudo apt-get update > /dev/null; sudo apt-get install -y imagemagick > /dev/null
       - name: Allow KVM
