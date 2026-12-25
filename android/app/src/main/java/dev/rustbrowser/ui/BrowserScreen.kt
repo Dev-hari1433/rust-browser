@@ -6,12 +6,20 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -37,6 +45,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.rustbrowser.BrowserApplication
@@ -149,7 +159,7 @@ fun BrowserScreen(engine: BrowserEngine) {
             SystemBars(if (screen == null) MaterialTheme.colorScheme.surface else themeColor)
             // What a screen covers is not there for screen readers either.
             Surface(if (screen == null) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
-                Column(Modifier.safeDrawingPadding()) {
+                Column(Modifier.windowInsetsPadding(pageInsets())) {
                     if (!atBottom) {
                         toolbar()
                         LoadProgress(tab)
@@ -321,4 +331,27 @@ private fun Notice(text: String, action: @Composable () -> Unit = {}) {
             action()
         }
     }
+}
+
+/**
+ * What the page and the toolbar keep free of. When the keyboard goes, they take its place at
+ * once, behind it: the engine needs a moment to draw a larger page, and until then there is
+ * nothing to see in the new part of it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun pageInsets(): WindowInsets =
+    WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        .union(Smaller(WindowInsets.ime, WindowInsets.imeAnimationTarget))
+
+private data class Smaller(val a: WindowInsets, val b: WindowInsets) : WindowInsets {
+    override fun getLeft(density: Density, layoutDirection: LayoutDirection) =
+        minOf(a.getLeft(density, layoutDirection), b.getLeft(density, layoutDirection))
+
+    override fun getTop(density: Density) = minOf(a.getTop(density), b.getTop(density))
+
+    override fun getRight(density: Density, layoutDirection: LayoutDirection) =
+        minOf(a.getRight(density, layoutDirection), b.getRight(density, layoutDirection))
+
+    override fun getBottom(density: Density) = minOf(a.getBottom(density), b.getBottom(density))
 }
