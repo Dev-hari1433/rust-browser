@@ -120,7 +120,7 @@ impl UserScript {
         format!(
             "(() => {{\n\
              if (window !== window.top) return;\n\
-             const unsafeWindow = window, GM_info = {info}, GM_log = console.log.bind(console);\n\
+             const unsafeWindow = window.wrappedJSObject || window, GM_info = {info}, GM_log = console.log.bind(console);\n\
              const GM_addStyle = css => {{\n\
              const style = document.createElement('style');\n\
              style.textContent = css;\n\

@@ -5,20 +5,37 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import dev.rustbrowser.engine.BrowserController
+import androidx.compose.runtime.getValue
+import dev.rustbrowser.engine.BrowserEngine
+import dev.rustbrowser.ffi.Theme
 import dev.rustbrowser.ui.BrowserScreen
 import dev.rustbrowser.ui.BrowserTheme
+import dev.rustbrowser.ui.collectOnMainThread
 
 class MainActivity : ComponentActivity() {
-    private val browser: BrowserController
-        get() = (application as BrowserApplication).browser
+    private val engine: BrowserEngine
+        get() = (application as BrowserApplication).engine
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         // When recreated, the link was already opened the first time.
         if (savedInstanceState == null) receive(intent)
-        setContent { BrowserTheme { BrowserScreen(browser) } }
+        setContent {
+            val settings by engine.settings.collectOnMainThread()
+            val theme = settings?.theme ?: Theme.SYSTEM
+            BrowserTheme(theme) { BrowserScreen(engine) }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        engine.send { setVisible(true) }
+    }
+
+    override fun onStop() {
+        engine.send { setVisible(false) }
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -26,21 +43,31 @@ class MainActivity : ComponentActivity() {
         receive(intent)
     }
 
-    override fun onStart() {
-        super.onStart()
-        browser.setVisible(true)
-    }
-
-    override fun onStop() {
-        browser.setVisible(false)
-        super.onStop()
-    }
-
     /** Other apps can send anything to an exported activity. */
     private fun receive(intent: Intent) {
-        val link = intent.data ?: return
-        if (intent.action == Intent.ACTION_VIEW && link.scheme?.lowercase() in listOf("http", "https")) {
-            browser.open(link.toString())
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                val link = intent.data ?: return
+                if (link.scheme?.lowercase() in listOf("http", "https")) openTab(link.toString())
+            }
+            Intent.ACTION_SEND -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                // Apps like to put the title of a page before its address. Text without
+                // an address is searched for.
+                val shared = ADDRESS.find(text)?.value ?: text.take(MAX_SEARCH)
+                if (shared.isNotEmpty()) openTab(shared)
+            }
         }
+    }
+
+    private fun openTab(text: String) = engine.send {
+        val private = engine.state.value.activeTab?.private == true
+        // Going back leads to the tab before, but private and normal ones stay apart.
+        if (private) openInTab(text, private = false, background = false) else openLink(text, background = false)
+    }
+
+    private companion object {
+        val ADDRESS = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+        const val MAX_SEARCH = 500
     }
 }

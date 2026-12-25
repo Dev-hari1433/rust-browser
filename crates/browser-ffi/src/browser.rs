@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use browser_core::{DownloadId, LaunchGuard, MemoryPressure, TabId, TabIdAllocator, Url};
 use browser_engine::EngineEvent;
-use browser_net::{BlockReason, ResourceKind, certificate};
+use browser_net::{BlockReason, ResourceKind, certificate, probe};
 use browser_storage::BookmarkEdit;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedSender};
@@ -20,7 +20,7 @@ use crate::port::{
 };
 use crate::services::{Services, crash_reports};
 use crate::types::{
-    AppFacts, Bookmark, BrowserError, BrowserListener, BrowserOptions, CertificateInfo,
+    AppFacts, Bookmark, BrowserError, BrowserListener, BrowserOptions, CertificateInfo, CheckStep,
     HistoryItem, NetworkState, PageEvent, Performance, Permission, PromptAnswer, Settings,
     SitePermission, Suggestion,
 };
@@ -423,6 +423,23 @@ impl Browser {
             .block_on(certificate::inspect(host, port, &self.services.resolver))
             .map(Into::into)
             .map_err(|error| BrowserError::Network(error.to_string()))
+    }
+
+    /// Goes to a site step by step, to find out what keeps its pages from loading.
+    pub fn check_connection(&self, address: String) -> Result<Vec<CheckStep>, BrowserError> {
+        let invalid = || BrowserError::Invalid("This is not the address of a site.".to_owned());
+        let address = address.trim();
+        let address =
+            if address.contains("://") { address.to_owned() } else { format!("https://{address}") };
+        let url = Url::parse(&address).map_err(|_| invalid())?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err(invalid());
+        }
+        let network = self.network.as_ref().ok_or_else(invalid)?;
+        let tls = browser_net::tls_config([])
+            .map_err(|error| BrowserError::Network(error.to_string()))?;
+        let steps = network.block_on(probe::check(&url, &self.services.resolver, tls));
+        Ok(steps.into_iter().map(Into::into).collect())
     }
 
     pub fn performance(&self) -> Performance {

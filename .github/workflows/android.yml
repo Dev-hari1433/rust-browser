@@ -79,7 +79,7 @@ jobs:
             grep -q "^$name -> $name:" "$mapping" || { echo "::error::R8 renamed or removed $name"; exit 1; }
           done
           # And R8 must really have run.
-          grep -qE "^dev\.rustbrowser\.engine\.BrowserController -> [a-zA-Z0-9.]{1,12}:" "$mapping" || { echo "::error::The release is not minified"; exit 1; }
+          grep -qE "^dev\.rustbrowser\.engine\.BrowserEngine -> [a-zA-Z0-9.]{1,12}:" "$mapping" || { echo "::error::The release is not minified"; exit 1; }
           cd "$RUNNER_TEMP/apk" && ls -l && sha256sum *.apk | tee sha256.txt
           { echo '### SHA-256'; echo '```'; cat sha256.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7

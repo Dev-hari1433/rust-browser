@@ -11,7 +11,7 @@ use browser_core::{TabId, Url};
 use browser_engine::{
     self as engine, EngineCommand, EngineError, EngineEvent, EngineHandle, Reply,
 };
-use browser_net::{BlockReason, Decision, RequestInfo, ResourceKind};
+use browser_net::{BlockReason, Decision, RequestInfo, ResourceKind, file_name};
 
 use crate::types::{
     ConsoleLevel, DateKind, DohMode, LoadError, PageEvent, Permission, SelectOption,
@@ -201,7 +201,8 @@ pub enum EngineNews {
     Download {
         tab: u64,
         url: String,
-        file_name: String,
+        /// The header `Content-Disposition`, which may hold a name.
+        disposition: Option<String>,
         mime: Option<String>,
         total: Option<u64>,
         tag: Option<String>,
@@ -252,11 +253,12 @@ impl EngineNews {
             Self::ForeignLink { tab, url } => {
                 EngineEvent::ForeignLink { tab: TabId(tab), url: Url::parse(&url).ok()? }
             }
-            Self::Download { tab, url, file_name, mime, total, tag, body } => {
+            Self::Download { tab, url, disposition, mime, total, tag, body } => {
+                let url = Url::parse(&url).ok()?;
                 EngineEvent::DownloadRequested {
                     tab: TabId(tab),
-                    url: Url::parse(&url).ok()?,
-                    file_name,
+                    file_name: file_name(disposition.as_deref(), &url, mime.as_deref()),
+                    url,
                     mime,
                     total,
                     tag,

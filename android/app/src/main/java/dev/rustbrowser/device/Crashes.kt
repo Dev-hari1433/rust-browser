@@ -5,6 +5,7 @@ import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import dev.rustbrowser.ffi.CrashReport
 import dev.rustbrowser.ffi.describeTombstone
 import dev.rustbrowser.ffi.recordCrash
 import java.io.File
@@ -20,7 +21,7 @@ class Crashes(private val context: Context, private val directory: File) {
     fun watch() {
         val system = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            record("android", error.toString(), error.stackTraceToString())
+            record(ANDROID, error.toString(), error.stackTraceToString())
             system?.uncaughtException(thread, error)
         }
     }
@@ -38,8 +39,8 @@ class Crashes(private val context: Context, private val directory: File) {
                 .filter { it.timestamp > last }
             for (exit in exits.asReversed()) {
                 val source = when (exit.reason) {
-                    ApplicationExitInfo.REASON_CRASH_NATIVE -> "native"
-                    ApplicationExitInfo.REASON_ANR -> "not responding"
+                    ApplicationExitInfo.REASON_CRASH_NATIVE -> NATIVE
+                    ApplicationExitInfo.REASON_ANR -> FROZEN
                     else -> continue
                 }
                 val process = exit.processName.substringAfter(':', "main")
@@ -76,6 +77,25 @@ class Crashes(private val context: Context, private val directory: File) {
         }
     }
 
+    /**
+     * Whether to tell the user about a crash. Crashed pages were already on screen, and what
+     * the browser survived was mentioned when it happened.
+     */
+    fun isNews(reports: List<CrashReport>): Boolean =
+        reports.any { it.atMillis > seen.getLong(OFFERED, 0) && endedTheApp(it) }
+
+    private fun endedTheApp(report: CrashReport) = when (report.source) {
+        ANDROID -> true
+        // Other processes belong to pages.
+        NATIVE, FROZEN -> report.summary.startsWith("process main")
+        else -> false
+    }
+
+    fun markSeen(reports: List<CrashReport>) {
+        val latest = reports.maxOfOrNull { it.atMillis } ?: return
+        seen.edit().putLong(OFFERED, latest).apply()
+    }
+
     private fun record(source: String, summary: String, details: String) {
         try {
             recordCrash(directory.path, source, summary, details)
@@ -87,7 +107,11 @@ class Crashes(private val context: Context, private val directory: File) {
 
     private companion object {
         const val TAG = "RustBrowser"
+        const val ANDROID = "android"
+        const val NATIVE = "native"
+        const val FROZEN = "not responding"
         const val COLLECTED = "collected"
+        const val OFFERED = "offered"
         const val MAX_EXITS = 16
         const val MAX_TRACE = 4 * 1024 * 1024
         const val MAX_LINES = 40

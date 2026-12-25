@@ -589,6 +589,24 @@ impl From<browser_net::CertificateInfo> for CertificateInfo {
     }
 }
 
+mirror!(CheckStage <=> net::CheckStage { Dns, Tcp, Tls, Http });
+
+/// One step on the way to a site.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CheckStep {
+    pub stage: CheckStage,
+    pub ok: bool,
+    pub millis: u32,
+    /// What was found, or what went wrong.
+    pub details: String,
+}
+
+impl From<browser_net::CheckStep> for CheckStep {
+    fn from(step: browser_net::CheckStep) -> Self {
+        Self { stage: step.stage.into(), ok: step.ok, millis: step.millis, details: step.details }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Performance {
     /// From the start of the app until the first page showed something.

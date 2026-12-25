@@ -17,6 +17,7 @@ pub mod download;
 pub mod filters;
 mod log;
 pub mod policy;
+pub mod probe;
 pub mod request;
 pub mod resolver;
 mod stats;
@@ -32,13 +33,14 @@ pub use certificate::{CertificateError, CertificateInfo};
 pub use client::{HttpClient, HttpError, tls_config};
 pub use diagnostics::DiagnosticServer;
 pub use doh::{DohConfig, DohError};
-pub use download::{DownloadError, Transfer, Validator};
+pub use download::{DownloadError, Transfer, Validator, file_name};
 pub use filters::{FilterError, FilterStore, ListInfo, UpdateReport};
 pub use log::{LoggedRequest, RequestLog, RequestOutcome};
 pub use policy::{
     BlockReason, Decision, HostBlocklist, HttpsUpgrade, PolicyEngine, PrivateNetworkGuard,
     RequestPolicy,
 };
+pub use probe::{CheckStage, CheckStep};
 pub use request::{RequestInfo, ResourceKind};
 pub use resolver::{ResolveError, Resolver};
 pub use stats::PolicyStats;

@@ -1,81 +1,113 @@
 package dev.rustbrowser.engine
 
 import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.View
 import androidx.annotation.MainThread
-import dev.rustbrowser.ffi.EngineEvent
+import dev.rustbrowser.R
+import dev.rustbrowser.ffi.BrowserInterface
+import dev.rustbrowser.ffi.DohMode
+import dev.rustbrowser.ffi.EngineCall
+import dev.rustbrowser.ffi.EngineNews
+import dev.rustbrowser.ffi.EngineReply
+import dev.rustbrowser.ffi.EngineSettings
+import dev.rustbrowser.ffi.PageOptions
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.util.UUID
 import kotlin.concurrent.thread
-import org.json.JSONObject
-import org.mozilla.geckoview.AllowOrDeny
-import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate
+import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
-import org.mozilla.geckoview.WebExtension
-import org.mozilla.geckoview.WebRequestError
-import org.mozilla.geckoview.WebResponse
+import org.mozilla.geckoview.StorageController.ClearFlags
 
 /**
- * GeckoView, with one page at a time.
+ * GeckoView, with a session for every tab that has a page.
  *
  * Its runtime can only start once in a process, so there is one of these for the whole
- * app. The constructor throws if that fails.
+ * app. The constructor throws if that fails. Everything happens on the main thread, apart
+ * from [execute], which hands over to it.
  */
 @MainThread
-class GeckoEngine(private val context: Context, private val listener: EngineListener) : EnginePort {
+class GeckoEngine(private val context: Context, private val host: EngineHost) : Engine {
+    private val main = Handler(Looper.getMainLooper())
     private val runtime = GeckoRuntime.create(
         context,
         GeckoRuntimeSettings.Builder()
-            // The phone's own DNS. Mode 2 (first, with fallback) would do too, but never
-            // mode 3 (only): then a network that blocks the DNS server blocks every page.
+            // The phone's own DNS, until the settings say something else.
             .trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+            .contentBlocking(
+                ContentBlocking.Settings.Builder()
+                    // Every site gets its own set of cookies from the others it includes.
+                    .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+                    .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+                    .build(),
+            )
             .aboutConfigEnabled(false)
             .consoleOutput(false)
             .build(),
     )
-    private var session = newSession()
+    private var core: BrowserInterface? = null
+    private var extension: PageExtension? = null
+    private val bodies = Bodies()
+    private val pages = HashMap<ULong, Page>()
+    private val prompts = PagePrompts(context, ::news, host, ::forget)
+    private val documents = File(context.filesDir, "documents")
+
     private var view: GeckoView? = null
     private var visible = false
+    private var active: ULong? = null
+
+    /** What came before [connect]. */
+    private val early = ArrayDeque<EngineCall>()
+
+    /** Loads that wait for the extension. Null once it is there, or is not coming. */
+    private var held: MutableList<() -> Unit>? = mutableListOf()
+
+    /** What the user chose for pages. Null for the phone's own setting. */
+    private var dark: Boolean? = null
+
+    /** How many pictures are being taken of the page on screen, which has to stay there. */
+    private var captures = 0
 
     init {
-        runtime.delegate = GeckoRuntime.Delegate { listener.onEngineLost("The engine shut down") }
-        observeRequests()
+        runtime.delegate = GeckoRuntime.Delegate { host.onEngineLost("The engine shut down") }
+        // Left behind when Android ended the app.
+        documents.deleteRecursively()
+        forgetPermissions()
     }
 
-    override fun load(url: String) {
-        // A page that crashed leaves a closed session behind, which can be used again.
-        if (!session.isOpen) open(session)
-        session.load(GeckoSession.Loader().uri(url))
+    override fun connect(core: BrowserInterface) {
+        this.core = core
+        extension = PageExtension(runtime, core, { pages.values }, host, ::releaseLoads).also { it.install() }
+        main.postDelayed(::releaseLoads, EXTENSION_PATIENCE)
+        while (true) run(early.removeFirstOrNull() ?: break)
     }
 
-    override fun stop() = session.stop()
-
-    override fun goBack() = session.goBack()
-
-    override fun reset() {
-        val old = session
-        view?.releaseSession()
-        session = newSession()
-        session.setActive(visible)
-        view?.setSession(session)
-        old.close()
+    private fun releaseLoads() {
+        val loads = held ?: return
+        held = null
+        loads.forEach { it() }
     }
 
-    override fun exitFullScreen() = session.exitFullScreen()
-
-    override fun setVisible(visible: Boolean) {
-        this.visible = visible
-        if (session.isOpen) session.setActive(visible)
-    }
+    // --- The view ---
 
     override fun createView(context: Context): View {
         view?.releaseSession()
         return GeckoView(context).also {
-            it.setSession(session)
             view = it
+            show(active)
         }
     }
 
@@ -86,146 +118,361 @@ class GeckoEngine(private val context: Context, private val listener: EngineList
         }
     }
 
-    private fun newSession() = GeckoSession().also { session ->
-        val events = SessionEvents()
-        session.progressDelegate = events
-        session.navigationDelegate = events
-        session.contentDelegate = events
-        session.promptDelegate = events
-        open(session)
+    override fun exitFullScreen() {
+        active?.let(pages::get)?.session?.exitFullScreen()
     }
 
-    private fun open(session: GeckoSession) {
-        session.open(runtime)
-        session.setActive(visible)
-    }
-
-    /** Installs the extension that reports HTTP answers. Pages load without it as well. */
-    private fun observeRequests() {
-        val messages = object : WebExtension.MessageDelegate {
-            override fun onMessage(app: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
-                if (message is JSONObject) report(message)
-                return GeckoResult.fromValue("received")
-            }
-        }
-        runtime.webExtensionController.ensureBuiltIn("resource://android/assets/observer/", "observer@rustbrowser.dev")
-            .accept(
-                { extension -> extension?.setMessageDelegate(messages, "browser") },
-                { error -> Log.w(TAG, "HTTP answers will be missing from error reports", error) },
-            )
-    }
-
-    private fun report(message: JSONObject) {
-        val server = message.optString("server").takeIf { it.isNotEmpty() && it != "null" }
-        val error = message.optString("error")
-        if (error.isNotEmpty()) {
-            listener.onEvent(EngineEvent.RequestFailed(error))
-        } else {
-            val status = message.optInt("status")
-            if (status in 100..999) listener.onEvent(EngineEvent.Response(status.toUShort(), server))
+    private fun show(tab: ULong?) {
+        active = tab
+        // The picture of the page before would be of nothing.
+        if (captures > 0) return
+        val session = tab?.let(pages::get)?.session
+        pages.values.forEach { page -> setActive(page, visible && page.session === session) }
+        val view = view ?: return
+        if (view.session === session) return
+        view.releaseSession()
+        if (session != null) {
+            // Otherwise the page before stays visible until this one draws.
+            view.coverUntilFirstPaint(if (isDark()) Color.BLACK else Color.WHITE)
+            view.setSession(session)
         }
     }
 
-    /** Passes on what happens in a session, as long as it is the current one. */
-    private inner class SessionEvents :
-        GeckoSession.ProgressDelegate,
-        GeckoSession.NavigationDelegate,
-        GeckoSession.ContentDelegate,
-        GeckoSession.PromptDelegate {
+    private fun setActive(page: Page, active: Boolean) {
+        if (page.active == active) return
+        page.active = active
+        page.session.setActive(active)
+    }
 
-        private fun send(from: GeckoSession, event: EngineEvent) {
-            if (from === session) listener.onEvent(event)
+    // --- Calls from Rust ---
+
+    override fun execute(call: EngineCall) {
+        main.post { if (core == null) early += call else run(call) }
+    }
+
+    private fun run(call: EngineCall) {
+        try {
+            carryOut(call)
+        } catch (error: Exception) {
+            Log.e(TAG, "The engine could not do what it was asked for", error)
+            requestOf(call)?.let { reply(it, EngineReply.Failed(error.message ?: error.toString())) }
+            host.onMessage(Message.Resource(R.string.contained_fault))
         }
+    }
 
-        override fun onPageStart(session: GeckoSession, url: String) = send(session, EngineEvent.Started(url))
+    private fun requestOf(call: EngineCall): ULong? = when (call) {
+        is EngineCall.ReadPage -> call.request
+        is EngineCall.Thumbnail -> call.request
+        is EngineCall.Cookies -> call.request
+        is EngineCall.SaveBody -> call.request
+        is EngineCall.ClearBrowsingData -> call.request
+        else -> null
+    }
 
-        override fun onProgressChange(session: GeckoSession, progress: Int) =
-            send(session, EngineEvent.Progress(progress.coerceIn(0, 100).toUByte()))
-
-        override fun onPageStop(session: GeckoSession, success: Boolean) = send(session, EngineEvent.Ended(success))
-
-        override fun onSecurityChange(
-            session: GeckoSession,
-            securityInfo: GeckoSession.ProgressDelegate.SecurityInformation,
-        ) = send(session, EngineEvent.Security(securityInfo.isSecure))
-
-        override fun onLocationChange(
-            session: GeckoSession,
-            url: String?,
-            perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
-            hasUserGesture: Boolean,
-        ) {
-            if (url != null) send(session, EngineEvent.Location(url))
-        }
-
-        override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) =
-            send(session, EngineEvent.CanGoBack(canGoBack))
-
-        override fun onLoadRequest(
-            session: GeckoSession,
-            request: GeckoSession.NavigationDelegate.LoadRequest,
-        ): GeckoResult<AllowOrDeny>? {
-            val scheme = request.uri.substringBefore(':').lowercase()
-            if (scheme !in SCHEMES) {
-                listener.onForeignLink(scheme)
-                return GeckoResult.deny()
+    private fun carryOut(call: EngineCall) {
+        when (call) {
+            is EngineCall.Configure -> configure(call.settings)
+            is EngineCall.SetVisible -> {
+                visible = call.visible
+                show(active)
             }
-            if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
-                // There is only one page so far, so links to new windows open in it.
-                session.loadUri(request.uri)
-                return GeckoResult.deny()
+            is EngineCall.Load -> load(call.tab, call.url, call.options)
+            is EngineCall.Reload -> pages[call.tab]?.session?.reload()
+            is EngineCall.Stop -> pages[call.tab]?.let { page ->
+                // It may not even have begun.
+                page.expected = null
+                page.session.stop()
             }
-            return GeckoResult.allow()
-        }
-
-        override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
-            if (uri.isNotEmpty() && uri != "about:blank") session.loadUri(uri)
-            return null
-        }
-
-        /** Returning nothing keeps the engine from showing an error page of its own. */
-        override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
-            val known = EngineError.of(error.code)
-            send(session, EngineEvent.Failed(uri, known.error, known.name))
-            return null
-        }
-
-        override fun onTitleChange(session: GeckoSession, title: String?) = send(session, EngineEvent.Title(title))
-
-        override fun onFirstContentfulPaint(session: GeckoSession) = send(session, EngineEvent.Painted)
-
-        override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) = listener.onFullScreen(fullScreen)
-
-        override fun onCrash(session: GeckoSession) = send(session, EngineEvent.Crashed)
-
-        override fun onKill(session: GeckoSession) = send(session, EngineEvent.Killed)
-
-        override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-            // Closing may wait for the network.
-            thread { runCatching { response.body?.close() } }
-            send(session, EngineEvent.Download)
-        }
-
-        override fun onFilePrompt(
-            session: GeckoSession,
-            prompt: GeckoSession.PromptDelegate.FilePrompt,
-        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
-            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-            val request = FileRequest(
-                mimeTypes = prompt.mimeTypes.orEmpty().toList(),
-                multiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE,
-            ) { files: List<Uri> ->
-                result.complete(if (files.isEmpty()) prompt.dismiss() else prompt.confirm(context, files.toTypedArray()))
+            is EngineCall.GoBack -> pages[call.tab]?.session?.goBack()
+            is EngineCall.GoForward -> pages[call.tab]?.session?.goForward()
+            is EngineCall.GoTo -> pages[call.tab]?.session?.gotoHistoryIndex(call.index.toInt())
+            is EngineCall.ActivateTab -> show(call.tab)
+            is EngineCall.CloseTab -> close(call.tab)
+            is EngineCall.AnswerPrompt -> prompts.answer(call.id, call.answer)
+            is EngineCall.SetZoom -> pages[call.tab]?.let { page ->
+                page.zoom = call.zoom
+                extension?.zoom(page)
             }
-            listener.onFilePicker(request)
-            return result
+            is EngineCall.SetDesktopMode -> pages[call.tab]?.let { setDesktop(it, call.enabled) }
+            is EngineCall.Find -> find(call.text)
+            is EngineCall.FindNext -> find(null, if (call.forward) 0 else GeckoSession.FINDER_FIND_BACKWARDS)
+            is EngineCall.ReadPage -> read(call.request)
+            is EngineCall.ShowReader -> pages[call.tab]?.let { showDocument(it, call.html, replace = true) }
+            is EngineCall.ShowSaved -> showDocument(prepare(call.tab, call.options), call.html, call.options.replace)
+            is EngineCall.Thumbnail -> capture(call.request, call.maxWidth.toInt())
+            is EngineCall.Cookies -> cookies(call)
+            is EngineCall.SaveBody -> save(call)
+            is EngineCall.DropBody -> bodies.drop(call.body)
+            is EngineCall.ClearBrowsingData -> clear(call)
+            // Gecko forgets them itself together with the last private session.
+            EngineCall.ClearPrivateData -> Unit
+        }
+    }
+
+    private fun isDark() = dark
+        ?: (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+
+    private fun configure(settings: EngineSettings) {
+        runtime.settings.setGlobalPrivacyControl(settings.globalPrivacyControl)
+        if (settings.dohMode != DohMode.OFF) runtime.settings.setTrustedRecursiveResolverUri(settings.dohEndpoint)
+        runtime.settings.setTrustedRecursiveResolverMode(
+            when (settings.dohMode) {
+                DohMode.OFF -> GeckoRuntimeSettings.TRR_MODE_OFF
+                DohMode.OPPORTUNISTIC -> GeckoRuntimeSettings.TRR_MODE_FIRST
+                // Only ever because the user chose it.
+                DohMode.STRICT -> GeckoRuntimeSettings.TRR_MODE_ONLY
+            },
+        )
+        runtime.settings.setPreferredColorScheme(
+            when (settings.dark) {
+                null -> GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+                true -> GeckoRuntimeSettings.COLOR_SCHEME_DARK
+                false -> GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+            },
+        )
+        dark = settings.dark
+        extension?.console = settings.console
+    }
+
+    // --- Pages ---
+
+    private fun load(tab: ULong, url: String, options: PageOptions) {
+        val page = prepare(tab, options)
+        page.expected = url
+        val state = page.state
+        val load = {
+            // The user may have closed the tab, or asked for something else meanwhile.
+            if (pages[tab] === page && page.expected == url) {
+                if (state != null && state.getOrNull(state.currentIndex)?.uri == url) {
+                    // The page crashed. This also brings back the pages before it.
+                    page.session.restoreState(state)
+                } else {
+                    val flags =
+                        if (options.replace) GeckoSession.LOAD_FLAGS_REPLACE_HISTORY else GeckoSession.LOAD_FLAGS_NONE
+                    page.session.load(GeckoSession.Loader().uri(url).flags(flags))
+                }
+                page.state = null
+            }
+        }
+        held?.add(load) ?: load()
+    }
+
+    /** The page of a tab, ready to load something: a new one, or one that crashed, is opened. */
+    private fun prepare(tab: ULong, options: PageOptions): Page {
+        val page = pages[tab] ?: adopt(tab, options.private)
+        page.zoom = options.zoom
+        setDesktop(page, options.desktop)
+        if (!page.session.isOpen) {
+            page.session.open(runtime)
+            page.active = null
+            setActive(page, visible && active == tab)
+        }
+        if (active == tab) show(tab)
+        return page
+    }
+
+    /** Makes the session for a tab without opening it. */
+    private fun adopt(tab: ULong, private: Boolean): Page {
+        val settings = GeckoSessionSettings.Builder()
+            .usePrivateMode(private)
+            // Videos do not go on where nobody sees them.
+            .suspendMediaWhenInactive(true)
+            .build()
+        val page = Page(tab, private, GeckoSession(settings))
+        val events = PageEvents(page, ::news, bodies, prompts, host, ::openPopup)
+        page.session.progressDelegate = events
+        page.session.navigationDelegate = events
+        page.session.contentDelegate = events
+        page.session.historyDelegate = events
+        page.session.promptDelegate = prompts.of(page)
+        page.session.permissionDelegate = prompts.permissionsOf(page)
+        extension?.watch(page)
+        pages[tab] = page
+        return page
+    }
+
+    /** A page opens a new tab. Gecko opens the session itself and loads the address. */
+    private fun openPopup(opener: Page, url: String): GeckoSession? {
+        val tab = core?.nextTabId() ?: return null
+        val popup = adopt(tab, opener.private)
+        val address = url.takeUnless { it.isEmpty() || it == "about:blank" }
+        popup.expected = address
+        news(EngineNews.PopupOpened(tab, opener.tab, address))
+        return popup.session
+    }
+
+    private fun setDesktop(page: Page, enabled: Boolean) {
+        page.session.settings.userAgentMode =
+            if (enabled) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        page.session.settings.viewportMode =
+            if (enabled) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+    }
+
+    private fun close(tab: ULong) {
+        val page = pages.remove(tab) ?: return
+        page.document?.delete()
+        prompts.left(page)
+        prompts.drop(page)
+        if (view?.session === page.session) view?.releaseSession()
+        page.session.close()
+    }
+
+    /** Shows HTML that the app wrote. Its file is not called by the address of the page. */
+    private fun showDocument(page: Page, html: String, replace: Boolean) {
+        documents.mkdirs()
+        val file = File(documents, "${UUID.randomUUID()}.html")
+        thread(name = "document") {
+            val written = runCatching { file.writeText(html) }.isSuccess
+            main.post {
+                if (!written) return@post host.onMessage(Message.Resource(R.string.contained_fault))
+                if (pages[page.tab] !== page) {
+                    file.delete()
+                    return@post
+                }
+                page.document?.delete()
+                page.document = file
+                page.expected = null
+                val flags = if (replace) GeckoSession.LOAD_FLAGS_REPLACE_HISTORY else GeckoSession.LOAD_FLAGS_NONE
+                page.session.load(GeckoSession.Loader().uri(Uri.fromFile(file)).flags(flags))
+            }
+        }
+    }
+
+    // --- Questions about the page on screen ---
+
+    private fun activePage(): Page? = active?.let(pages::get)
+
+    private fun read(request: ULong) {
+        val page = activePage()
+        val extension = extension
+        if (page == null || extension == null) return reply(request, EngineReply.Failed("There is no page"))
+        extension.read(page) { html ->
+            reply(request, html?.let(EngineReply::Text) ?: EngineReply.Failed("This page cannot be read"))
+        }
+    }
+
+    private fun cookies(call: EngineCall.Cookies) {
+        val extension = extension ?: return reply(call.request, EngineReply.Done)
+        extension.cookies(call.url, call.private) { value ->
+            reply(call.request, if (value.isNullOrEmpty()) EngineReply.Done else EngineReply.Text(value))
+        }
+    }
+
+    private fun find(text: String?, flags: Int = 0) {
+        val page = activePage() ?: return
+        if (text != null && text.isEmpty()) return page.session.finder.clear()
+        page.session.finder.displayFlags = GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL
+        page.session.finder.find(text, flags).accept(
+            { result ->
+                if (result != null) {
+                    news(EngineNews.FindResult(page.tab, result.current.coerceAtLeast(0).toUInt(), result.total.coerceAtLeast(0).toUInt()))
+                }
+            },
+            { error -> Log.w(TAG, "The search in the page failed", error) },
+        )
+    }
+
+    private fun capture(request: ULong, maxWidth: Int) {
+        val view = view
+        if (view == null || view.session == null || view.session !== activePage()?.session || view.width == 0) {
+            return reply(request, EngineReply.Failed("The page is not on screen"))
+        }
+        var over = false
+        val done = {
+            if (!over) {
+                over = true
+                captures--
+                if (captures == 0) show(active)
+            }
+        }
+        captures++
+        // The next page must not wait long for the picture of this one.
+        main.postDelayed(done, CAPTURE_PATIENCE)
+        view.capturePixels().accept(
+            { bitmap ->
+                done()
+                if (bitmap == null) {
+                    reply(request, EngineReply.Failed("There is no picture"))
+                } else {
+                    thread(name = "thumbnail") { reply(request, encode(bitmap, maxWidth)) }
+                }
+            },
+            { error ->
+                done()
+                reply(request, EngineReply.Failed(error?.message ?: "There is no picture"))
+            },
+        )
+    }
+
+    private fun encode(bitmap: Bitmap, maxWidth: Int): EngineReply = try {
+        val width = minOf(maxWidth, bitmap.width)
+        val small = Bitmap.createScaledBitmap(bitmap, width, (bitmap.height * width / bitmap.width).coerceAtLeast(1), true)
+        val bytes = ByteArrayOutputStream()
+        small.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, bytes)
+        EngineReply.Bytes(bytes.toByteArray())
+    } catch (error: Exception) {
+        EngineReply.Failed(error.message ?: error.toString())
+    }
+
+    private fun save(call: EngineCall.SaveBody) = bodies.save(
+        call.body, call.path,
+        onProgress = { bytes -> news(EngineNews.Received(call.body, bytes)) },
+        onDone = { result ->
+            val reply = result.fold(EngineReply::Size) { error ->
+                if (error !is IOException) Log.w(TAG, "A download failed", error)
+                EngineReply.Failed(error.message ?: "The connection was cut off")
+            }
+            reply(call.request, reply)
+        },
+    )
+
+    // --- Stored data ---
+
+    private fun clear(call: EngineCall.ClearBrowsingData) {
+        val sites = if (call.sites) ClearFlags.SITE_DATA or ClearFlags.AUTH_SESSIONS else 0L
+        val cache = if (call.cache) ClearFlags.ALL_CACHES else 0L
+        val flags = sites or cache
+        if (flags == 0L) return reply(call.request, EngineReply.Done)
+        runtime.storageController.clearData(flags).accept(
+            { reply(call.request, EngineReply.Done) },
+            { error -> reply(call.request, EngineReply.Failed(error?.message ?: "The data could not be deleted")) },
+        )
+    }
+
+    /** Rust remembers what a site may do. Gecko would do so as well, and disagree some day. */
+    private fun forgetPermissions() {
+        runtime.storageController.allPermissions.accept(
+            { all -> all.orEmpty().filter { it.permission == PermissionDelegate.PERMISSION_GEOLOCATION }.forEach(::forget) },
+            { error -> Log.w(TAG, "The permissions could not be read", error) },
+        )
+    }
+
+    private fun forget(permission: PermissionDelegate.ContentPermission) =
+        runtime.storageController.setPermission(permission, PermissionDelegate.ContentPermission.VALUE_PROMPT)
+
+    // --- Reports to Rust ---
+
+    /** From any thread. */
+    private fun reply(request: ULong, reply: EngineReply) = contained { core?.engineReplied(request, reply) }
+
+    /** From any thread. */
+    private fun news(news: EngineNews) = contained { core?.engineNews(news) }
+
+    private fun contained(action: () -> Unit) {
+        try {
+            action()
+        } catch (error: Exception) {
+            Log.e(TAG, "Rust did not take in what the engine reported", error)
+            host.onMessage(Message.Resource(R.string.contained_fault))
         }
     }
 
     private companion object {
         const val TAG = "RustBrowser"
+        const val JPEG_QUALITY = 80
 
-        /** Everything else belongs to other apps or to the engine itself. */
-        val SCHEMES = setOf("http", "https", "about", "data", "blob", "javascript")
+        // In milliseconds.
+        const val EXTENSION_PATIENCE = 3_000L
+        const val CAPTURE_PATIENCE = 250L
     }
 }

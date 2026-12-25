@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -30,39 +29,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.rustbrowser.R
 import dev.rustbrowser.device.RestartActivity
-import dev.rustbrowser.engine.BrowserController
+import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.ffi.LoadError
-import dev.rustbrowser.ffi.PageView
-import dev.rustbrowser.ffi.searchAddress
-
-/** Offers the pages that this version has to prove itself with. */
-@Composable
-fun StartPage(onOpen: (String) -> Unit) = Surface(Modifier.fillMaxSize()) {
-    Column(
-        Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
-        Text(stringResource(R.string.phone_test), style = MaterialTheme.typography.titleMedium)
-        Text(stringResource(R.string.phone_test_hint))
-        for (engine in listOf("Google", "DuckDuckGo", "Brave Search")) {
-            TestCard(stringResource(R.string.test_search, engine)) { searchAddress(engine, "weather")?.let(onOpen) }
-        }
-        TestCard(stringResource(R.string.test_wikipedia)) { onOpen("https://en.wikipedia.org/") }
-        TestCard(stringResource(R.string.test_youtube)) { onOpen("https://m.youtube.com/") }
-    }
-}
-
-@Composable
-private fun TestCard(text: String, onClick: () -> Unit) =
-    Card(onClick, Modifier.fillMaxWidth()) { Text(text, Modifier.padding(16.dp)) }
+import dev.rustbrowser.ffi.TabInfo
 
 /** Covers the page that is not there and explains why. */
 @Composable
 fun ErrorPage(
-    page: PageView,
+    tab: TabInfo,
     error: LoadError,
-    browser: BrowserController,
+    engine: BrowserEngine,
     onCopy: () -> Unit,
 ) = Surface(Modifier.fillMaxSize()) {
     var details by rememberSaveable { mutableStateOf(false) }
@@ -72,23 +48,28 @@ fun ErrorPage(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(stringResource(text.title), style = MaterialTheme.typography.headlineSmall)
-        if (page.host.isNotEmpty()) Text(page.host, style = MaterialTheme.typography.titleMedium)
+        if (tab.host.isNotEmpty()) Text(tab.host, style = MaterialTheme.typography.titleMedium)
         Text(stringResource(text.hint))
-        Button(browser::reload, Modifier.fillMaxWidth()) { Text(stringResource(R.string.try_again)) }
+        if (tab.canGoInsecure) {
+            OutlinedButton({ engine.send { goInsecure() } }, Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.go_insecure))
+            }
+        }
+        Button({ engine.send { reload() } }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.try_again)) }
         OutlinedButton(onCopy, Modifier.fillMaxWidth()) { Text(stringResource(R.string.copy_error_report)) }
         TextButton({ details = !details }, Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.technical_details) + if (details) "  ▴" else "  ▾")
         }
-        if (details) ReportText(browser, page)
+        if (details) ReportText(engine, tab)
     }
 }
 
 /** Shown above a page that has been blank for too long. The load goes on. */
 @Composable
-fun SlowNotice(page: PageView, onStop: () -> Unit, onDetails: () -> Unit, modifier: Modifier) =
+fun SlowNotice(tab: TabInfo, onStop: () -> Unit, onDetails: () -> Unit, modifier: Modifier) =
     ElevatedCard(modifier.fillMaxWidth().padding(16.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.still_waiting, page.host), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.still_waiting, tab.host), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.still_waiting_hint))
             Row(Modifier.align(Alignment.End)) {
                 TextButton(onDetails) { Text(stringResource(R.string.details)) }
@@ -99,11 +80,11 @@ fun SlowNotice(page: PageView, onStop: () -> Unit, onDetails: () -> Unit, modifi
 
 /** The site shows a page of its own, but calls it an error. */
 @Composable
-fun HttpNotice(page: PageView, status: Int, onDetails: () -> Unit) =
+fun HttpNotice(tab: TabInfo, status: Int, onDetails: () -> Unit) =
     Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                stringResource(R.string.site_answered_error, page.host, status),
+                stringResource(R.string.site_answered_error, tab.host, status),
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium,
             )

@@ -1,9 +1,0 @@
-{
-  "manifest_version": 2,
-  "name": "Load observer",
-  "description": "Tells the app how servers answer requests for whole pages. Changes nothing.",
-  "version": "1.0",
-  "browser_specific_settings": { "gecko": { "id": "observer@rustbrowser.dev" } },
-  "background": { "scripts": ["background.js"] },
-  "permissions": ["webRequest", "nativeMessaging", "geckoViewAddons", "<all_urls>"]
-}

@@ -36,6 +36,11 @@ object Uploads {
         }
     }
 
+    /** What pages of an earlier run may have left. */
+    fun clear(context: Context) {
+        directory(context).deleteRecursively()
+    }
+
     /** What to show in Android's file picker. Pages also ask for things like ".pdf". */
     fun mimeTypes(wanted: List<String>): Array<String> {
         val types = wanted.filter { '/' in it }

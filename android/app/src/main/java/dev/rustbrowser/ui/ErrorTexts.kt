@@ -23,6 +23,8 @@ fun textOf(error: LoadError): ErrorText = when (error) {
     LoadError.BAD_ADDRESS -> ErrorText(R.string.error_address, R.string.error_address_hint)
     LoadError.PROXY -> ErrorText(R.string.error_proxy, R.string.error_proxy_hint)
     LoadError.UNSAFE -> ErrorText(R.string.error_unsafe, R.string.error_unsafe_hint)
+    LoadError.BLOCKED -> ErrorText(R.string.error_blocked, R.string.error_blocked_hint)
+    LoadError.INSECURE -> ErrorText(R.string.error_insecure, R.string.error_insecure_hint)
     LoadError.STOPPED -> ErrorText(R.string.error_stopped, R.string.error_stopped_hint)
     LoadError.PAGE_CRASHED -> ErrorText(R.string.error_crashed, R.string.error_crashed_hint)
     LoadError.PAGE_KILLED -> ErrorText(R.string.error_crashed, R.string.error_killed_hint)
