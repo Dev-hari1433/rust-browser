@@ -72,7 +72,7 @@ class App {
                 return device.wait(Until.findObject(what), maxOf(0, end - SystemClock.uptimeMillis()))
             } catch (error: NullPointerException) {
                 // Android 8 has a fault of its own when a page changes while it is being read.
-                if (SystemClock.uptimeMillis() > end) throw error
+                if (SystemClock.uptimeMillis() > end + 5_000) throw error
                 SystemClock.sleep(200)
             }
         }
@@ -227,8 +227,11 @@ class App {
 
     /** Android explains once how to leave the full screen, and Back is for that at first. */
     fun closeFullScreenHint() {
-        find(By.text("Got it"), 4_000)?.click()
-        SystemClock.sleep(1_000)
+        SystemClock.sleep(2_000)
+        waitUntil("the app is in front") {
+            if (find(By.text("Got it"), 0) != null) tap("Got it")
+            shell("dumpsys window").lineSequence().any { "mCurrentFocus=" in it && "$APP.MainActivity" in it }
+        }
     }
 
     /** Pastes into the field with the cursor, like Ctrl+V on a keyboard. */
@@ -243,8 +246,8 @@ class App {
 
     /** What Android has on the screen for the app, and how large. */
     fun surfaces(): String = (shell("dumpsys SurfaceFlinger").lineSequence().filter { line ->
-        ("SurfaceView[" in line || "GeckoSurface" in line || "[BBQ]" in line) && line.length < 400
-    }.take(60) + shell("dumpsys activity top").lineSequence().filter { "GeckoView" in it || "SurfaceView" in it })
+        ("SurfaceView[" in line || "displayFrame" in line || "crop=" in line) && line.length < 400
+    }.take(90) + shell("dumpsys activity top").lineSequence().filter { "GeckoView" in it || "SurfaceView" in it })
         .joinToString("\n") { it.trim() }
 
     /** The app on top, by its package name. */
@@ -254,7 +257,8 @@ class App {
         val uid = Regex("userId=(\\d+)|uid:(\\d+)").find(shell("cmd package list packages -U $APP"))
             ?.groupValues?.drop(1)?.first(String::isNotEmpty) ?: error("The app has no user id")
         return shell("dumpsys audio").lineSequence().any { line ->
-            "AudioPlaybackConfiguration" in line && "u/pid:$uid/" in line && "state:started" in line
+            // Android 8 words the rest of the line differently.
+            "u/pid:$uid/" in line && "state:started" in line
         }
     }
 
@@ -279,7 +283,7 @@ class App {
         SystemClock.sleep(500)
         val field = see(ADDRESS_FIELD)
         field.text = text
-        waitUntil("the address is typed") { find(ADDRESS_FIELD, 0)?.text == text }
+        waitUntil("the address is typed") { find(ADDRESS_FIELD, 0)?.let(::textOf) == text }
         go()
         seeNoMore(ADDRESS_FIELD)
     }

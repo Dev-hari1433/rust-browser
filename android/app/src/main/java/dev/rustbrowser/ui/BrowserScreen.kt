@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -47,7 +48,9 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -194,7 +197,7 @@ fun BrowserScreen(engine: BrowserEngine) {
                     }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         // Stays while something covers it, because a new surface takes time.
-                        pages?.let { PageView(it, engine) { view -> page = view } }
+                        pages?.let { PageView(it, engine, typing = draft != null) { view -> page = view } }
                         val error = tab?.error
                         when {
                             // The suggestions cover it.
@@ -339,16 +342,40 @@ private fun HidePrivateTabs(private: Boolean) {
 
 /** Where the engine draws the page of the active tab. */
 @Composable
-private fun PageView(pages: Engine, engine: BrowserEngine, onView: (View?) -> Unit) = AndroidView(
+private fun PageView(pages: Engine, engine: BrowserEngine, typing: Boolean, onView: (View?) -> Unit) = AndroidView(
     factory = { context -> engine.createView(context, pages).also(onView) },
     // Before Android 10, a SurfaceView makes everything transparent that it is not kept
     // from, including the toolbar.
-    modifier = Modifier.fillMaxSize().clipToBounds(),
+    modifier = Modifier.fillMaxSize().clipToBounds().keepSize(typing),
     onRelease = {
         onView(null)
         pages.releaseView(it)
     },
 )
+
+/**
+ * Lets the page keep its size while the user types an address, until the keyboard is gone. The
+ * suggestions cover the page then. If its surface became smaller and at once larger again,
+ * Android could go on showing only the smaller part of it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Modifier.keepSize(typing: Boolean): Modifier {
+    val keyboard = WindowInsets.imeAnimationTarget
+    val kept = remember { KeptSize() }
+    return layout { measurable, room ->
+        if (typing) kept.keep = true else if (keyboard.getBottom(this) == 0) kept.keep = false
+        // Turning the phone gives the page another size in any case.
+        if (!kept.keep || kept.size.width != room.maxWidth) kept.size = IntSize(room.maxWidth, room.maxHeight)
+        val page = measurable.measure(Constraints.fixed(kept.size.width, kept.size.height))
+        layout(room.maxWidth, room.maxHeight) { page.place(0, 0) }
+    }
+}
+
+private class KeptSize {
+    var keep = false
+    var size = IntSize.Zero
+}
 
 /** Hides Android's own bars while a video covers the screen. */
 @Composable

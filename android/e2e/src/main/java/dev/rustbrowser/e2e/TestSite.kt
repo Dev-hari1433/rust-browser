@@ -90,7 +90,7 @@ class TestSite : Closeable {
              let last;
              setInterval(() => {
                const size = '$title:' + innerWidth + 'x' + innerHeight + ',' + Math.round(visualViewport.height);
-               if (size != last) fetch('/size?' + (last = size));
+               if (size != last) fetch('/room?' + (last = size));
              }, 500)
            </script>""",
     )
@@ -124,7 +124,7 @@ class TestSite : Closeable {
                 said += URLDecoder.decode(request.target.substringAfter('?').replace("+", "%2B"), "UTF-8")
                 Answer("")
             }
-            request.path == "/size" -> {
+            request.path == "/room" -> {
                 sizes += request.target.substringAfter('?')
                 Answer("")
             }

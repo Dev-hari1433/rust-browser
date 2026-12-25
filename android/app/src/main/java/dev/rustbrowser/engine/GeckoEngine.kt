@@ -112,7 +112,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
 
     override fun createView(context: Context): View {
         view?.releaseSession()
-        return GeckoView(context).also {
+        return PageView(context).also {
             view = it
             it.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                 if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) redrawSoon()

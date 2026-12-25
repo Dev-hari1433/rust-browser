@@ -179,7 +179,7 @@ class LibraryTest : FeatureTest() {
 
         app.menu("Add to home screen")
         // Every Android version words this differently.
-        app.tap(By.text(Pattern.compile("(?i)add automatically|add to home screen|add")))
+        app.tap(By.clazz("android.widget.Button").text(Pattern.compile("(?i)add automatically|add to home screen|add")))
         app.waitUntil("Android knows the icon") { "Worth sharing" in app.shell("dumpsys shortcut") && site.url("/share") in app.shell("dumpsys shortcut") }
         app.screenshot("home-screen")
     }

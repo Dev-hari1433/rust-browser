@@ -53,7 +53,7 @@ class PagesTest : FeatureTest() {
                <button>Send it</button></form>
                <script>word.onfocus = () => say('focused')</script>""",
         )
-        site.on("/sent") { Answer(site.html("Sent", "#fff", "<h1>Got ${it.method} ${it.body}</h1>")) }
+        site.on("/sent") { Answer(site.html("Sent", "#0f0", "<h1>Got ${it.method} ${it.body}</h1>")) }
         open("/form", "Form")
         app.tap(By.pkg(APP).clazz("android.widget.EditText"))
         site.waitForWords("focused")
@@ -62,6 +62,8 @@ class PagesTest : FeatureTest() {
         app.screenshot("keyboard")
         app.device.pressEnter()
         app.seeInPage("Got POST word=lighthouse")
+        // Also where the keyboard was.
+        app.waitForColor(GREEN, y = 0.75f)
 
         // Sending an order twice must not happen by accident.
         app.tap(By.desc("Reload"))
