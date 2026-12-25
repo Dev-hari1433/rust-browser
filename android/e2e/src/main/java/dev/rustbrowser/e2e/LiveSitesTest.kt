@@ -24,9 +24,9 @@ class LiveSitesTest {
         Site("https://example.com", "Example Domain", "example.com"),
         Site("en.wikipedia.org", "Wikipedia", "wikipedia.org"),
         // Typed words go to the default search engine. The results name the weather in
-        // links, the search box alone does not count.
-        Site("weather", "forecast|°[CF]", "duckduckgo.com"),
-        Site("https://www.google.com/search?q=weather", "forecast|°[CF]", "google.com"),
+        // links or show temperatures, the search box alone does not count.
+        Site("weather", WEATHER, "duckduckgo.com"),
+        Site("https://www.google.com/search?q=weather", WEATHER, "google.com"),
         // Brave's page gives screen readers its title only, although it shows everything.
         // So the picture has to be full of content, see `App.isMostlyEmpty`.
         Site("https://search.brave.com/search?q=weather", "weather - Brave Search", "search.brave.com"),
@@ -38,7 +38,8 @@ class LiveSitesTest {
     @After
     fun reconnect() = app.setAirplaneMode(false)
 
-    private fun load(site: Site) = app.load(site.typed, Regex(site.expected, RegexOption.IGNORE_CASE), site.host)
+    private fun load(site: Site, picture: String = "load") =
+        app.load(site.typed, Regex(site.expected, RegexOption.IGNORE_CASE), site.host, "$picture-${site.host}")
 
     @Test
     fun a_realSitesLoad() {
@@ -47,7 +48,7 @@ class LiveSitesTest {
             load(site).let { first ->
                 if (first is Outcome.Failed) {
                     Log.w("E2E", "RETRY ${site.host}: ${first.reason}")
-                    load(site)
+                    load(site, "again")
                 } else {
                     first
                 }
@@ -73,12 +74,17 @@ class LiveSitesTest {
                 "?" in site.typed -> "&fresh=${System.nanoTime()}"
                 else -> "/?fresh=${System.nanoTime()}"
             }
-            val outcome = load(Site(fresh, site.expected, site.host))
+            val outcome = load(Site(fresh, site.expected, site.host), "offline")
             Log.i("E2E", "RESULT offline ${site.host}: $outcome")
             assertEquals(site.host, Outcome.Failed("LoadError Offline"), outcome)
             assertTrue(app.device.hasObject(By.text("You are offline")))
         }
         app.setAirplaneMode(false)
-        assertEquals(Outcome.Loaded, load(sites.first()))
+        assertEquals(Outcome.Loaded, load(sites.first(), "online-again"))
+    }
+
+    private companion object {
+        /** Degrees are often a text of their own, apart from the number. */
+        const val WEATHER = """forecast|\d\s*°"""
     }
 }

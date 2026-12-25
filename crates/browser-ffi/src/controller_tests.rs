@@ -361,7 +361,7 @@ fn failed_pages_say_why_and_lead_back() {
     assert!(!tab.can_go_insecure);
 
     fixture.send(Input::Back);
-    fixture.expect_commands(&["load tab-1 https://a.test/"]);
+    fixture.expect_commands(&["load tab-1 https://a.test/ replace"]);
     fixture.arrive(1, "https://a.test/");
     let tab = fixture.wait_for_tab(|tab| tab.error.is_none() && tab.state == LoadState::Complete);
     assert_eq!(tab.url.as_deref(), Some("https://a.test/"));

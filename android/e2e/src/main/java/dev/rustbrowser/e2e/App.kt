@@ -231,10 +231,9 @@ class App {
         SystemClock.sleep(1_000)
     }
 
-    /** Pastes into the field with the cursor, like the menu for that does. */
-    fun paste() = waitUntil("something can be pasted") {
-        instrumentation.uiAutomation.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?.performAction(AccessibilityNodeInfo.ACTION_PASTE) == true
+    /** Pastes into the field with the cursor, like Ctrl+V on a keyboard. */
+    fun paste() {
+        device.pressKeyCode(KeyEvent.KEYCODE_V, KeyEvent.META_CTRL_ON)
     }
 
     /** What the app and the engine wrote to Android's log lately. */
@@ -307,22 +306,22 @@ class App {
      * that this site is known to show, and the picture on the screen. A page gets 75
      * seconds to meet all of it.
      */
-    fun load(typed: String, expected: Regex, host: String): Outcome {
+    fun load(typed: String, expected: Regex, host: String, picture: String = "load-$host"): Outcome {
         val begin = SystemClock.uptimeMillis()
         type(typed)
         while (true) {
             while (SystemClock.uptimeMillis() - begin < PATIENCE) {
-                // Some sites ask for the location at once.
-                if (find(By.textStartsWith("This site wants to use"), 0) != null) tap("Block")
+                refuseRequests()
                 if (expected.containsMatchIn(pageTexts()) || find(By.text("Copy error report"), 0) != null) break
                 SystemClock.sleep(500)
             }
             // Let it finish drawing.
             SystemClock.sleep(3_000)
+            refuseRequests()
             val texts = pageTexts()
-            val picture = screenshot("load-$host")
+            val shot = screenshot(picture)
             val report = report()
-            val outcome = judge(report, texts, picture, expected, host)
+            val outcome = judge(report, texts, shot, expected, host)
             val decided = outcome !is Outcome.Failed || "LoadError: none" !in report
             if (decided || SystemClock.uptimeMillis() - begin > PATIENCE) {
                 Log.i(TAG, "$typed after ${SystemClock.uptimeMillis() - begin} ms\n$report\nTEXTS ${texts.take(600)}")
@@ -373,8 +372,14 @@ class App {
         null
     }
 
+    /** Some sites ask for the location while they load. */
+    private fun refuseRequests() {
+        if (find(By.textStartsWith("This site wants to use"), 0) != null) tap("Block")
+    }
+
     /** Opens the technical details, reads them and closes them again. */
     fun report(): String {
+        refuseRequests()
         menu("Technical details of this page")
         val end = SystemClock.uptimeMillis() + 15_000
         var text = ""
@@ -423,6 +428,25 @@ class App {
             colours.size >= 8
         }
         return filled < 5
+    }
+
+    /**
+     * Has the engine start without WebGL, which it allows for the app that Android's
+     * developer settings name.
+     */
+    fun switchWebGl(on: Boolean) {
+        val config = "/data/local/tmp/$APP-geckoview-config.yaml"
+        if (on) {
+            shell("am clear-debug-app")
+            shell("rm -f $config")
+            return
+        }
+        // Commands get no quotes and no `>` here, so the text goes there as a file.
+        val file = File(instrumentation.targetContext.getExternalFilesDir(null), "engine.yaml")
+        file.writeText("prefs:\n  webgl.disabled: true\n")
+        shell("cp $file $config")
+        shell("chmod 644 $config")
+        shell("am set-debug-app --persistent $APP")
     }
 
     fun setAirplaneMode(on: Boolean) {

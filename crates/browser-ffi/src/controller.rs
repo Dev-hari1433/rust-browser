@@ -984,7 +984,7 @@ impl Running {
             Some(WayBack::DismissError) => {
                 let url = self.page(id).dismiss_error();
                 if let Some(url) = url.and_then(|url| Url::parse(&url).ok()) {
-                    self.load(id, url);
+                    self.load_as(id, url, true);
                 }
             }
             Some(WayBack::Engine) => self.send(EngineCommand::GoBack(id)),
@@ -1071,10 +1071,16 @@ impl Running {
 
     /// Loads an address, or loads it again if the tab lost its page.
     fn load(&mut self, tab: TabId, url: Url) {
+        self.load_as(tab, url, false);
+    }
+
+    /// `again` is for the page that the tab is at already, which gets no second entry in
+    /// the engine's history.
+    fn load_as(&mut self, tab: TabId, url: Url, again: bool) {
         let Some(known) = self.tab(tab) else { return };
         let same = known.url() == Some(&url);
         // A document of the app only stood in for the page.
-        let replace = known.details().reader_active || known.details().offline;
+        let replace = again || known.details().reader_active || known.details().offline;
         // Otherwise the engine has its own history.
         let lost = !known.is_live() || known.state() == TabState::Crashed;
         let state = known.engine_state().filter(|_| same && lost).map(str::to_owned);

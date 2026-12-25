@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
+import android.view.accessibility.AccessibilityEvent
 import androidx.annotation.AnyThread
 import androidx.annotation.MainThread
 import androidx.annotation.WorkerThread
@@ -160,6 +161,10 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     /** Taking a picture is the one way to have Gecko draw everything again. */
     private fun redraw() {
         val view = view ?: return
+        // What screen readers know is still from the page that was in the view before.
+        view.parent?.notifySubtreeAccessibilityStateChanged(
+            view, view, AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE,
+        )
         if (visible && captures == 0 && view.session?.isOpen == true) view.capturePixels().accept({}, {})
     }
 

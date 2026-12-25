@@ -3,6 +3,7 @@ package dev.rustbrowser.e2e
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -17,8 +18,18 @@ import org.junit.runners.MethodSorters
 class YouTubeTest {
     private val app = App()
 
+    /**
+     * YouTube draws something with WebGL. The graphics of the emulators hang in that for good,
+     * of the whole device and not just of this app, so here the engine has to do without it.
+     */
     @Before
-    fun start() = app.start()
+    fun start() {
+        app.switchWebGl(false)
+        app.start()
+    }
+
+    @After
+    fun restore() = app.switchWebGl(true)
 
     @Test
     fun a_theSiteLoads() {

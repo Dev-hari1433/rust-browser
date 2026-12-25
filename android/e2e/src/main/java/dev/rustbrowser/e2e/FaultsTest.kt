@@ -127,7 +127,7 @@ class FaultsTest : FeatureTest() {
         assertExampleLoads()
         val pid = app.pid()
         app.type("about:crash-rust")
-        assertShown(By.textContains("It keeps running"))
+        assertShown(By.textContains("You can go on using it"))
         assertExampleLoads()
         assertEquals(pid, app.pid())
         app.openSettings()
@@ -147,7 +147,8 @@ class FaultsTest : FeatureTest() {
         assertShown("The browser stopped")
         app.screenshot("browser-stopped")
         app.tap("Restart the browser")
-        assertShown(By.res("start-page"))
+        // The tabs are still there.
+        assertTrue("The page is not back: ${app.visibleTexts()}", waitFor { "Example Domain" in app.pageTexts() })
         assertTrue(app.pid().isNotEmpty())
         assertNotEquals("a new process", pid, app.pid())
         assertExampleLoads()
