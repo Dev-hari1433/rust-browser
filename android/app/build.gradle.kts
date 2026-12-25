@@ -81,6 +81,12 @@ android {
         // download. Android unpacks it when installing.
         jniLibs.useLegacyPackaging = true
     }
+    lint {
+        // Into the log of the build, because nobody downloads a report.
+        textReport = true
+        // Versions change on purpose, and all together.
+        disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi")
+    }
     testOptions {
         // Unit tests may log.
         unitTests.isReturnDefaultValues = true

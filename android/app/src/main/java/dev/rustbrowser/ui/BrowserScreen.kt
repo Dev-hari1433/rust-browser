@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.viewinterop.AndroidView
@@ -50,6 +51,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun BrowserScreen(browser: BrowserController) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
     val page by browser.page.collectAsStateWithLifecycle()
@@ -67,11 +69,11 @@ fun BrowserScreen(browser: BrowserController) {
         return
     }
     BackHandler { if (!browser.back()) activity?.moveTaskToBack(true) }
-    LaunchedEffect(browser) {
+    LaunchedEffect(browser, resources) {
         browser.messages.collect { message ->
             val text = when (message) {
                 is Message.Resource ->
-                    message.argument?.let { context.getString(message.id, it) } ?: context.getString(message.id)
+                    message.argument?.let { resources.getString(message.id, it) } ?: resources.getString(message.id)
                 is Message.Text -> message.text
             }
             // The latest message counts, so it does not wait for the ones before.
