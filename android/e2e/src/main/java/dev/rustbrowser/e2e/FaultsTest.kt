@@ -11,18 +11,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /** Everything that goes wrong has to be visible, explained and survivable. */
 @RunWith(AndroidJUnit4::class)
-class FaultsTest {
-    private val app = App()
-
-    @Before
-    fun start() = app.startFresh()
-
+class FaultsTest : FeatureTest() {
     private fun assertShown(text: String, timeout: Long = 40_000) = assertShown(By.text(text), timeout)
 
     private fun assertShown(what: BySelector, timeout: Long = 40_000) {
@@ -45,6 +39,7 @@ class FaultsTest {
         app.tap(By.textStartsWith("Technical details"))
         app.tap("Copy error report")
         assertShown("Copied")
+        app.waitForClipboardPreview()
         // What is on the clipboard can only be seen by pasting it.
         app.tap(App.address)
         SystemClock.sleep(500)

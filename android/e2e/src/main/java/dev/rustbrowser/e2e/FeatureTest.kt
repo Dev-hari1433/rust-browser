@@ -20,6 +20,7 @@ abstract class FeatureTest {
         override fun failed(error: Throwable, description: Description) {
             runCatching { app.screenshot("failed-${description.testClass.simpleName}-${description.methodName}") }
             Log.e("E2E", "FAILED ${description.methodName}: ${error.message}\nPAGE ${app.pageTexts().take(600)}")
+            Log.e("E2E", "REQUESTS ${site.requests.map { "${it.method} ${it.target}" }}")
             for (line in runCatching { app.log() }.getOrDefault("").lineSequence()) Log.e("E2E", "LOG $line")
         }
 

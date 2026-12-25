@@ -36,11 +36,12 @@ pub fn classify(url: &Url) -> Navigation {
         // `javascript:` runs with the rights of the page that contains the link.
         "http" | "https" | "about" | "data" | "blob" | "javascript" => return Navigation::Web,
         _ if url.as_str().len() > MAX_LINK_BYTES => return Navigation::Refused,
-        "tel" | "sms" | "smsto" | "mailto" | "geo" | "market" => None,
         "intent" => match check_intent(url) {
             Some(intent) => intent.fallback,
             None => return Navigation::Refused,
         },
+        // Payments, messengers, maps: every app may have a scheme of its own.
+        scheme if is_allowed_target(scheme) => None,
         _ => return Navigation::Refused,
     };
     let scheme = url.scheme().to_owned();
@@ -126,8 +127,23 @@ fn is_allowed_target(scheme: &str) -> bool {
         && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
     let dangerous = matches!(
         scheme.as_str(),
-        // The last three wrap another intent or address app-internal data.
-        "file" | "content" | "javascript" | "data" | "intent" | "android-app" | "android.resource"
+        // The second line wraps another intent or addresses app-internal data, and the rest
+        // belongs to browser engines.
+        "file"
+            | "content"
+            | "javascript"
+            | "data"
+            | "blob"
+            | "about"
+            | "intent"
+            | "android-app"
+            | "android.resource"
+            | "chrome"
+            | "resource"
+            | "view-source"
+            | "jar"
+            | "moz-extension"
+            | "moz-icon"
     );
     well_formed && !dangerous
 }
@@ -182,8 +198,16 @@ mod tests {
         for url in ["https://a.example/", "HTTP://a.example", "about:blank", "data:,x", "blob:x"] {
             assert_eq!(navigation(url), Navigation::Web, "{url}");
         }
-        for url in ["tel:1", "sms:1", "smsto:1", "mailto:a@b.c", "geo:1,2", "market://details?id=x"]
-        {
+        for url in [
+            "tel:1",
+            "sms:1",
+            "smsto:1",
+            "mailto:a@b.c",
+            "geo:1,2",
+            "market://details?id=x",
+            "upi://pay?pa=a@b",
+            "whatsapp://send?text=x",
+        ] {
             assert_eq!(link(url).scheme, url.split(':').next().unwrap());
         }
         for url in [
@@ -191,9 +215,10 @@ mod tests {
             "content://contacts/1",
             "chrome://settings",
             "resource://x",
-            "servo:preferences",
+            "moz-extension://x/y",
+            "view-source:https://a.example",
+            "android.resource://com.example/1",
             "android-app://com.example",
-            "whatever:1",
         ] {
             assert_eq!(navigation(url), Navigation::Refused, "{url}");
         }

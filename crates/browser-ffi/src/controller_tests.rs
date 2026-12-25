@@ -1053,3 +1053,19 @@ fn a_page_comes_back_with_its_history() {
     let saved = SessionSnapshot::load(&session_path).unwrap().unwrap();
     assert_eq!(saved.tabs[0].engine_state.as_deref(), Some("LATER"));
 }
+
+#[test]
+fn the_lock_survives_a_link_that_leads_nowhere() {
+    let fixture = Fixture::start();
+    fixture.expect_commands(&["activate tab-1", "load tab-1 https://home.test/"]);
+    fixture.arrive(1, "https://a.test/");
+    let secure = crate::types::Security::Secure;
+    fixture.wait_for_tab(|tab| tab.security == secure && !tab.loading);
+    // The engine begins, gets no page, and does not repeat what it said about the old one.
+    fixture.page(1, PageEvent::Started { url: "https://b.test/".into() });
+    fixture.wait_for_tab(|tab| tab.security != secure && tab.loading);
+    fixture.page(1, PageEvent::Ended { success: false });
+    fixture.wait_for_tab(|tab| {
+        tab.security == secure && !tab.loading && tab.url.as_deref() == Some("https://a.test/")
+    });
+}

@@ -73,7 +73,7 @@ class SettingsTest : FeatureTest() {
         // Wikipedia is still the usual one. This part needs the internet.
         app.type("lighthouse")
         app.waitUntil("Wikipedia answers", 60_000) { "Lighthouse" in app.pageTexts() && "wikipedia.org" in app.visibleTexts() }
-        app.screenshot("wikipedia-search")
+        app.waitUntil("the page is drawn") { !app.isMostlyEmpty(app.screenshot("wikipedia-search")) }
     }
 
     @Test

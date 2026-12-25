@@ -138,6 +138,7 @@ class LibraryTest : FeatureTest() {
         app.tap(By.desc("Next match"))
         app.see("3/3")
         site.waitForWords("scrolled there")
+        SystemClock.sleep(1_000)
         app.screenshot("find-in-page")
         app.fill("octopus")
         app.see("0/0")

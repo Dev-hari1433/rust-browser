@@ -1,6 +1,7 @@
 package dev.rustbrowser.engine
 
 import android.net.Uri
+import android.util.Log
 import dev.rustbrowser.ffi.EngineNews
 import dev.rustbrowser.ffi.PageEvent
 import java.io.File
@@ -24,7 +25,11 @@ class PageEvents(
     private val host: EngineHost,
     private val openPopup: (Page, String) -> GeckoSession?,
 ) : ProgressDelegate, NavigationDelegate, ContentDelegate, HistoryDelegate {
-    private fun report(event: PageEvent) = news(EngineNews.Page(page.tab, event))
+    private fun report(event: PageEvent) {
+        // Without addresses: what somebody visits is no business of the log.
+        if (event !is PageEvent.Progress) Log.i(TAG, "Tab ${page.tab}: ${event.javaClass.simpleName}")
+        news(EngineNews.Page(page.tab, event))
+    }
 
     // --- Loading ---
 
@@ -85,6 +90,10 @@ class PageEvents(
     // --- The page itself ---
 
     override fun onTitleChange(session: GeckoSession, title: String?) = report(PageEvent.Title(title))
+
+    override fun onFirstComposite(session: GeckoSession) {
+        page.drawn = true
+    }
 
     override fun onFirstContentfulPaint(session: GeckoSession) = report(PageEvent.Painted)
 
@@ -150,6 +159,8 @@ class PageEvents(
     }
 
     private companion object {
+        const val TAG = "RustBrowser"
+
         /** Everything else belongs to other apps or to the engine itself. */
         val SCHEMES = setOf("http", "https", "about", "data", "blob", "javascript")
 

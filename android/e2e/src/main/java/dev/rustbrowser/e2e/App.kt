@@ -267,10 +267,28 @@ class App {
     fun type(text: String) {
         tap(address)
         SystemClock.sleep(500)
-        val field = see(By.res("address-bar").clazz("android.widget.EditText"))
+        val field = see(ADDRESS_FIELD)
         field.text = text
-        SystemClock.sleep(300)
-        device.pressKeyCode(KeyEvent.KEYCODE_ENTER)
+        waitUntil("the address is typed") { find(ADDRESS_FIELD, 0)?.text == text }
+        go()
+        seeNoMore(ADDRESS_FIELD)
+    }
+
+    /** What the Go button of the keyboard does. The keyboard can keep a pressed Enter for itself. */
+    private fun go() {
+        if (Build.VERSION.SDK_INT < 30) {
+            device.pressKeyCode(KeyEvent.KEYCODE_ENTER)
+            return
+        }
+        waitUntil("the address bar has the cursor") {
+            instrumentation.uiAutomation.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                ?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) == true
+        }
+    }
+
+    /** Android shows what was copied over the address bar for a few seconds. */
+    fun waitForClipboardPreview() {
+        if (Build.VERSION.SDK_INT >= 33) SystemClock.sleep(8_000)
     }
 
     fun visibleTexts(): String = try {
@@ -363,8 +381,8 @@ class App {
             }
         }
         tap("Close")
-        // Until then, the dialog gets what is typed.
-        seeNoMore(By.text("Close"))
+        // Until then, the dialog gets what is typed. Pages can have a "Close" as well.
+        seeNoMore(By.textContains("Rust Browser error report"))
         SystemClock.sleep(500)
         check("Time:" in text) { "The technical details stay empty: $text" }
         return text
@@ -372,9 +390,10 @@ class App {
 
     fun screenshot(name: String): Bitmap {
         val directory = checkNotNull(instrumentation.targetContext.getExternalFilesDir("screenshots"))
-        // A busy emulator sometimes needs a second request.
+        // A busy emulator sometimes needs more than one request.
         var shot = instrumentation.uiAutomation.takeScreenshot()
-        if (shot == null) {
+        for (attempt in 1..5) {
+            if (shot != null) break
             SystemClock.sleep(2_000)
             shot = instrumentation.uiAutomation.takeScreenshot()
         }
@@ -388,7 +407,7 @@ class App {
      * Looks at the middle of the screen, away from the bars of the app and of Android:
      * content has to reach into most of eight strips.
      */
-    private fun isMostlyEmpty(picture: Bitmap): Boolean {
+    fun isMostlyEmpty(picture: Bitmap): Boolean {
         val top = picture.height / 5
         val strip = picture.height * 7 / 10 / 8
         val filled = (0 until 8).count { number ->
@@ -430,6 +449,7 @@ class App {
 
         private val LOG_TAGS = listOf("Gecko", "RustBrowser", "AndroidRuntime", "JavaScript")
 
+        private val ADDRESS_FIELD: BySelector = By.res("address-bar").clazz("android.widget.EditText")
         val address: BySelector = By.res("address-bar")
         private val PAGE: BySelector = By.pkg(APP).clazz("android.webkit.WebView")
 

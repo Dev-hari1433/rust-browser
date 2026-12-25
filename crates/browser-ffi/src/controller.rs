@@ -793,6 +793,17 @@ impl Running {
         }
         if !view.loading && is_loading {
             self.apply(tab, TabInput::LoadFinished);
+            // The engine does not repeat what it said about a page that simply stays.
+            let web = view.url.starts_with("http") && view.error.is_none();
+            let Some(details) = self.tab(tab).map(Tab::details) else { return };
+            if web
+                && details.security == Security::None
+                && !details.reader_active
+                && !details.offline
+            {
+                let security = if view.secure { Security::Secure } else { Security::Insecure };
+                let _ = self.session.set_security(tab, security);
+            }
         }
     }
 

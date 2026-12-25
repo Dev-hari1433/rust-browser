@@ -12,6 +12,9 @@ class Page(val tab: ULong, val private: Boolean, val session: GeckoSession) {
     /** Whether the engine was told that the page is on screen. Null for a new session. */
     var active: Boolean? = null
 
+    /** Whether Gecko has drawn anything since the session was opened. */
+    var drawn = false
+
     /** The address that is about to load, to recognize the page by its first request. */
     var expected: String? = null
 
@@ -37,5 +40,6 @@ class Page(val tab: ULong, val private: Boolean, val session: GeckoSession) {
     fun forgetConnection() {
         extensionTab = null
         port = null
+        drawn = false
     }
 }

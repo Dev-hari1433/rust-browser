@@ -81,6 +81,9 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     /** What the user chose for pages. Null for the phone's own setting. */
     private var dark: Boolean? = null
 
+    /** Draws the page once more, see [redraw]. */
+    private val redraws = List(REDRAWS.size) { Runnable(::redraw) }
+
     /** How many pictures are being taken of the page on screen, which has to stay there. */
     private var captures = 0
 
@@ -110,6 +113,9 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         view?.releaseSession()
         return GeckoView(context).also {
             view = it
+            it.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) redrawSoon()
+            }
             show(active)
         }
     }
@@ -135,10 +141,28 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         if (view.session === session) return
         view.releaseSession()
         if (session != null) {
-            // Otherwise the page before stays visible until this one draws.
-            view.coverUntilFirstPaint(if (isDark()) Color.BLACK else Color.WHITE)
+            // Otherwise the page before stays visible until this one draws. Gecko reports the
+            // first picture of a page only once, so a cover over an older page would stay.
+            val drawn = tab.let(pages::get)?.drawn == true
+            view.coverUntilFirstPaint(if (drawn) Color.TRANSPARENT else if (isDark()) Color.BLACK else Color.WHITE)
             view.setSession(session)
+            redrawSoon()
         }
+    }
+
+    /**
+     * A page that does not move is drawn once after its surface changed. If Android still had
+     * the old surface at that moment, part of the page would stay empty.
+     */
+    private fun redrawSoon() = redraws.forEachIndexed { index, redraw ->
+        main.removeCallbacks(redraw)
+        main.postDelayed(redraw, REDRAWS[index])
+    }
+
+    /** Taking a picture is the one way to have Gecko draw everything again. */
+    private fun redraw() {
+        val view = view ?: return
+        if (visible && captures == 0 && view.session?.isOpen == true) view.capturePixels().accept({}, {})
     }
 
     private fun setActive(page: Page, active: Boolean) {
@@ -486,7 +510,10 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
 
         // In milliseconds.
         const val EXTENSION_PATIENCE = 3_000L
-        const val CAPTURE_PATIENCE = 250L
+        const val CAPTURE_PATIENCE = 1_000L
+
+        /** When to draw a page again after its surface changed. */
+        val REDRAWS = longArrayOf(300, 1_200)
 
         /** How often to look whether a new window is open. */
         const val POPUP_PATIENCE = 500

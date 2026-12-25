@@ -84,8 +84,8 @@ class PromptsTest : FeatureTest() {
         site.page(
             "/dates", "Dates", "#fff",
             "<h1>Dates</h1>" + inputs.map { (name, input) ->
-                "<input id=$name type=${input.first} style='display:none' value='${input.second}' onchange=\"say('$name: ' + value)\">" +
-                    "<button onclick=\"$name.style.display='';$name.showPicker();$name.style.display='none'\">Pick $name</button>"
+                "<input id=$name type=${input.first} value='${input.second}' style='width:40%;font-size:12px' onchange=\"say('$name: ' + value)\">" +
+                    "<button onclick=\"$name.showPicker()\" style='padding:8px;margin:4px 0'>Pick $name</button>"
             }.joinToString(""),
         )
         open("/dates", "Dates")
@@ -240,6 +240,7 @@ class PromptsTest : FeatureTest() {
         app.holdInPage("Hold this link")
         app.tapInList("Copy link")
         app.see("Copied")
+        app.waitForClipboardPreview()
         app.tap(App.address)
         app.tap("Paste and go")
         app.seeInPage("Held")
