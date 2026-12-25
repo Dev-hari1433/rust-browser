@@ -144,8 +144,10 @@ fun BrowserScreen(engine: BrowserEngine) {
         }
     }
 
+    val themeColor = MaterialTheme.colorScheme.surface
     Box(Modifier.fillMaxSize()) {
         PrivateColors(tab?.private == true) {
+            SystemBars(if (screen == null) MaterialTheme.colorScheme.surface else themeColor)
             // What a screen covers is not there for screen readers either.
             Surface(if (screen == null) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
                 Column(Modifier.safeDrawingPadding()) {

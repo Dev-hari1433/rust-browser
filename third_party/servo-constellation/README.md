@@ -10,3 +10,5 @@ so after a crash. Only the browser can create tabs this way, not a page.
 
 It also ignores an address that the embedder asks for while another page is on its way, so a
 server that does not answer would block the tab. Here, the new address replaces the old one.
+
+And `window.stop()` stops the page that is on its way, not only the one that is shown.

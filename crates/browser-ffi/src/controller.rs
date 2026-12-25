@@ -206,6 +206,7 @@ impl Controller {
             state,
             download_list,
             notices,
+            stopped: None,
             save_at: None,
             finding: false,
             find: None,
@@ -244,6 +245,8 @@ struct Running {
     state: watch::Sender<BrowserState>,
     download_list: watch::Sender<Vec<DownloadInfo>>,
     notices: UnboundedSender<Notice>,
+    /// The tab where the user stopped a page last. The engine may have nothing to reload.
+    stopped: Option<TabId>,
     save_at: Option<Instant>,
     /// Whether the user is searching the page. Results may still arrive after that.
     finding: bool,
@@ -320,7 +323,10 @@ impl Running {
             Input::SearchWith { engine, text } => self.search_with(&engine, &text),
             Input::Home => self.go_home(),
             Input::Reload => self.reload(),
-            Input::Stop => self.with_active(EngineCommand::Stop),
+            Input::Stop => {
+                self.stopped = self.session.active_id();
+                self.with_active(EngineCommand::Stop);
+            }
             Input::Back => self.go_back(),
             Input::Forward => self.with_active(EngineCommand::GoForward),
             Input::GoBy(steps) => self.with_active(|tab| EngineCommand::GoBy { tab, steps }),
@@ -795,6 +801,7 @@ impl Running {
 
     /// Loads an address, or loads it again if the tab lost its page.
     fn load(&mut self, tab: TabId, url: Url) {
+        self.stopped.take_if(|stopped| *stopped == tab);
         let same = self.tab(tab).and_then(Tab::url) == Some(&url);
         self.apply(tab, if same { TabInput::Reload } else { TabInput::Navigate(url.clone()) });
         let (zoom, desktop) = self.site_choices(tab);
@@ -859,8 +866,8 @@ impl Running {
         let Some(tab) = self.session.active() else { return };
         let (id, crashed, url) = (tab.id(), tab.state() == TabState::Crashed, tab.url().cloned());
         match url {
-            // The crashed document cannot reload itself.
-            Some(url) if crashed => self.load(id, url),
+            // A crashed document cannot reload itself, and neither can one that never came.
+            Some(url) if crashed || self.stopped == Some(id) => self.load(id, url),
             Some(_) => {
                 self.apply(id, TabInput::Reload);
                 // Reloading leads back to the page as it is.

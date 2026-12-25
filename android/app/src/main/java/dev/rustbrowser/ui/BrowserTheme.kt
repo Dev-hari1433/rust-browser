@@ -16,6 +16,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import dev.rustbrowser.ffi.Theme
 
@@ -36,13 +37,18 @@ fun BrowserTheme(theme: Theme, content: @Composable () -> Unit) {
         dark -> darkColorScheme()
         else -> lightColorScheme()
     }
-    // The bars' icons have to stand out from the app's colours, not the system's.
+    MaterialTheme(colorScheme = if (theme == Theme.AMOLED) colors.onBlack() else colors, content = content)
+}
+
+/** Keeps the icons of the system's bars visible: they have to stand out from what is below. */
+@Composable
+fun SystemBars(background: Color) {
+    val dark = background.luminance() < 0.5f
     val activity = LocalActivity.current as? ComponentActivity
     LaunchedEffect(activity, dark) {
         val style = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT) { dark }
         activity?.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
-    MaterialTheme(colorScheme = if (theme == Theme.AMOLED) colors.onBlack() else colors, content = content)
 }
 
 /** Makes private tabs look different at first sight, whatever the theme. */

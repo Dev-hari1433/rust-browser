@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -378,7 +379,7 @@ private fun ShieldCard(state: BrowserState) {
     Card(Modifier.fillMaxWidth().testTag(SHIELD_CARD)) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.ic_shield), null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
-            Row(Modifier.padding(start = 8.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Row(Modifier.padding(start = 8.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Statistic("%,d".format(state.blockedTotal.toLong()), R.string.blocked_total)
                 Statistic(Formatter.formatShortFileSize(context, state.savedBytes.toLong()), R.string.saved_data)
             }
@@ -387,10 +388,10 @@ private fun ShieldCard(state: BrowserState) {
 }
 
 @Composable
-private fun Statistic(value: String, @StringRes label: Int) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun RowScope.Statistic(value: String, @StringRes label: Int) {
+    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, style = MaterialTheme.typography.titleLarge)
-        Text(stringResource(label), style = MaterialTheme.typography.labelMedium)
+        Text(stringResource(label), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
     }
 }
 

@@ -6,6 +6,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -408,9 +409,15 @@ fun Suggestions(
             },
             Modifier.padding(horizontal = 8.dp),
         )
-        AddressTools(url.takeIf { typed == url || typed.isEmpty() }, engine) { onSubmit(Draft(TextFieldValue(it))) }
+        AddressTools(
+            url.takeIf { typed == url || typed.isEmpty() }, engine,
+            onCopied = onDismiss,
+            onPaste = { onSubmit(Draft(TextFieldValue(it))) },
+        )
     }
-    Surface(Modifier.fillMaxSize().clickable(onClickLabel = stringResource(R.string.cancel), onClick = onDismiss)) {
+    // Not `clickable`, which would turn everything in here into one button for screen readers.
+    // They can cancel with the button in the text field.
+    Surface(Modifier.fillMaxSize().pointerInput(onDismiss) { detectTapGestures { onDismiss() } }) {
         Column {
             if (!nearBottom) tools()
             LazyColumn(
@@ -470,7 +477,7 @@ private fun SuggestionItem(
 
 /** Copies or shares the address of the page, or opens the one that was copied. */
 @Composable
-private fun AddressTools(url: String?, engine: BrowserEngine, onPaste: (String) -> Unit) {
+private fun AddressTools(url: String?, engine: BrowserEngine, onCopied: () -> Unit, onPaste: (String) -> Unit) {
     val context = LocalContext.current
     val device = (context.applicationContext as BrowserApplication).device
     val copied = stringResource(R.string.address_copied)
@@ -479,6 +486,8 @@ private fun AddressTools(url: String?, engine: BrowserEngine, onPaste: (String) 
             AssistChip(
                 onClick = {
                     device.copy(url)
+                    // The message would cover what else is here.
+                    onCopied()
                     engine.showMessage(copied)
                 },
                 label = { Text(stringResource(R.string.copy)) },

@@ -71,9 +71,12 @@ class ToolbarTest : AppTest() {
         waitUntil("the reader is on") { tab?.readerActive == true }
         menu(R.string.find_in_page)
         waitUntil("the search is open") { isTagShown(FIND_FIELD) }
-        pressBack()
-        // The first press may only have closed the keyboard.
-        if (isTagShown(FIND_FIELD)) pressBack()
+        // The keyboard takes the first press, once it is there. It is slow to come and to go.
+        SystemClock.sleep(1_000)
+        repeat(3) {
+            if (isTagShown(FIND_FIELD)) pressBack()
+            SystemClock.sleep(1_000)
+        }
         waitUntil("the search is closed") { !isTagShown(FIND_FIELD) }
         assertTrue("still in the reader", tab?.readerActive == true)
         pressBack()
@@ -96,10 +99,13 @@ class ToolbarTest : AppTest() {
     fun theAddressCanBeCopiedClearedAndPasted() {
         visit("/red", "red")
         tagged(ADDRESS_BAR).performClick()
-        click(R.string.copy)
-        waitUntil("it is copied") { clipboard() == site.url("/red") }
+        waitUntil("the tools are there") { isShown(string(R.string.copy)) && isShown(string(R.string.share)) }
         screenshot("address")
         assertEquals(1, countChoosers { click(R.string.share) })
+        click(R.string.copy)
+        waitUntil("it is copied") { clipboard() == site.url("/red") }
+        waitUntil("the toolbar is back") { isTagShown(TABS_BUTTON) }
+        tagged(ADDRESS_BAR).performClick()
         button(R.string.clear).performClick()
         waitUntil("the field is empty") {
             val field = node(hasTestTag(ADDRESS_BAR) and hasSetTextAction()).fetchSemanticsNode()
@@ -200,21 +206,26 @@ class ToolbarTest : AppTest() {
         waitForColor(Color.RED)
         val (hits, activity) = site.hits("/red") to compose.activity
         try {
-            instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_90)
-            waitUntil("it is wide") { surface().width > surface().height }
+            turn(UiAutomation.ROTATION_FREEZE_90, wide = true)
             waitForColor(Color.RED)
             screenshot("landscape")
             if (Build.VERSION.SDK_INT >= 30) shell("cmd uimode night yes")
             waitForColor(Color.RED)
         } finally {
             if (Build.VERSION.SDK_INT >= 30) shell("cmd uimode night no")
-            instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
+            turn(UiAutomation.ROTATION_FREEZE_0, wide = false)
         }
-        waitUntil("it is tall") { surface().width < surface().height }
         waitForColor(Color.RED)
         instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_UNFREEZE)
         assertSame("the screen was not started again", activity, compose.activity)
         assertEquals("the page was not loaded again", hits, site.hits("/red"))
+    }
+
+    /** Android forgets a request that comes while it is still busy with another change. */
+    private fun turn(rotation: Int, wide: Boolean) = waitUntil(if (wide) "it is wide" else "it is tall") {
+        instrumentation.uiAutomation.setRotation(rotation)
+        SystemClock.sleep(1_000)
+        surface().width > surface().height == wide
     }
 
     private fun waitForState(state: Lifecycle.State) = waitUntil("the app is $state") {

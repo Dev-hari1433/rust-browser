@@ -345,6 +345,14 @@ impl Tab {
                 }
             }
             TabInput::LoadFinished | TabInput::LoadStopped => {
+                // Nothing of the new page has arrived, so the one before is still shown.
+                if input == TabInput::LoadStopped
+                    && self.state == TabState::Loading
+                    && let Some(shown) = self.history.current()
+                {
+                    self.url = Some(shown.url.clone());
+                    self.title.clone_from(&shown.title);
+                }
                 if self.is_loading() {
                     self.state = TabState::Complete;
                     self.progress = PROGRESS_DONE;
@@ -370,13 +378,14 @@ impl Tab {
             }
             TabInput::TitleChanged(title) => {
                 let changed = self.title != title;
-                self.history.set_current_title(title.clone());
                 self.title = title;
+                self.name_history_entry();
                 return Ok(changed);
             }
             TabInput::HistoryChanged { urls, current } => {
                 let previous = self.history.clone();
                 self.history.sync(urls, current);
+                self.name_history_entry();
                 return Ok(previous != self.history);
             }
             TabInput::Crashed(reason) => {
@@ -388,6 +397,15 @@ impl Tab {
             }
         }
         Ok(before != (self.state, self.progress, self.details))
+    }
+
+    /// The engine reports the title, the address and the history in no fixed order. A
+    /// title must neither get lost nor end up at the page before.
+    fn name_history_entry(&mut self) {
+        let is_current = self.history.current().map(|entry| &entry.url) == self.url.as_ref();
+        if is_current && self.title.is_some() {
+            self.history.set_current_title(self.title.clone());
+        }
     }
 
     fn begin_load(&mut self) {
@@ -511,10 +529,54 @@ mod tests {
         assert!(tab.apply(history.clone()).unwrap());
         assert!(!tab.apply(history).unwrap());
         assert!(tab.history().can_go_back());
+        assert!(tab.apply(TabInput::UrlChanged(url("b"))).unwrap());
         assert!(tab.apply(TabInput::TitleChanged(Some("B".into()))).unwrap());
         assert!(!tab.apply(TabInput::TitleChanged(Some("B".into()))).unwrap());
         assert_eq!(tab.history().current().unwrap().title.as_deref(), Some("B"));
-        assert!(!tab.apply(TabInput::UrlChanged(url("a"))).unwrap());
+        assert!(!tab.apply(TabInput::UrlChanged(url("b"))).unwrap());
+    }
+
+    #[test]
+    fn titles_find_their_page_whatever_comes_first() {
+        let history = |urls: &[&str], current| TabInput::HistoryChanged {
+            urls: urls.iter().map(|name| url(name)).collect(),
+            current,
+        };
+        let title = |name: &str| TabInput::TitleChanged(Some(name.into()));
+        let tab = tab_after([
+            TabInput::Navigate(url("a")),
+            title("A"),
+            history(&["a"], 0),
+            TabInput::Navigate(url("b")),
+            TabInput::TitleChanged(None),
+            title("B"),
+            history(&["a", "b"], 1),
+            // A link, which the tab hears of when the page is already there.
+            TabInput::TitleChanged(None),
+            TabInput::UrlChanged(url("c")),
+            history(&["a", "b", "c"], 2),
+            title("C"),
+        ]);
+        let titles: Vec<_> =
+            tab.history().entries().iter().map(|entry| entry.title.as_deref()).collect();
+        assert_eq!(titles, [Some("A"), Some("B"), Some("C")]);
+    }
+
+    #[test]
+    fn stopping_leads_back_to_the_page_on_screen() {
+        let mut tab = tab_after([
+            TabInput::Navigate(url("a")),
+            TabInput::TitleChanged(Some("A".into())),
+            TabInput::HistoryChanged { urls: vec![url("a")], current: 0 },
+            TabInput::LoadFinished,
+            TabInput::Navigate(url("slow")),
+        ]);
+        assert!(tab.apply(TabInput::LoadStopped).unwrap());
+        assert_eq!((tab.url(), tab.title()), (Some(&url("a")), Some("A")));
+        assert_eq!(tab.state(), TabState::Complete);
+        // The very first page has none before it, and its address stays for another try.
+        let tab = tab_after([TabInput::Navigate(url("slow")), TabInput::LoadStopped]);
+        assert_eq!((tab.url(), tab.state()), (Some(&url("slow")), TabState::Complete));
     }
 
     #[test]

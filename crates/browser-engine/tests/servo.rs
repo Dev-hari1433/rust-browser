@@ -19,6 +19,8 @@ use browser_ext::{Extensions, UserScript, UserStyle};
 use browser_net::{ContentBlocker, DohConfig, PolicyEngine, ProxyServer, Resolver, tls_config};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// How long to wait for something that must not happen; the server takes half as long.
+const LATE: Duration = Duration::from_secs(2);
 const WIDTH: u32 = 400;
 const HEIGHT: u32 = 600;
 
@@ -61,6 +63,7 @@ fn page(path: &str) -> Option<&'static str> {
              <p id=text>Text</p><img id=picture style='background:#0f0'>\
              <script>console.warn('from', 'page'); window.early = window.byScript</script>"
         }
+        "/late" => "<!doctype html><title>Late</title>",
         "/agent" => "<!doctype html><title>Agent</title><p>Agent",
         _ => return None,
     })
@@ -122,6 +125,10 @@ fn serve() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                     log.lock().unwrap().push(path);
                     thread::sleep(Duration::from_secs(600));
                     return;
+                }
+                if path == "/late" {
+                    log.lock().unwrap().push(path.clone());
+                    thread::sleep(LATE / 2);
                 }
                 let (status, body) = match page(path.split('?').next().unwrap_or_default()) {
                     Some(body) => ("200 OK", body),
@@ -369,6 +376,32 @@ fn browses_with_servo() {
     browser.wait_loaded(tab);
     let image = browser.wait_for_color(RED);
     assert_eq!(image.dimensions(), (WIDTH, HEIGHT));
+
+    // Stopping works before there is any page, and leaves nothing behind.
+    let stopped = tab_ids.next_id();
+    browser.send(EngineCommand::ActivateTab(Some(stopped)));
+    let stop = |tab: TabId| {
+        browser.send(EngineCommand::Stop(tab));
+        browser.wait_for("the page to stop", |event| {
+            *event == EngineEvent::Load { tab, phase: LoadPhase::Stopped }
+        });
+    };
+    hang(stopped, "/hang/stopped");
+    stop(stopped);
+    browser.open(stopped, url("/red"), "Red");
+    // The page before stays, even if the server answers in the end.
+    browser.load(stopped, url("/late"), PageOptions::default());
+    while hits("/late") == 0 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    stop(stopped);
+    thread::sleep(LATE);
+    assert_eq!(browser.evaluate("document.title").unwrap(), "Red");
+    browser.open(stopped, url("/blue"), "Blue");
+    browser.send(EngineCommand::CloseTab(stopped));
+    browser.send(EngineCommand::ActivateTab(Some(tab)));
+    browser.wait_for_color(RED);
+
     assert_eq!(browser.evaluate("navigator.globalPrivacyControl").unwrap(), "true");
     assert!(browser.evaluate("throw 1").is_err());
 

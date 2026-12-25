@@ -375,6 +375,22 @@ fn back_leads_to_the_tab_that_a_link_came_from() {
 }
 
 #[test]
+fn a_stopped_page_can_be_tried_again() {
+    let fixture = Fixture::at_home();
+    fixture.send(Input::Open("https://slow.test/".into()));
+    fixture.expect_commands(&["activate tab-1", "load tab-1 https://slow.test/"]);
+    fixture.wait_for_tab(|tab| tab.state == LoadState::Loading);
+    fixture.send(Input::Stop);
+    fixture.expect_commands(&["Stop"]);
+    fixture.engine(EngineEvent::Load { tab: TabId(1), phase: LoadPhase::Stopped });
+    fixture.wait_for_tab(|tab| tab.state == LoadState::Complete);
+    fixture.send(Input::Reload);
+    fixture.expect_commands(&["load tab-1 https://slow.test/"]);
+    fixture.send(Input::Reload);
+    fixture.expect_commands(&["Reload"]);
+}
+
+#[test]
 fn a_tab_can_jump_through_its_history() {
     let fixture = Fixture::started();
     let urls = ["a", "b", "c"].map(|name| url(&format!("https://{name}.test/"))).to_vec();

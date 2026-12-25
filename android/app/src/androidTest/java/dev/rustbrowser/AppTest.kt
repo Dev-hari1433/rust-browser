@@ -138,6 +138,13 @@ abstract class AppTest {
         compose.waitForIdle()
     }
 
+    /** Messages cover what is at the lower edge for a few seconds. */
+    protected fun waitForMessage(part: String) {
+        fun isTold() = compose.onAllNodes(hasText(part, substring = true)).fetchSemanticsNodes().isNotEmpty()
+        waitUntil("the user is told '$part'") { isTold() }
+        waitUntil("the message is gone") { !isTold() }
+    }
+
     protected fun cornerColor() = capture()?.getPixel(5, 5) ?: Color.BLACK
 
     protected fun press(millis: Long) = gesture(listOf(0.5f, 0.5f), stepMs = millis)

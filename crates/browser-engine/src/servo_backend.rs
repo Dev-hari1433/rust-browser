@@ -18,8 +18,8 @@ use url::Url;
 
 use crate::accessibility::{AccessibilityAction, AccessibleNode};
 use crate::backend::{
-    EditKey, EngineCommand, EngineError, EngineEvent, EngineOptions, EventSink, PageOptions,
-    RenderBackend, TouchPhase,
+    EditKey, EngineCommand, EngineError, EngineEvent, EngineOptions, EventSink, LoadPhase,
+    PageOptions, RenderBackend, TouchPhase,
 };
 use crate::page::{PageState, Shared, SharedOptions, Substitute};
 use crate::scripts;
@@ -431,8 +431,19 @@ impl RenderBackend for ServoBackend {
             EngineCommand::ReportConsole(enabled) => self.shared.reports_console.set(enabled),
             EngineCommand::Reload(tab) => self.require_page(tab)?.0.reload(),
             EngineCommand::Stop(tab) => {
-                // Servo has no embedder call for this yet.
-                self.require_page(tab)?.0.evaluate_javascript("window.stop()", |_| {});
+                match self.shared.page(tab) {
+                    // Servo has no embedder call for this yet.
+                    Some((view, state)) if state.shown.get() => {
+                        view.evaluate_javascript("window.stop()", |_| {});
+                    }
+                    // There is nothing yet that could run a script.
+                    _ => {
+                        self.waiting.remove(&tab);
+                        self.shared.close_page(tab);
+                    }
+                }
+                // Servo only reports this if the page on screen was still loading.
+                self.shared.emit(EngineEvent::Load { tab, phase: LoadPhase::Stopped });
             }
             EngineCommand::GoBack(tab) => {
                 let (view, _) = self.require_page(tab)?;

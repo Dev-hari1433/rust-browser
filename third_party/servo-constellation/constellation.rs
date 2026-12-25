@@ -4558,6 +4558,18 @@ where
             .get(&BrowsingContextId::from(webview_id))
             .is_some_and(|ctx| ctx.pipeline_id == pipeline_id);
         if pipeline_is_top_level_pipeline {
+            // Not in the original: whoever stops a page also stops the one that is about
+            // to replace it.
+            if aborted {
+                let changes = self.webviews.get_mut(&webview_id).map(|webview| {
+                    webview.remove_pending_changes_for_browsing_context_id(BrowsingContextId::from(
+                        webview_id,
+                    ))
+                });
+                for change in changes.into_iter().flatten() {
+                    self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
+                }
+            }
             if !self.webview_is_navigating(webview_id) {
                 self.send_webdriver_load_status(
                     webview_id,

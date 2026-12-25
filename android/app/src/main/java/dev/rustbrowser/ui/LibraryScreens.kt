@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -160,9 +161,15 @@ fun BookmarkDialog(
         onDismissRequest = onDismiss,
         text = {
             Column {
-                OutlinedTextField(title, { title = it }, label = { Text(stringResource(R.string.name)) }, singleLine = true)
+                OutlinedTextField(
+                    title, { title = it }, Modifier.testTag(NAME_FIELD),
+                    label = { Text(stringResource(R.string.name)) }, singleLine = true,
+                )
                 url?.let { address ->
-                    OutlinedTextField(address, { url = it }, label = { Text(stringResource(R.string.address)) }, singleLine = true)
+                    OutlinedTextField(
+                        address, { url = it }, Modifier.testTag(URL_FIELD),
+                        label = { Text(stringResource(R.string.address)) }, singleLine = true,
+                    )
                     OutlinedTextField(tags, { tags = it }, label = { Text(stringResource(R.string.tags)) }, singleLine = true)
                 }
             }

@@ -85,13 +85,13 @@ class ToolsTest : AppTest() {
         click(R.string.clear_cache_choice)
         screenshot("clear")
         click(R.string.clear)
-        waitUntil("the user is told") { isTextShown("deleted") }
+        waitForMessage("deleted")
         assertTrue(query { history("", 10u, 0u) }.isEmpty())
         visit("/stored", "stored:kept=1:1")
         showSettings()
         find(R.string.clear_browsing_data)
         click(R.string.clear)
-        waitUntil("the user is told") { isTextShown("deleted") }
+        waitForMessage("deleted")
         pressBack()
         visit("/stored", "stored::null")
     }
@@ -125,12 +125,13 @@ class ToolsTest : AppTest() {
             R.string.developer_tools to { it.developerTools },
             R.string.diagnostic_server to { it.diagnosticServer },
         )
+        // Some switches only work while the one above them is on.
         for ((label, value) in switches) {
             val before = value(checkNotNull(engine.settings.value))
             find(label)
             waitUntil("${string(label)} changed") { value(checkNotNull(engine.settings.value)) != before }
         }
-        for ((label, value) in switches.dropLast(2)) {
+        for ((label, value) in switches.dropLast(2).asReversed()) {
             val before = value(checkNotNull(engine.settings.value))
             find(label)
             waitUntil("${string(label)} changed back") { value(checkNotNull(engine.settings.value)) != before }
@@ -263,7 +264,7 @@ class ToolsTest : AppTest() {
         waitUntil("the lists are shown") { isShown(string(R.string.filter_lists)) }
         screenshot("adblock")
         find(R.string.update_filters)
-        waitUntil("the lists are new") { isTextShown(string(R.string.filters_updated)) }
+        waitForMessage(string(R.string.filters_updated))
         assertTrue("from the internet", query { adblockInfo() }.lists.any { it.updatedAtMillis != null })
         pressBack()
 

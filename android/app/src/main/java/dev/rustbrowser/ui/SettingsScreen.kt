@@ -210,7 +210,7 @@ fun SearchEnginesScreen(engine: BrowserEngine, onBack: () -> Unit) {
                 val isDefault = known.name == settings?.searchName
                 ListItem(
                     headlineContent = { Text(known.name) },
-                    supportingContent = if (known.builtIn) null else ({ Text(known.template) }),
+                    supportingContent = if (known.builtIn) null else ({ Text(known.template.replace("{query}", "%s")) }),
                     leadingContent = { LetterIcon(known.name, 32.dp) },
                     trailingContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -255,7 +255,7 @@ private fun SearchEngineDialog(onDismiss: () -> Unit, onSave: (String, String, o
         },
         confirmButton = {
             TextButton(
-                { onSave(name.trim(), template.trim()) { problem = it } },
+                { onSave(name.trim(), template.trim()) { problem = it.replaceFirstChar(Char::uppercase) } },
                 enabled = name.isNotBlank() && template.isNotBlank(),
             ) { Text(stringResource(R.string.save)) }
         },
