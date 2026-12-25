@@ -33,6 +33,8 @@ pub struct RequestInfo {
     pub page: Option<Url>,
     /// Whether this request follows an HTTP redirect.
     pub is_redirect: bool,
+    /// Whether a private tab makes it, so that no log may mention it.
+    pub private: bool,
 }
 
 impl RequestInfo {
@@ -44,6 +46,7 @@ impl RequestInfo {
             initiator: None,
             page: None,
             is_redirect: false,
+            private: false,
         }
     }
 }

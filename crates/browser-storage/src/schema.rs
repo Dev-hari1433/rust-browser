@@ -121,8 +121,43 @@ CREATE TABLE downloads (
 );
 ";
 
-const STEPS: &[&[&str]] =
-    &[&[BOOKMARKS_AND_HISTORY, HISTORY_REMOVED_TRIGGER], &[SITES_AND_DOWNLOADS]];
+const START_PAGE_AND_EXTRAS: &str = "
+CREATE TABLE shortcuts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    position INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE saved_pages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    file TEXT NOT NULL UNIQUE,
+    size INTEGER NOT NULL,
+    saved_at INTEGER NOT NULL
+);
+
+CREATE TABLE counters (
+    name TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE user_content (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    site TEXT NOT NULL,
+    source TEXT NOT NULL,
+    enabled INTEGER NOT NULL
+);
+";
+
+const STEPS: &[&[&str]] = &[
+    &[BOOKMARKS_AND_HISTORY, HISTORY_REMOVED_TRIGGER],
+    &[SITES_AND_DOWNLOADS],
+    &[START_PAGE_AND_EXTRAS],
+];
 
 pub(crate) const LATEST: i64 = STEPS.len() as i64;
 
@@ -162,7 +197,17 @@ pub(crate) fn check_tables(connection: &Connection) -> Result<()> {
     for table in ["bookmarks_search", "history_search"] {
         connection.prepare(&format!("SELECT * FROM {table}"))?;
     }
-    for table in ["bookmarks", "history", "site_settings", "permissions", "downloads"] {
+    for table in [
+        "bookmarks",
+        "history",
+        "site_settings",
+        "permissions",
+        "downloads",
+        "shortcuts",
+        "saved_pages",
+        "counters",
+        "user_content",
+    ] {
         let mut statement = connection.prepare(&format!("SELECT * FROM {table} LIMIT 1"))?;
         statement.query([])?.next()?;
     }

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,12 +28,16 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
 
-use crate::blocker::{BUILT_IN_RULES, engine_from_lists};
+use crate::blocker::{BUILT_IN_RULES, COOKIE_NOTICE_RULES, engine_from_lists};
 use crate::client::{HttpClient, HttpError, read_body};
 
-const SOURCES: [Source; 2] = [
-    Source { name: "easylist", url: "https://easylist.to/easylist/easylist.txt" },
-    Source { name: "easyprivacy", url: "https://easylist.to/easylist/easyprivacy.txt" },
+const SOURCES: [Source; 3] = [
+    Source::new("easylist", "https://easylist.to/easylist/easylist.txt"),
+    Source::new("easyprivacy", "https://easylist.to/easylist/easyprivacy.txt"),
+    Source {
+        annoyances: true,
+        ..Source::new("cookie-notices", "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt")
+    },
 ];
 
 /// Limits a list as text, both on the wire and after decompression.
@@ -42,6 +47,8 @@ const MAX_STATES: usize = 64 * 1024;
 const MAX_VALIDATOR: usize = 1024;
 /// The real lists have tens of thousands; anything below this is not one of them.
 const MIN_RULES: usize = 1000;
+const HEADER_LINES: usize = 30;
+const MAX_VERSION: usize = 60;
 const DEFAULT_EXPIRY_HOURS: u16 = 4 * 24;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 /// Part of the cache key: change it when rules are compiled differently.
@@ -73,6 +80,26 @@ pub struct UpdateReport {
 struct Source {
     name: &'static str,
     url: &'static str,
+    /// Only used if the user also wants cookie notices gone.
+    annoyances: bool,
+}
+
+impl Source {
+    const fn new(name: &'static str, url: &'static str) -> Self {
+        Self { name, url, annoyances: false }
+    }
+}
+
+/// A list as the user can see it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ListInfo {
+    pub name: &'static str,
+    /// As the authors of the list write it, if they do.
+    pub version: Option<String>,
+    /// When the server last confirmed the list, in seconds since 1970. `None` if it
+    /// was never downloaded.
+    pub updated_at: Option<u64>,
+    pub rules: u64,
 }
 
 /// What is known about the stored copy of a list.
@@ -86,6 +113,8 @@ struct ListState {
     /// When the server last confirmed the list, in seconds since 1970.
     checked_at: u64,
     expires_hours: u16,
+    version: Option<String>,
+    rules: u64,
 }
 
 impl ListState {
@@ -101,6 +130,7 @@ type States = BTreeMap<String, ListState>;
 pub struct FilterStore {
     directory: PathBuf,
     sources: Vec<Source>,
+    annoyances: AtomicBool,
     /// Only one update and one load at a time, as each writes files.
     updating: tokio::sync::Mutex<()>,
     loading: Mutex<()>,
@@ -111,9 +141,41 @@ impl FilterStore {
         Self {
             directory: directory.into(),
             sources: SOURCES.to_vec(),
+            annoyances: AtomicBool::new(false),
             updating: tokio::sync::Mutex::default(),
             loading: Mutex::default(),
         }
+    }
+
+    /// Whether to use rules against cookie notices as well. The caller should then
+    /// [`load`](Self::load) and install the rules again.
+    pub fn set_annoyances(&self, wanted: bool) {
+        self.annoyances.store(wanted, Ordering::Relaxed);
+    }
+
+    fn active(&self) -> Vec<&Source> {
+        let annoyances = self.annoyances.load(Ordering::Relaxed);
+        self.sources.iter().filter(|source| annoyances || !source.annoyances).collect()
+    }
+
+    /// The lists in use, whether or not they were downloaded yet.
+    pub fn info(&self) -> Vec<ListInfo> {
+        let states = self.read_states();
+        self.active()
+            .into_iter()
+            .map(|source| {
+                let state = states.get(source.name).filter(|_| self.list_path(source).is_file());
+                // Older versions did not note these.
+                let counted = state.filter(|state| state.rules == 0).and_then(|_| {
+                    let text = String::from_utf8(read_file(&self.list_path(source), MAX_LIST)?);
+                    text.ok().map(|text| (list_version(&text), rules(&text).count() as u64))
+                });
+                let known = state.map(|state| (state.version.clone(), state.rules));
+                let (version, rules) = counted.or(known).unwrap_or_default();
+                let updated_at = state.map(|state| state.checked_at);
+                ListInfo { name: source.name, version, updated_at, rules }
+            })
+            .collect()
     }
 
     /// The rules from all stored lists and the built-in ones. Takes a while, so it
@@ -122,23 +184,26 @@ impl FilterStore {
     pub fn load(&self) -> Engine {
         let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
         let states = self.read_states();
+        let sources = self.active();
+        let annoyances = sources.iter().any(|source| source.annoyances);
         let expected = engine_key(
-            self.sources.iter().map(|source| Some(states.get(source.name)?.sha256.as_str())),
+            annoyances,
+            sources.iter().map(|source| Some(states.get(source.name)?.sha256.as_str())),
         );
         if let Some(engine) = self.cached_engine(&expected) {
             return engine;
         }
 
-        let lists: Vec<Option<String>> = self
-            .sources
+        let lists: Vec<Option<String>> = sources
             .iter()
             .map(|source| String::from_utf8(read_file(&self.list_path(source), MAX_LIST)?).ok())
             .collect();
         // Describes what was really read, which an update may just have replaced.
         let digests: Vec<_> =
             lists.iter().map(|list| Some(digest(list.as_ref()?.as_bytes()))).collect();
-        let key = engine_key(digests.iter().map(Option::as_deref));
-        let engine = engine_from_lists(lists.into_iter().flatten());
+        let key = engine_key(annoyances, digests.iter().map(Option::as_deref));
+        let built_in = annoyances.then(|| COOKIE_NOTICE_RULES.to_owned());
+        let engine = engine_from_lists(built_in.into_iter().chain(lists.into_iter().flatten()));
 
         let mut file = key.to_vec();
         file.extend(engine.serialize());
@@ -160,7 +225,7 @@ impl FilterStore {
         let mut states = self.read_states();
         let mut report = UpdateReport::default();
         let mut succeeded = false;
-        for source in &self.sources {
+        for source in self.active() {
             let previous = states
                 .get(source.name)
                 .filter(|_| self.list_path(source).is_file())
@@ -246,6 +311,8 @@ impl FilterStore {
                 sha256,
                 checked_at: now(),
                 expires_hours: expiry_hours(&text),
+                version: list_version(&text),
+                rules: rules(&text).count() as u64,
             };
             Ok((state, changed))
         })
@@ -317,10 +384,13 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 /// Identifies the input that compiled rules were made from.
-fn engine_key<'a>(lists: impl Iterator<Item = Option<&'a str>>) -> [u8; 32] {
+fn engine_key<'a>(annoyances: bool, lists: impl Iterator<Item = Option<&'a str>>) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(ENGINE_VERSION);
     hasher.update(BUILT_IN_RULES);
+    if annoyances {
+        hasher.update(COOKIE_NOTICE_RULES);
+    }
     for list in lists {
         hasher.update(b"\n");
         hasher.update(list.unwrap_or("none"));
@@ -360,15 +430,25 @@ fn check_list(text: &str) -> Result<(), FilterError> {
     if !text.trim_start_matches('\u{feff}').trim_start().starts_with(['[', '!']) {
         return Err(FilterError::NotAList("no filter list header"));
     }
-    let rules = text
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with(['!', '[', '<']))
-        .take(MIN_RULES)
-        .count();
-    if rules < MIN_RULES {
+    if rules(text).take(MIN_RULES).count() < MIN_RULES {
         return Err(FilterError::NotAList("too few rules"));
     }
     Ok(())
+}
+
+fn rules(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter(|line| !line.trim().is_empty() && !line.starts_with(['!', '[', '<']))
+}
+
+/// What the header of a list says about its version. Some only have a date.
+fn list_version(text: &str) -> Option<String> {
+    let header = |name: &str| {
+        text.lines().take(HEADER_LINES).find_map(|line| {
+            let value = line.strip_prefix('!')?.trim_start().strip_prefix(name)?.trim();
+            (!value.is_empty()).then(|| value.chars().take(MAX_VERSION).collect())
+        })
+    };
+    header("Version:").or_else(|| header("Last modified:"))
 }
 
 fn expiry_hours(text: &str) -> u16 {
@@ -384,7 +464,7 @@ mod tests {
     use std::fs;
     use std::io::Write;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use adblock::request::Request;
     use flate2::Compression;
@@ -427,7 +507,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut store = FilterStore::new(directory.path().join("filters"));
         store.sources = ["a", "b"]
-            .map(|name| Source { name, url: String::leak(server.join(name).unwrap().into()) })
+            .map(|name| Source::new(name, String::leak(server.join(name).unwrap().into())))
             .to_vec();
         (store, directory)
     }
@@ -657,6 +737,41 @@ mod tests {
         assert!(blocks(&store.load(), "ads.example"));
         store.update(&client(), false).await.unwrap();
         assert_eq!(store.read_states().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn cookie_notices_are_a_separate_choice() {
+        let (mut store, _directory) =
+            store(|path, _| text(list(&format!("! Version: 2024{}\n||{0}.example^", &path[1..]))))
+                .await;
+        store.sources[1].annoyances = true;
+        let nothing = ListInfo { name: "a", version: None, updated_at: None, rules: 0 };
+        assert_eq!(store.info(), [nothing]);
+
+        store.update(&client(), false).await.unwrap();
+        let info = store.info();
+        assert_eq!(info.len(), 1);
+        assert_eq!(info[0].version.as_deref(), Some("2024a"));
+        assert_eq!(info[0].rules, MIN_RULES as u64 + 1);
+        assert!(info[0].updated_at.is_some_and(|time| time > 0));
+        let engine = store.load();
+        assert!(blocks(&engine, "a.example") && !blocks(&engine, "b.example"));
+        assert!(!blocks(&engine, "cdn.cookielaw.org"));
+
+        store.set_annoyances(true);
+        assert!(blocks(&store.load(), "cdn.cookielaw.org"), "built-in rules come first");
+        assert!(store.update(&client(), false).await.unwrap().changed);
+        assert!(blocks(&store.load(), "b.example"));
+        assert_eq!(store.info().len(), 2);
+
+        // As an older version left it.
+        let mut states = store.read_states();
+        states.get_mut("a").unwrap().rules = 0;
+        store.write_states(&states).unwrap();
+        assert_eq!(store.info(), [info[0].clone(), store.info()[1].clone()]);
+
+        store.set_annoyances(false);
+        assert!(!blocks(&store.load(), "cdn.cookielaw.org"));
     }
 
     #[test]

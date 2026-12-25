@@ -130,6 +130,10 @@ pub struct TabDetails {
     pub security: Security,
     /// Ends when the tab moves to another page.
     pub reader_active: bool,
+    /// Whether the start page covers the page, which stays as it is underneath.
+    pub home: bool,
+    /// Whether this is a saved copy instead of the page itself. Ends with the next load.
+    pub offline: bool,
 }
 
 impl Default for TabDetails {
@@ -141,6 +145,8 @@ impl Default for TabDetails {
             thumbnail_version: 0,
             security: Security::None,
             reader_active: false,
+            home: false,
+            offline: false,
         }
     }
 }
@@ -152,6 +158,10 @@ pub struct Tab {
     live: bool,
     /// Value of the session's activation counter when this tab was last in use.
     pub(crate) last_used: u64,
+    /// The tab whose page opened this one.
+    pub(crate) opener: Option<TabId>,
+    /// How often the page crashed since the tab last moved to another one.
+    crashes: u32,
     pub(crate) details: TabDetails,
     state: TabState,
     url: Option<Url>,
@@ -168,6 +178,8 @@ impl Tab {
             private: false,
             live: false,
             last_used: 0,
+            opener: None,
+            crashes: 0,
             details: TabDetails::default(),
             state: TabState::Blank,
             url: None,
@@ -197,6 +209,9 @@ impl Tab {
         self.id = id;
         self.hibernate();
         self.details.thumbnail_version = 0;
+        self.details.home = false;
+        self.details.offline = false;
+        self.opener = None;
         self
     }
 
@@ -216,6 +231,21 @@ impl Tab {
     /// Whether there is a page to bring back, but only its address is kept.
     pub fn is_hibernated(&self) -> bool {
         !self.live && self.url.is_some()
+    }
+
+    /// Whether the start page is on screen when this tab is: because it covers the page,
+    /// or because there is no page.
+    pub fn shows_home(&self) -> bool {
+        self.details.home || self.url.is_none()
+    }
+
+    pub fn opener(&self) -> Option<TabId> {
+        self.opener
+    }
+
+    /// How often this page crashed in a row.
+    pub fn crashes(&self) -> u32 {
+        self.crashes
     }
 
     pub fn details(&self) -> &TabDetails {
@@ -285,13 +315,21 @@ impl Tab {
         self.live = !matches!(input, TabInput::Close);
         match input {
             TabInput::Navigate(url) => {
+                if self.url.as_ref() != Some(&url) {
+                    self.crashes = 0;
+                }
                 self.details.reader_active = false;
+                self.details.home = false;
+                self.details.offline = false;
                 self.url = Some(url);
                 self.title = None;
                 self.begin_load();
                 return Ok(true);
             }
-            TabInput::Reload => self.begin_load(),
+            TabInput::Reload => {
+                self.details.offline = false;
+                self.begin_load();
+            }
             TabInput::Close => self.state = TabState::Closed,
             TabInput::LoadStarted => {
                 // Already `Loading` when the load was requested through the UI.
@@ -324,6 +362,8 @@ impl Tab {
                 let changed = self.url.as_ref() != Some(&url);
                 if !self.url.as_ref().is_some_and(|previous| is_same_page(previous, &url)) {
                     self.details.reader_active = false;
+                    self.details.offline = false;
+                    self.crashes = 0;
                 }
                 self.url = Some(url);
                 return Ok(changed);
@@ -343,6 +383,7 @@ impl Tab {
                 self.state = TabState::Crashed;
                 self.progress = 0;
                 self.crash_reason = Some(reason);
+                self.crashes = self.crashes.saturating_add(1);
                 self.details.reader_active = false;
             }
         }
@@ -530,5 +571,45 @@ mod tests {
         assert!(tab.details().reader_active);
         tab.apply(TabInput::UrlChanged(url("b"))).unwrap();
         assert!(!tab.details().reader_active);
+    }
+
+    #[test]
+    fn the_start_page_covers_a_page_until_the_next_one() {
+        let mut tab = Tab::new(TabId(1));
+        assert!(tab.shows_home());
+        tab.apply(TabInput::Navigate(url("https://a.example/"))).unwrap();
+        assert!(!tab.shows_home());
+        tab.details.home = true;
+        tab.apply(TabInput::TitleChanged(Some("late".into()))).unwrap();
+        assert!(tab.shows_home(), "the page underneath may go on");
+        tab.apply(TabInput::Navigate(url("https://b.example/"))).unwrap();
+        assert!(!tab.shows_home());
+    }
+
+    #[test]
+    fn an_offline_copy_ends_with_the_next_load() {
+        let mut tab = Tab::new(TabId(1));
+        for next in [TabInput::Reload, TabInput::UrlChanged(url("https://b.example/"))] {
+            tab.apply(TabInput::Navigate(url("https://a.example/"))).unwrap();
+            tab.details.offline = true;
+            tab.apply(TabInput::UrlChanged(url("https://a.example/#part"))).unwrap();
+            assert!(tab.details.offline);
+            tab.apply(next).unwrap();
+            assert!(!tab.details.offline);
+        }
+    }
+
+    #[test]
+    fn crashes_are_counted_per_page() {
+        let mut tab = Tab::new(TabId(1));
+        tab.apply(TabInput::Navigate(url("https://a.example/"))).unwrap();
+        for count in 1..=2 {
+            tab.apply(TabInput::Crashed("x".into())).unwrap();
+            assert_eq!(tab.crashes(), count);
+            tab.apply(TabInput::Reload).unwrap();
+            tab.apply(TabInput::LoadFinished).unwrap();
+        }
+        tab.apply(TabInput::Navigate(url("https://b.example/"))).unwrap();
+        assert_eq!(tab.crashes(), 0);
     }
 }

@@ -415,6 +415,49 @@ pub(crate) const BUILT_IN_RULES: &str = "\
 ##div[id^=\"taboola-\"]
 ";
 
+/// The most common cookie notices, for as long as the real list is missing. Only
+/// notices that do not cover the page or stop it from scrolling can be hidden this
+/// way; for the others the script that shows them is blocked too.
+pub(crate) const COOKIE_NOTICE_RULES: &str = "\
+! Title: Built-in cookie notice rules
+||consensu.org^$third-party
+||consent.cookiebot.com^$third-party
+||consent.trustarc.com^$third-party
+||cookie-script.com^$third-party
+||cookielaw.org^$third-party
+||cookieyes.com^$third-party
+||cdn.iubenda.com^$third-party
+||consentmanager.net^$third-party
+||osano.com^$third-party
+||privacy-center.org^$third-party
+||quantcast.mgr.consensu.org^$third-party
+||sp-prod.net^$third-party
+||usercentrics.eu^$third-party
+###CybotCookiebotDialog
+###CybotCookiebotDialogBodyUnderlay
+###cookie-banner
+###cookie-consent
+###cookie-law-info-bar
+###cookie-notice
+###didomi-host
+###hs-eu-cookie-confirmation
+###iubenda-cs-banner
+###moove_gdpr_cookie_info_bar
+###onetrust-consent-sdk
+###truste-consent-track
+###usercentrics-root
+##.cc-window
+##.cky-consent-container
+##.cky-overlay
+##.cookie-banner
+##.cookie-consent
+##.cookie-notice
+##.fc-consent-root
+##.osano-cm-window
+##.qc-cmp2-container
+##div[id^=\"sp_message_container_\"]
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;

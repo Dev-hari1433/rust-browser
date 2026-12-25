@@ -17,6 +17,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use url::Url;
 
+pub use dom::parse;
+
 /// Larger pages are refused; no article comes close.
 pub const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 

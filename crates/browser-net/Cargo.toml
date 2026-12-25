@@ -13,9 +13,13 @@ adblock = { version = "0.14", default-features = false, features = [
     "embedded-domain-resolver",
     "full-regex-handling",
 ] }
+base64 = "0.22"
 browser-core = { workspace = true }
+browser-reader = { workspace = true }
 bytes = "1"
+dom_query = { version = "0.30", default-features = false }
 flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = { version = "0.3", features = ["std"] }
 http = "1"
 http-body-util = "0.1"

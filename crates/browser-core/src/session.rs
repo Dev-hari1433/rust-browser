@@ -135,6 +135,7 @@ impl SessionManager {
             self.tab(opener).is_some_and(Tab::is_private) || self.closed_private.contains(&opener);
         let mut tab = if private { Tab::new_private(id) } else { Tab::new(id) };
         tab.mark_live();
+        tab.opener = Some(opener);
         self.insert(index, tab);
         self.set_active(Some(id));
     }
@@ -149,6 +150,20 @@ impl SessionManager {
     pub fn open_private(&mut self, activate: bool) -> TabId {
         let id = self.ids.next_id();
         self.open_tab(Tab::new_private(id), activate)
+    }
+
+    /// Opens a blank tab for a link of `opener`, next to it and as private as it.
+    pub fn open_from(&mut self, opener: TabId, activate: bool) -> Result<TabId, SessionError> {
+        let index = self.index_of(opener)? + 1;
+        let id = self.ids.next_id();
+        let private = self.tab(opener).is_some_and(Tab::is_private);
+        let mut tab = if private { Tab::new_private(id) } else { Tab::new(id) };
+        tab.opener = Some(opener);
+        self.insert(index, tab);
+        if activate {
+            self.set_active(Some(id));
+        }
+        Ok(id)
     }
 
     fn open_tab(&mut self, tab: Tab, activate: bool) -> TabId {
@@ -181,13 +196,13 @@ impl SessionManager {
         Some(target)
     }
 
-    /// Closes a tab. If it was active, the nearest tab of the same kind to its left
-    /// takes over (the opener, for a pop-up), or else to its right; only then a tab
-    /// of the other kind. Returns the tab that is active afterwards.
+    /// Closes a tab. If it was active, the tab that opened it takes over, or else the
+    /// nearest one of the same kind to its left, or to its right; only then a tab of
+    /// the other kind. Returns the tab that is active afterwards.
     pub fn close(&mut self, id: TabId) -> Result<Option<TabId>, SessionError> {
         let index = self.index_of(id)?;
         let tab = self.tabs.remove(index);
-        let private = tab.is_private();
+        let (private, opener) = (tab.is_private(), tab.opener);
         if private {
             self.closed_private.push(id);
         } else if tab.url().is_some() {
@@ -198,7 +213,8 @@ impl SessionManager {
         }
         self.bus.publish(BrowserEvent::TabClosed(id));
         if self.active == Some(id) {
-            self.set_active(self.successor(index, private));
+            let opener = opener.filter(|opener| self.tab(*opener).is_some());
+            self.set_active(opener.or_else(|| self.successor(index, private)));
         }
         if private && !self.tabs.iter().any(Tab::is_private) {
             self.bus.publish(BrowserEvent::PrivateSessionEnded);
@@ -286,6 +302,15 @@ impl SessionManager {
 
     pub fn set_reader_active(&mut self, id: TabId, active: bool) -> Result<(), SessionError> {
         self.update_details(id, |details| details.reader_active = active)
+    }
+
+    /// Covers the tab's page with the start page, or uncovers it.
+    pub fn set_home(&mut self, id: TabId, home: bool) -> Result<(), SessionError> {
+        self.update_details(id, |details| details.home = home)
+    }
+
+    pub fn set_offline(&mut self, id: TabId, offline: bool) -> Result<(), SessionError> {
+        self.update_details(id, |details| details.offline = offline)
     }
 
     pub fn count_blocked_request(&mut self, id: TabId) -> Result<(), SessionError> {
@@ -790,8 +815,33 @@ mod tests {
                 thumbnail_version: 2,
                 security: Security::Secure,
                 reader_active: true,
+                home: false,
+                offline: false,
             }
         );
         assert!(session.set_desktop_mode(TabId(99), true).is_err());
+    }
+
+    #[test]
+    fn closing_a_child_returns_to_its_opener() {
+        let mut session = SessionManager::default();
+        let first = session.open(true);
+        let other = session.open(false);
+        let a = session.open_from(first, false).unwrap();
+        let b = session.open_from(first, true).unwrap();
+        let order: Vec<_> = session.tabs().iter().map(Tab::id).collect();
+        assert_eq!(order, [first, b, a, other]);
+        assert_eq!(session.active_id(), Some(b));
+        session.activate(a).unwrap();
+        assert_eq!(session.close(a).unwrap(), Some(first), "and not its neighbour");
+        session.close(first).unwrap();
+        session.activate(b).unwrap();
+        assert_eq!(session.close(b).unwrap(), Some(other));
+
+        let private = session.open_private(true);
+        let child = session.open_from(private, true).unwrap();
+        assert!(session.tab(child).unwrap().is_private());
+        assert_eq!(session.tab(child).unwrap().opener(), Some(private));
+        assert!(session.open_from(first, true).is_err());
     }
 }

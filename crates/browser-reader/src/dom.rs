@@ -22,7 +22,9 @@ const CHUNK_BYTES: usize = 4096;
 /// tokenizer slow, such as a single tag with a million attributes.
 const PARSE_TIME: Duration = Duration::from_secs(5);
 
-pub(crate) fn parse(html: &str) -> Result<Document, ReaderError> {
+/// Parses a page, unless that takes unreasonable time or memory. Also for others who
+/// have to work on pages as the web delivers them.
+pub fn parse(html: &str) -> Result<Document, ReaderError> {
     let options = ParseOpts {
         tokenizer: TokenizerOpts::default(),
         // Scripts never run here, so `<noscript>` holds markup rather than text.

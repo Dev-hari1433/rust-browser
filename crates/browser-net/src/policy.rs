@@ -10,8 +10,10 @@ use browser_core::BrowserConfig;
 use url::Url;
 
 use crate::blocker::{AdblockPolicy, ContentBlocker};
+use crate::log::RequestLog;
 use crate::request::{RequestInfo, ResourceKind, is_loopback, is_private_network};
 use crate::stats::{Counters, PolicyStats};
+use crate::tracking::TrackingParamPolicy;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BlockReason {
@@ -42,8 +44,10 @@ impl fmt::Display for BlockReason {
 pub enum Decision {
     Allow,
     Block(BlockReason),
-    /// Load this URL instead.
+    /// Load this URL instead, which is the same over HTTPS.
     Upgrade(Url),
+    /// Load this URL instead, which is the same without tracking parameters.
+    Clean(Url),
     /// Answer locally, for example with an inert stand-in for a tracking script.
     Respond {
         content_type: Cow<'static, str>,
@@ -65,7 +69,9 @@ pub trait RequestPolicy: Send + Sync {
 pub struct PolicyEngine {
     policies: Vec<Box<dyn RequestPolicy>>,
     https_only: Arc<AtomicBool>,
+    tracking: Option<TrackingParamPolicy>,
     counters: Counters,
+    log: RequestLog,
 }
 
 impl fmt::Debug for PolicyEngine {
@@ -94,6 +100,9 @@ impl PolicyEngine {
         let mut engine = Self::default();
         engine.push(HostBlocklist::new(&config.blocked_hosts));
         engine.push(PrivateNetworkGuard);
+        let tracking = TrackingParamPolicy::new(config.strip_tracking);
+        engine.push(tracking.clone());
+        engine.tracking = Some(tracking);
         // Before the upgrade, which would otherwise let plain-HTTP ads through.
         if let Some(blocker) = blocker {
             engine.push(AdblockPolicy(blocker));
@@ -107,6 +116,19 @@ impl PolicyEngine {
     /// from a configuration.
     pub fn set_https_only(&self, enabled: bool) {
         self.https_only.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Whether to remove tracking parameters from the addresses of pages. Like
+    /// [`set_https_only`](Self::set_https_only), only for engines from a configuration.
+    pub fn set_strip_tracking(&self, enabled: bool) {
+        if let Some(tracking) = &self.tracking {
+            tracking.set_enabled(enabled);
+        }
+    }
+
+    /// What was decided recently.
+    pub fn log(&self) -> &RequestLog {
+        &self.log
     }
 
     /// Adds a policy that runs after the existing ones.
@@ -135,8 +157,10 @@ impl PolicyEngine {
             Decision::Allow => &self.counters.allowed,
             Decision::Block(_) | Decision::Respond { .. } => &self.counters.blocked,
             Decision::Upgrade(_) => &self.counters.upgraded,
+            Decision::Clean(_) => &self.counters.cleaned,
         };
         counter.fetch_add(1, Ordering::Relaxed);
+        self.log.record(request, &decision);
         decision
     }
 
@@ -344,7 +368,7 @@ mod tests {
             ..subresource("https://ok.example/", "https://ok.example/x.js")
         };
         assert!(matches!(engine.decide(&script), Decision::Respond { .. }));
-        assert_eq!(engine.stats(), PolicyStats { allowed: 1, blocked: 2, upgraded: 1 });
+        assert_eq!(engine.stats(), PolicyStats { allowed: 1, blocked: 2, upgraded: 1, cleaned: 0 });
     }
 
     #[test]
