@@ -703,6 +703,7 @@ version = "0.1.0"
 dependencies = [
  "adblock",
  "browser-core",
+ "browser-ext",
  "browser-net",
  "content-security-policy",
  "dpi",
@@ -727,12 +728,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "browser-ext"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "browser-ffi"
 version = "0.1.0"
 dependencies = [
  "android_logger",
  "browser-core",
  "browser-engine",
+ "browser-ext",
  "browser-net",
  "browser-reader",
  "browser-storage",

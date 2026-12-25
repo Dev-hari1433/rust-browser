@@ -12,7 +12,8 @@ use std::{fs, thread};
 use browser_engine::{EngineCommand, SurfaceTarget};
 use browser_ffi::{
     AccessibleNode, Browser, BrowserListener, BrowserOptions, BrowserState, DownloadInfo,
-    LoadState, Prompt, PromptAnswer, PromptKind, Settings,
+    InternalPage, LoadState, Prompt, PromptAnswer, PromptKind, Settings, Shortcut, UserContent,
+    UserContentKind,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -45,6 +46,7 @@ impl BrowserListener for Listener {
     fn on_clipboard_read(&self, _: u64) {}
     fn on_location_wanted(&self, _: bool) {}
     fn on_location_not_wanted(&self) {}
+    fn on_internal_page(&self, _: InternalPage) {}
     fn on_accessibility_tree(&self, _: Vec<AccessibleNode>) {}
 }
 
@@ -193,6 +195,10 @@ fn opens_pages_and_saves_the_session() {
     browser.toggle_reader();
     wait_for_picture(&browser, |image| image.get_pixel(5, 5).0 == [0, 255, 0, 255]);
 
+    extras_work_together(&browser, &states, &format!("http://{address}"));
+
+    browser.open(format!("{address}/article"));
+    wait_for_title(&states, "/article");
     let performance = browser.performance();
     assert!(performance.startup_millis.is_some_and(|millis| millis > 100), "{performance:?}");
     assert!(performance.frames > 0 && performance.resident_megabytes > 0, "{performance:?}");
@@ -204,4 +210,87 @@ fn opens_pages_and_saves_the_session() {
         assert!(Instant::now() < deadline, "the session was not saved");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// What only the API and all layers together can show.
+fn extras_work_together(browser: &Browser, states: &Receiver<BrowserState>, address: &str) {
+    // Engines of the user's own are checked, used, and forgotten.
+    let engines = browser.search_engines().len();
+    assert!(browser.add_search_engine("Mine".into(), "https://no.example/".into()).is_err());
+    browser.add_search_engine("Mine".into(), format!("{address}/find?q=%s")).unwrap();
+    assert!(browser.add_search_engine("mine".into(), format!("{address}/%s")).is_err());
+    assert_eq!(browser.search_engines().len(), engines + 1);
+    browser.search_with("Mine".into(), "two words".into());
+    let tab = wait_for_title(states, "/find?q=two+words").active_tab.unwrap();
+    assert!(tab.can_go_back);
+    browser.remove_search_engine("Mine".into()).unwrap();
+    assert_eq!(browser.search_engines().len(), engines);
+    // Off by default.
+    assert!(browser.search_suggestions("whales".into(), false).is_empty());
+
+    let id = browser.add_shortcut("example.com".into(), "Example".into()).unwrap();
+    let url = "https://example.org/".to_owned();
+    browser.update_shortcut(Shortcut { id, title: "Changed".into(), url: url.clone() }).unwrap();
+    assert_eq!(browser.shortcuts()[0].url, url);
+    browser.remove_shortcut(id).unwrap();
+    assert!(browser.shortcuts().is_empty());
+
+    let steps = browser.tab_history()[1].steps;
+    assert_eq!(steps, -1);
+
+    // A style of the user turns the green pages blue, at once.
+    let style = |source: &str| UserContent {
+        id: 0,
+        kind: UserContentKind::Style,
+        name: String::new(),
+        site: "127.0.0.1".into(),
+        source: source.into(),
+        enabled: true,
+    };
+    assert!(browser.save_user_content(style(" ")).is_err());
+    let id = browser.save_user_content(style("html { background: #00f !important }")).unwrap();
+    wait_for_picture(browser, |image| image.get_pixel(5, 5).0 == [0, 0, 255, 255]);
+    browser.enable_user_content(id, false).unwrap();
+    wait_for_picture(browser, |image| image.get_pixel(5, 5).0 == [0, 255, 0, 255]);
+    browser.delete_user_content(id).unwrap();
+    assert!(browser.user_content().is_empty());
+
+    // A saved page looks the same from the device.
+    browser.open(format!("{address}/keep"));
+    wait_for_title(states, "/keep");
+    browser.save_page();
+    let deadline = Instant::now() + TIMEOUT;
+    while browser.saved_pages().is_empty() {
+        assert!(Instant::now() < deadline, "the page was not saved");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let page = browser.saved_pages().remove(0);
+    assert!(page.title == "/keep" && page.bytes > 0, "{page:?}");
+    browser.open_saved_page(page.id);
+    assert!(wait_for_title(states, "/keep").active_tab.unwrap().url.is_some());
+    wait_for_picture(browser, |image| image.get_pixel(5, 5).0 == [0, 255, 0, 255]);
+    browser.close_tab();
+    browser.delete_saved_page(page.id).unwrap();
+    assert!(browser.saved_pages().is_empty());
+
+    // The diagnostics answer only while they are on.
+    assert_eq!(browser.diagnostics_address(), None);
+    let mut settings = browser.settings();
+    (settings.developer_tools, settings.diagnostic_server) = (true, true);
+    browser.update_settings(settings.clone()).unwrap();
+    let diagnostics = browser.diagnostics_address().unwrap();
+    browser.open(format!("{address}/logged"));
+    wait_for_title(states, "/logged");
+    assert!(browser.request_log(10).iter().any(|request| request.url.ends_with("/logged")));
+    let (host, path) = diagnostics.trim_start_matches("http://").split_once('/').unwrap();
+    let mut stream = std::net::TcpStream::connect(host).unwrap();
+    write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut report = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut report).unwrap();
+    assert!(report.contains("/logged") && report.contains("\"servo\":\"0.9.0\""), "{report}");
+    (settings.developer_tools, settings.diagnostic_server) = (false, false);
+    browser.update_settings(settings).unwrap();
+    assert_eq!(browser.diagnostics_address(), None);
+    assert!(browser.request_log(10).is_empty());
+    assert!(!browser.frame_times().micros.is_empty());
 }

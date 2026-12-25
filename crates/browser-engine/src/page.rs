@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use browser_core::external::{Navigation, classify};
 use browser_core::{Security, TabId, TabIdAllocator};
+use browser_ext::{Extensions, PageExtras};
 use browser_net::download::file_name;
 use browser_net::{BlockReason, ContentBlocker, Decision, PolicyEngine, RequestInfo, ResourceKind};
 use content_security_policy::Destination;
@@ -17,17 +18,17 @@ use net::browser_hooks;
 use servo::accesskit::TreeUpdate;
 use servo::user_contents::UserStyleSheet;
 use servo::{
-    AuthenticationRequest, ClipboardDelegate, CreateNewWebViewRequest, EmbedderControl,
-    EmbedderControlId, GeolocationDelegate, GeolocationWatchId, JSValue, LoadStatus,
-    NavigationRequest, PermissionFeature, PermissionRequest, PositionRequest, PositionWatch,
-    RenderingContext, Servo, ServoDelegate, ServoError, ServoUrl, StringRequest, UserAgentPlatform,
-    UserContentManager, UserScript, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
-    WebViewDelegate, WebViewId,
+    AuthenticationRequest, ClipboardDelegate, ConsoleLogLevel, CreateNewWebViewRequest,
+    EmbedderControl, EmbedderControlId, GeolocationDelegate, GeolocationWatchId, JSValue,
+    LoadStatus, NavigationRequest, PermissionFeature, PermissionRequest, PositionRequest,
+    PositionWatch, RenderingContext, Servo, ServoDelegate, ServoError, ServoUrl, StringRequest,
+    UserAgentPlatform, UserContentManager, UserScript, WebResourceLoad, WebResourceResponse,
+    WebView, WebViewBuilder, WebViewDelegate, WebViewId,
 };
 use url::Url;
 
 use crate::accessibility::AccessibilityTree;
-use crate::backend::{EngineEvent, EventSink, LoadPhase, PageOptions};
+use crate::backend::{ConsoleLevel, EngineEvent, EventSink, LoadPhase, PageOptions};
 use crate::prompts::{self, PendingPrompt, Permission, Prompt, PromptId, Waiting};
 use crate::surface::Surface;
 use crate::{pages, scripts};
@@ -37,21 +38,41 @@ const MAX_PAGES: usize = 32;
 /// The width that pages for computers are laid out in, as in other mobile browsers.
 const DESKTOP_WIDTH: f32 = 980.0;
 
+/// Pages can write as much as they like, but nobody reads more of it.
+const MAX_CONSOLE_MESSAGE: usize = 2_000;
+
 /// One web page with everything that is particular to it.
 pub(crate) struct Page {
     pub view: WebView,
     pub state: Rc<PageState>,
 }
 
+/// A document that takes the place of the one at an address.
+pub(crate) enum Substitute {
+    /// Our own design, which needs no changes.
+    Reader(String),
+    /// A copy of the page, which looks like the page.
+    Saved(String),
+}
+
+/// What [`Extensions`] added to a page.
+#[derive(Default)]
+struct Extras {
+    source: PageExtras,
+    scripts: Vec<Rc<UserScript>>,
+    styles: Vec<Rc<UserStyleSheet>>,
+}
+
 pub(crate) struct PageState {
     pub tab: TabId,
     pub options: Cell<PageOptions>,
     /// The document to show instead of the next one that is loaded.
-    pub reader: RefCell<Option<String>>,
+    pub substitute: RefCell<Option<Substitute>>,
     pub accessibility: RefCell<AccessibilityTree>,
     content: UserContentManager,
     stylesheet: RefCell<Option<Rc<UserStyleSheet>>>,
     user_agent_script: RefCell<Option<Rc<UserScript>>>,
+    extras: RefCell<Extras>,
     security: Cell<Security>,
     keyboard: Cell<Option<EmbedderControlId>>,
     /// Whether any document has arrived yet.
@@ -69,11 +90,12 @@ impl PageState {
         Rc::new(Self {
             tab,
             options: Cell::new(options),
-            reader: RefCell::default(),
+            substitute: RefCell::default(),
             accessibility: RefCell::default(),
             content,
             stylesheet: RefCell::default(),
             user_agent_script: RefCell::default(),
+            extras: RefCell::default(),
             security: Cell::default(),
             keyboard: Cell::default(),
             shown: Cell::default(),
@@ -96,6 +118,34 @@ impl PageState {
             self.content.add_stylesheet(sheet.clone());
             *current = Some(sheet);
         }
+    }
+
+    /// Adds what the user wants on the page about to load, instead of what was there.
+    fn extend(&self, wanted: PageExtras) {
+        if self.extras.borrow().source == wanted {
+            return;
+        }
+        let old = self.extras.take();
+        for script in old.scripts {
+            self.content.remove_script(script);
+        }
+        for style in old.styles {
+            self.content.remove_stylesheet(style);
+        }
+        let Ok(base) = Url::parse("about:blank") else { return };
+        let mut new = Extras::default();
+        for source in &wanted.scripts {
+            let script = Rc::new(UserScript::new(source.clone(), None));
+            self.content.add_script(script.clone());
+            new.scripts.push(script);
+        }
+        for css in &wanted.styles {
+            let style = Rc::new(UserStyleSheet::new(css.clone(), base.clone()));
+            self.content.add_stylesheet(style.clone());
+            new.styles.push(style);
+        }
+        new.source = wanted;
+        self.extras.replace(new);
     }
 
     fn set_user_agent(&self, view: &WebView, desktop: bool) {
@@ -185,6 +235,8 @@ pub(crate) struct Shared {
     pub policy: Arc<PolicyEngine>,
     events: EventSink,
     blocker: ContentBlocker,
+    extensions: Extensions,
+    pub reports_console: Cell<bool>,
     global_privacy_control: bool,
     tab_ids: TabIdAllocator,
     network: Network,
@@ -210,6 +262,7 @@ pub(crate) struct SharedOptions {
     pub events: EventSink,
     pub policy: Arc<PolicyEngine>,
     pub blocker: ContentBlocker,
+    pub extensions: Extensions,
     pub global_privacy_control: bool,
     pub tab_ids: TabIdAllocator,
 }
@@ -233,6 +286,8 @@ impl Shared {
             policy: options.policy,
             events: options.events,
             blocker: options.blocker,
+            extensions: options.extensions,
+            reports_console: Cell::default(),
             global_privacy_control: options.global_privacy_control,
             tab_ids: options.tab_ids,
             network,
@@ -419,11 +474,22 @@ impl Shared {
                 .or_else(|| page.and_then(|(view, _)| view.url())),
             page: shown,
             is_redirect: request.is_redirect,
+            // Requests without a page could belong to a private one.
+            private: page.is_none_or(|(_, state)| state.options.get().private),
             url: url.clone(),
         };
         if let Some((_, state)) = page.filter(|_| is_page) {
             self.network.lock().failures.remove(&state.tab);
-            if let Some(html) = state.reader.take() {
+            let substitute = state.substitute.take();
+            state.extend(match &substitute {
+                Some(Substitute::Reader(_)) => PageExtras::default(),
+                // The copy runs no scripts of its own, and gets none either.
+                Some(Substitute::Saved(_)) => {
+                    PageExtras { scripts: Vec::new(), ..self.extensions.for_page(&url) }
+                }
+                None => self.extensions.for_page(&url),
+            });
+            if let Some(Substitute::Reader(html) | Substitute::Saved(html)) = substitute {
                 return respond(load, StatusCode::OK, HTML, html.into_bytes());
             }
             state.hide_ads(&self.blocker, &url);
@@ -439,6 +505,10 @@ impl Shared {
             Decision::Respond { content_type, body } => {
                 return respond(load, StatusCode::OK, &content_type, body.into_owned());
             }
+            Decision::Clean(target) => {
+                let page = pages::redirect(&target);
+                return respond(load, StatusCode::OK, HTML, page.into_bytes());
+            }
             Decision::Upgrade(target) if shows_document && info.method == "GET" => {
                 let page = pages::redirect(&target);
                 return respond(load, StatusCode::OK, HTML, page.into_bytes());
@@ -447,8 +517,9 @@ impl Shared {
             // risk of doing it insecurely.
             Decision::Upgrade(_) => BlockReason::Insecure,
             Decision::Block(reason) => reason,
-        }
-        .to_string();
+        };
+        let is_ad = matches!(reason, BlockReason::Filter(_) | BlockReason::BlockedHost(_));
+        let reason = reason.to_string();
 
         if info.kind == ResourceKind::Document {
             let page = pages::blocked(&url, &reason);
@@ -459,7 +530,7 @@ impl Shared {
         } else {
             load.intercept(WebResourceResponse::new(url.clone())).cancel();
         }
-        self.emit(EngineEvent::RequestBlocked { tab, url, reason });
+        self.emit(EngineEvent::RequestBlocked { tab, url, reason, is_ad });
     }
 }
 
@@ -647,6 +718,23 @@ impl WebViewDelegate for PageDelegate {
 
     fn notify_closed(&self, _: WebView) {
         self.emit(EngineEvent::CloseRequested { tab: self.state.tab });
+    }
+
+    fn show_console_message(&self, _: WebView, level: ConsoleLogLevel, message: String) {
+        if !self.shared.reports_console.get() || self.state.options.get().private {
+            return;
+        }
+        let level = match level {
+            ConsoleLogLevel::Debug | ConsoleLogLevel::Trace => ConsoleLevel::Debug,
+            ConsoleLogLevel::Warn => ConsoleLevel::Warning,
+            ConsoleLogLevel::Error => ConsoleLevel::Error,
+            ConsoleLogLevel::Log
+            | ConsoleLogLevel::Info
+            | ConsoleLogLevel::Dir
+            | ConsoleLogLevel::Table => ConsoleLevel::Info,
+        };
+        let message = message.chars().take(MAX_CONSOLE_MESSAGE).collect();
+        self.emit(EngineEvent::Console { tab: self.state.tab, level, message });
     }
 
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {

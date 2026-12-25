@@ -234,9 +234,9 @@ impl Tab {
     }
 
     /// Whether the start page is on screen when this tab is: because it covers the page,
-    /// or because there is no page.
+    /// or because there is none. A pop-up has a page before it has an address.
     pub fn shows_home(&self) -> bool {
-        self.details.home || self.url.is_none()
+        self.details.home || (self.url.is_none() && !self.live)
     }
 
     pub fn opener(&self) -> Option<TabId> {

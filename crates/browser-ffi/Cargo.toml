@@ -12,6 +12,7 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 browser-core = { workspace = true }
 browser-engine = { workspace = true }
+browser-ext = { workspace = true }
 browser-net = { workspace = true }
 browser-reader = { workspace = true }
 browser-storage = { workspace = true }

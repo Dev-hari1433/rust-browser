@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use browser_core::{ExternalLink, Security, TabId, TabIdAllocator};
+use browser_ext::Extensions;
 use browser_net::{ContentBlocker, PolicyEngine};
 use image::RgbaImage;
 use thiserror::Error;
@@ -40,6 +41,8 @@ pub struct EngineOptions {
     pub policy: Arc<PolicyEngine>,
     /// Hides what the ads leave behind. Blocking requests is up to `policy`.
     pub blocker: ContentBlocker,
+    /// What the user adds to pages.
+    pub extensions: Extensions,
     /// Every connection goes through this HTTP proxy. Without it, Servo connects by
     /// itself and looks names up with the system.
     pub proxy_uri: Option<String>,
@@ -119,6 +122,11 @@ pub enum EngineCommand {
     Stop(TabId),
     GoBack(TabId),
     GoForward(TabId),
+    /// Goes to a page further away in the history: back if negative.
+    GoBy {
+        tab: TabId,
+        steps: i32,
+    },
     ActivateTab(Option<TabId>),
     /// Drops the page. A later `Load` of the same tab makes a new one, without the
     /// history of the old.
@@ -168,6 +176,15 @@ pub enum EngineCommand {
         tab: TabId,
         html: String,
     },
+    /// Opens a saved copy of the page at `url`. Nothing is loaded from there.
+    ShowSaved {
+        tab: TabId,
+        url: Url,
+        options: PageOptions,
+        html: String,
+    },
+    /// Whether to report what pages write to their console.
+    ReportConsole(bool),
     /// Replies with a JPEG of the active page.
     Thumbnail {
         max_width: u32,
@@ -185,7 +202,13 @@ pub enum EngineCommand {
         private: bool,
         reply: Reply<Option<String>>,
     },
-    ClearBrowsingData,
+    /// Replies when it is done. Private pages are not affected.
+    ClearBrowsingData {
+        /// Cookies and everything else that sites store.
+        sites: bool,
+        cache: bool,
+        reply: Reply<()>,
+    },
     /// Forgets what the private pages left in memory, once all of them are closed.
     ClearPrivateData,
     /// Runs a script in the active page and replies with its result as text.
@@ -212,6 +235,7 @@ impl fmt::Debug for EngineCommand {
             Self::Stop(_) => "Stop",
             Self::GoBack(_) => "GoBack",
             Self::GoForward(_) => "GoForward",
+            Self::GoBy { .. } => "GoBy",
             Self::ActivateTab(_) => "ActivateTab",
             Self::CloseTab(_) => "CloseTab",
             Self::Touch { .. } => "Touch",
@@ -226,12 +250,14 @@ impl fmt::Debug for EngineCommand {
             Self::FindNext { .. } => "FindNext",
             Self::ReadPage { .. } => "ReadPage",
             Self::ShowReader { .. } => "ShowReader",
+            Self::ShowSaved { .. } => "ShowSaved",
+            Self::ReportConsole(_) => "ReportConsole",
             Self::Thumbnail { .. } => "Thumbnail",
             Self::ProvidePosition(_) => "ProvidePosition",
             Self::SetAccessibility(_) => "SetAccessibility",
             Self::AccessibilityAction { .. } => "AccessibilityAction",
             Self::Cookies { .. } => "Cookies",
-            Self::ClearBrowsingData => "ClearBrowsingData",
+            Self::ClearBrowsingData { .. } => "ClearBrowsingData",
             Self::ClearPrivateData => "ClearPrivateData",
             Self::Evaluate { .. } => "Evaluate",
             Self::Capture { .. } => "Capture",
@@ -245,6 +271,14 @@ pub enum LoadPhase {
     HeadParsed,
     Finished,
     Stopped,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConsoleLevel {
+    Debug,
+    Info,
+    Warning,
+    Error,
 }
 
 /// Emitted on the engine thread, so sinks must return quickly.
@@ -274,6 +308,8 @@ pub enum EngineEvent {
         tab: Option<TabId>,
         url: Url,
         reason: String,
+        /// Whether it was an ad or tracker, rather than merely insecure.
+        is_ad: bool,
     },
     /// A page opened a new tab, which already has its own page.
     PopupOpened {
@@ -293,6 +329,12 @@ pub enum EngineEvent {
         tab: TabId,
         url: Url,
         title: Option<String>,
+    },
+    /// A page wrote to its console. Only after [`EngineCommand::ReportConsole`].
+    Console {
+        tab: TabId,
+        level: ConsoleLevel,
+        message: String,
     },
     SecurityChanged {
         tab: TabId,

@@ -5,6 +5,9 @@ use std::time::{Duration, Instant};
 
 /// About four seconds at 120 Hz.
 const RECENT_FRAMES: usize = 512;
+/// More than any screen shows in a second.
+const LAST_FRAMES: usize = 256;
+const SECOND: Duration = Duration::from_secs(1);
 /// A longer pause means that nothing was moving, not that a frame was late.
 const PAUSE: Duration = Duration::from_millis(250);
 const DEFAULT_REFRESH_MICROS: u32 = 16_667;
@@ -23,6 +26,14 @@ pub struct Performance {
     pub first_frame: Option<Instant>,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FrameTimes {
+    /// Times between frames as in [`Performance`], in any order.
+    pub micros: Vec<u32>,
+    /// Frames drawn within the last second.
+    pub last_second: u32,
+}
+
 pub(crate) struct Stats(Mutex<Frames>);
 
 pub(crate) static STATS: Stats = Stats(Mutex::new(Frames::new()));
@@ -32,6 +43,8 @@ struct Frames {
     last: Option<Instant>,
     recent: [u32; RECENT_FRAMES],
     recorded: usize,
+    /// When the latest frames were drawn, by their number.
+    drawn_at: [Option<Instant>; LAST_FRAMES],
 }
 
 impl Frames {
@@ -44,10 +57,17 @@ impl Frames {
             refresh_period_micros: DEFAULT_REFRESH_MICROS,
             first_frame: None,
         };
-        Self { total, last: None, recent: [0; RECENT_FRAMES], recorded: 0 }
+        Self {
+            total,
+            last: None,
+            recent: [0; RECENT_FRAMES],
+            recorded: 0,
+            drawn_at: [None; LAST_FRAMES],
+        }
     }
 
     fn drawn(&mut self, now: Instant) {
+        self.drawn_at[self.total.frames as usize % LAST_FRAMES] = Some(now);
         self.total.frames += 1;
         self.total.first_frame.get_or_insert(now);
         let Some(last) = self.last.replace(now) else { return };
@@ -61,6 +81,15 @@ impl Frames {
         }
         self.recent[self.recorded % RECENT_FRAMES] = micros;
         self.recorded += 1;
+    }
+
+    fn frame_times(&self, now: Instant) -> FrameTimes {
+        let is_recent =
+            |at: &&Option<Instant>| at.is_some_and(|at| now.saturating_duration_since(at) < SECOND);
+        FrameTimes {
+            micros: self.recent[..self.recorded.min(RECENT_FRAMES)].to_vec(),
+            last_second: self.drawn_at.iter().filter(is_recent).count() as u32,
+        }
     }
 
     fn summary(&self) -> Performance {
@@ -91,6 +120,11 @@ impl Stats {
         self.with(|frames| frames.total.refresh_period_micros = micros);
     }
 
+    pub fn frame_times(&self) -> FrameTimes {
+        let now = Instant::now();
+        self.with(|frames| frames.frame_times(now))
+    }
+
     pub fn summary(&self) -> Performance {
         self.with(|frames| frames.summary())
     }
@@ -119,5 +153,17 @@ mod tests {
         let summary = frames.summary();
         assert_eq!((summary.frames, summary.slow_frames), (106, 10));
         assert_eq!((summary.median_frame_micros, summary.p95_frame_micros), (16_000, 40_000));
+    }
+
+    #[test]
+    fn only_frames_of_the_last_second_count_as_current() {
+        let mut frames = Frames::new();
+        let start = Instant::now();
+        for number in 0..300 {
+            frames.drawn(start + Duration::from_millis(10 * number));
+        }
+        let times = frames.frame_times(start + Duration::from_millis(2_995));
+        assert_eq!((times.micros.len(), times.last_second), (299, 100));
+        assert_eq!(frames.frame_times(start + Duration::from_secs(10)).last_second, 0);
     }
 }

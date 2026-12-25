@@ -11,11 +11,14 @@ uniffi::setup_scaffolding!();
 
 mod browser;
 mod controller;
+mod diagnostics;
 mod downloads;
+mod extras;
 mod guard;
 mod logging;
 mod notify;
 mod prompts;
+mod saved;
 mod services;
 #[cfg(target_os = "android")]
 mod surface_jni;
@@ -23,4 +26,5 @@ mod thumbnails;
 mod types;
 
 pub use browser::Browser;
+pub use extras::record_crash;
 pub use types::*;

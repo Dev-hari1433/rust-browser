@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 
 use browser_core::{BrowserConfig, DohMode, Security, TabId, TabIdAllocator, Url};
 use browser_engine::{
-    AccessibilityAction, AccessibleNode, AccessibleRole, EditKey, EngineCommand, EngineError,
-    EngineEvent, EngineHandle, EngineOptions, LoadPhase, PageOptions, Permission, Position, Prompt,
-    PromptAnswer, PromptId, RgbaImage, SurfaceTarget, TouchPhase,
+    AccessibilityAction, AccessibleNode, AccessibleRole, ConsoleLevel, EditKey, EngineCommand,
+    EngineError, EngineEvent, EngineHandle, EngineOptions, LoadPhase, PageOptions, Permission,
+    Position, Prompt, PromptAnswer, PromptId, RgbaImage, SurfaceTarget, TouchPhase,
 };
+use browser_ext::{Extensions, UserScript, UserStyle};
 use browser_net::{ContentBlocker, DohConfig, PolicyEngine, ProxyServer, Resolver, tls_config};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -54,6 +55,11 @@ fn page(path: &str) -> Option<&'static str> {
              <p style='display:none'>hidden needle</p><div class=sponsored-box>Buy!</div>\
              <div class=built-in-ad>Ad</div><div style='height:5000px'></div>\
              <p id=last>The last Needle</p>"
+        }
+        "/extras" => {
+            "<!doctype html><title>Extras</title><style>p{color:#000;background:#fff}</style>\
+             <p id=text>Text</p><img id=picture style='background:#0f0'>\
+             <script>console.warn('from', 'page'); window.early = window.byScript</script>"
         }
         "/agent" => "<!doctype html><title>Agent</title><p>Agent",
         _ => return None,
@@ -109,7 +115,7 @@ fn serve() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                     let _ = stream.write_all(answer.as_bytes());
                     return;
                 }
-                if path == "/agent" {
+                if path.starts_with("/agent") {
                     log.lock().unwrap().push(head);
                 }
                 if path.starts_with("/hang") {
@@ -117,7 +123,7 @@ fn serve() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
                     thread::sleep(Duration::from_secs(600));
                     return;
                 }
-                let (status, body) = match page(&path) {
+                let (status, body) = match page(path.split('?').next().unwrap_or_default()) {
                     Some(body) => ("200 OK", body),
                     None => ("404 Not Found", "missing"),
                 };
@@ -318,10 +324,12 @@ fn browses_with_servo() {
     let proxy = runtime.block_on(ProxyServer::start(resolver)).unwrap();
     let blocker = ContentBlocker::new();
     blocker.install(rules());
+    let extensions = Extensions::default();
     let options = || EngineOptions {
         data_dir: profile.path().to_owned(),
         policy: Arc::new(PolicyEngine::from_config(&config)),
         blocker: blocker.clone(),
+        extensions: extensions.clone(),
         proxy_uri: Some(proxy.uri()),
         global_privacy_control: true,
         tab_ids: tab_ids.clone(),
@@ -468,6 +476,8 @@ fn browses_with_servo() {
     prompts_reach_the_user(&browser, tab, &url);
     links_and_files_leave_the_browser(&browser, tab, &url);
     page_tools_work(&browser, tab, &url, &requests);
+    the_user_can_add_to_pages(&browser, tab, &url, &extensions);
+    addresses_and_copies(&browser, tab, tab_ids.next_id(), &url, &requests);
     private_tabs_are_kept_apart(&browser, tab, tab_ids.next_id(), &url);
     a_bad_certificate_needs_consent(&browser, tab);
     a_screen_reader_can_use_the_page(&browser, tab, &url);
@@ -475,7 +485,10 @@ fn browses_with_servo() {
     let frames = browser_engine::performance();
     assert!(frames.frames > 0 && frames.first_frame.is_some());
 
-    browser.send(EngineCommand::ClearBrowsingData);
+    let (sender, receiver) = mpsc::channel();
+    let reply = Box::new(move |done| sender.send(done).unwrap());
+    browser.send(EngineCommand::ClearBrowsingData { sites: true, cache: true, reply });
+    receiver.recv_timeout(TIMEOUT).unwrap().unwrap();
     assert_eq!(browser.evaluate("1 + 1").unwrap(), "2");
     browser.engine.shut_down();
     let deadline = Instant::now() + TIMEOUT;
@@ -668,6 +681,113 @@ fn page_tools_work(
          socket.onerror = () => window.socket = 'failed'",
     );
     browser.wait_until("window.socket", "failed");
+}
+
+fn the_user_can_add_to_pages(
+    browser: &Browser,
+    tab: TabId,
+    url: &dyn Fn(&str) -> Url,
+    extensions: &Extensions,
+) {
+    let script = |name: &str, header: &str, code: &str| {
+        let source = format!(
+            "// ==UserScript==\n// @name {name}\n// @match http://127.0.0.1/ext*\n{header}\n\
+             // ==/UserScript==\n{code} // no line break at the end"
+        );
+        UserScript::parse(&source).unwrap()
+    };
+    let scripts = vec![
+        script("Early", "// @run-at document-start", "unsafeWindow.byScript = 'early';"),
+        script("Late", "// @grant GM_addStyle", "GM_addStyle('#text{margin-left:7px}');"),
+        script("Broken", "", "throw new Error('oh no');"),
+    ];
+    let style = UserStyle {
+        site: "127.0.0.1".parse().unwrap(),
+        css: "#text{letter-spacing:3px !important}".into(),
+    };
+    extensions.replace(scripts, vec![style]);
+    browser.send(EngineCommand::ReportConsole(true));
+    browser.load(tab, url("/extras"), PageOptions::default());
+    let mut messages = Vec::new();
+    while messages.len() < 2 {
+        let event =
+            browser.wait_for("the console", |event| matches!(event, EngineEvent::Console { .. }));
+        let EngineEvent::Console { level, message, .. } = event else { unreachable!() };
+        messages.push((level, message));
+    }
+    assert_eq!(messages[0].0, ConsoleLevel::Warning);
+    assert!(messages[0].1.contains("from") && messages[0].1.contains("page"), "{messages:?}");
+    assert_eq!(messages[1].0, ConsoleLevel::Error);
+    assert!(messages[1].1.contains("oh no"), "{messages:?}");
+    browser.wait_until("document.title", "Extras");
+    assert_eq!(browser.evaluate("window.early").unwrap(), "early");
+    browser.wait_until("getComputedStyle(text).marginLeft", "7px");
+    assert_eq!(browser.evaluate("getComputedStyle(text).letterSpacing").unwrap(), "3px");
+    browser.send(EngineCommand::ReportConsole(false));
+
+    // Another page is not affected, and nothing is left once all is switched off.
+    browser.open(tab, url("/article"), "Article");
+    assert_eq!(browser.evaluate("String(window.byScript)").unwrap(), "undefined");
+    extensions.replace(Vec::new(), Vec::new());
+    extensions.set_force_dark(true);
+    browser.open(tab, url("/extras"), "Extras");
+    assert_eq!(browser.evaluate("String(window.byScript)").unwrap(), "undefined");
+    assert_eq!(browser.evaluate("getComputedStyle(text).letterSpacing").unwrap(), "normal");
+    browser.wait_for_color([0x12, 0x12, 0x12, 255]);
+    assert_eq!(browser.evaluate("getComputedStyle(text).color").unwrap(), "rgb(228, 228, 228)");
+    let picture = browser.evaluate("getComputedStyle(picture).backgroundColor").unwrap();
+    assert_eq!(picture, "rgb(0, 255, 0)");
+    save(&browser.capture(), "dark.png");
+    extensions.set_force_dark(false);
+    browser.send(EngineCommand::Reload(tab));
+    browser.wait_for_color([255, 255, 255, 255]);
+}
+
+fn addresses_and_copies(
+    browser: &Browser,
+    tab: TabId,
+    other: TabId,
+    url: &dyn Fn(&str) -> Url,
+    requests: &Mutex<Vec<String>>,
+) {
+    let was_requested = |path: &str| requests.lock().unwrap().iter().any(|hit| hit == path);
+    // Typed, and as a link on a page.
+    browser.open(tab, url("/agent?a=1&utm_source=x"), "Agent");
+    assert_eq!(browser.evaluate("location.search").unwrap(), "?a=1");
+    browser.evaluate("location.href = '/agent?b=2&fbclid=y'").unwrap();
+    browser.wait_until("location.search + document.title", "?b=2Agent");
+    assert!(
+        !requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|hit| hit.contains("fbclid=y") && !hit.to_ascii_lowercase().contains("referer"))
+    );
+
+    // Several steps through the history at once.
+    browser.open(tab, url("/article"), "Article");
+    browser.open(tab, url("/blue"), "Blue");
+    browser.send(EngineCommand::GoBy { tab, steps: -3 });
+    browser.wait_until("location.search", "?a=1");
+    browser.send(EngineCommand::GoBy { tab, steps: 2 });
+    browser.wait_until("location.pathname", "/article");
+
+    // In a page that exists, and in a new one.
+    let html = "<!doctype html><title>Copy</title><p>Saved".to_owned();
+    for tab in [tab, other] {
+        browser.send(EngineCommand::ActivateTab(Some(tab)));
+        browser.send(EngineCommand::ShowSaved {
+            tab,
+            url: url("/never"),
+            options: PageOptions::default(),
+            html: html.clone(),
+        });
+        browser.wait_ready(tab, "Copy");
+        assert_eq!(browser.evaluate("location.pathname").unwrap(), "/never");
+    }
+    assert!(!was_requested("/never"));
+    browser.send(EngineCommand::ActivateTab(Some(tab)));
+    browser.send(EngineCommand::CloseTab(other));
 }
 
 fn private_tabs_are_kept_apart(

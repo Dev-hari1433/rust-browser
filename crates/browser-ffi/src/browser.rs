@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use browser_core::{DownloadId, MemoryPressure, TabId, Url};
+use browser_core::{DownloadId, LaunchGuard, MemoryPressure, TabId, Url};
 use browser_engine::{EngineCommand, EngineHandle, EngineOptions, Position};
 use browser_net::{ProxyServer, certificate};
 use browser_storage::BookmarkEdit;
@@ -14,8 +14,9 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedSender};
 
 use crate::controller::{Controller, Environment, Input};
+use crate::diagnostics::Server;
 use crate::logging;
-use crate::services::Services;
+use crate::services::{Services, crash_reports};
 use crate::types::{
     AccessibilityAction, Bookmark, BrowserError, BrowserListener, BrowserOptions, CertificateInfo,
     HistoryItem, Key, Performance, Permission, PromptAnswer, Settings, SitePermission, Suggestion,
@@ -43,18 +44,19 @@ pub struct Browser {
     token: u64,
     inputs: UnboundedSender<Input>,
     engine: EngineHandle,
-    services: Arc<Services>,
+    pub(crate) services: Arc<Services>,
     clock: StartClock,
+    pub(crate) server: Mutex<Option<Server>>,
     /// Stops when dropped.
     _proxy: ProxyServer,
     /// Runs the controller. `None` only while being dropped, like the other one.
     runtime: Option<Runtime>,
     /// Runs the proxy, downloads and everything else that talks to servers.
-    network: Option<Runtime>,
+    pub(crate) network: Option<Runtime>,
 }
 
 #[derive(Clone, Copy)]
-struct StartClock {
+pub(crate) struct StartClock {
     created: Instant,
     since_launch: Duration,
 }
@@ -74,8 +76,9 @@ impl Browser {
             created: Instant::now(),
             since_launch: Duration::from_millis(options.millis_since_launch.into()),
         };
-        logging::init();
         let data_dir = PathBuf::from(options.data_dir);
+        logging::init(crash_reports(&data_dir));
+        let launch = LaunchGuard::begin(data_dir.join("launch"));
         std::fs::create_dir_all(&data_dir).map_err(BrowserError::start)?;
         let services = Arc::new(Services::open(&data_dir)?);
 
@@ -97,13 +100,14 @@ impl Browser {
             .map_err(BrowserError::start)?;
 
         let (inputs, receiver) = mpsc::unbounded_channel();
-        let controller = Controller::new(services.clone(), data_dir.clone());
+        let controller = Controller::new(services.clone(), data_dir.clone(), launch);
         let events = inputs.clone();
         let engine = EngineHandle::start_servo(
             EngineOptions {
                 data_dir: data_dir.join("engine"),
                 policy: services.policy.clone(),
                 blocker: services.blocker.clone(),
+                extensions: services.extensions.clone(),
                 proxy_uri: Some(proxy.uri()),
                 global_privacy_control: services.config().global_privacy_control,
                 tab_ids: controller.tab_ids(),
@@ -126,16 +130,19 @@ impl Browser {
         static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
         let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
         with_engines(|engines| engines.insert(token, engine.clone()));
-        Ok(Arc::new(Self {
+        let browser = Self {
             token,
             inputs,
             engine,
             services,
             clock,
+            server: Mutex::default(),
             _proxy: proxy,
             runtime: Some(runtime),
             network: Some(network),
-        }))
+        };
+        browser.run_diagnostic_server();
+        Ok(Arc::new(browser))
     }
 
     /// Identifies this browser to `NativeSurface.attach`.
@@ -195,11 +202,6 @@ impl Browser {
 
     pub fn undo_close_tab(&self) {
         self.input(Input::UndoClose);
-    }
-
-    /// Deletes history, cookies, stored site data and the cache.
-    pub fn clear_browsing_data(&self) {
-        self.input(Input::ClearBrowsingData);
     }
 
     /// Shows the article of the page without everything around it, or the page again.
@@ -345,8 +347,22 @@ impl Browser {
     }
 
     pub fn update_settings(&self, settings: Settings) -> Result<(), BrowserError> {
-        self.services.change_config(|config| settings.apply_to(config))?;
+        let before = self.services.config();
+        self.services.change_config(|config| Ok(settings.apply_to(config)))?;
         self.input(Input::ConfigChanged);
+        self.run_diagnostic_server();
+        if before.block_annoyances != self.services.config().block_annoyances
+            && let Some(network) = &self.network
+        {
+            // The rules on the device at once, and the missing list when it arrives.
+            let services = self.services.clone();
+            network.spawn(async move {
+                services.install_filters().await;
+                if let Err(error) = services.update_filters(false).await {
+                    tracing::warn!(%error, "could not load the list of cookie notices");
+                }
+            });
+        }
         Ok(())
     }
 
@@ -453,7 +469,7 @@ impl Browser {
     }
 
     pub fn performance(&self) -> Performance {
-        self.clock.performance()
+        self.clock().performance()
     }
 
     /// Downloads the lists of ads and trackers now.
@@ -466,12 +482,16 @@ impl Browser {
 }
 
 impl Browser {
+    pub(crate) fn clock(&self) -> StartClock {
+        self.clock
+    }
+
     /// Direct access to the engine, for tests on a development machine.
     pub fn engine(&self) -> &EngineHandle {
         &self.engine
     }
 
-    fn input(&self, input: Input) {
+    pub(crate) fn input(&self, input: Input) {
         // Fails only if the engine died, which the listener was already told.
         let _ = self.inputs.send(input);
     }
@@ -498,7 +518,7 @@ fn download_id(id: u64) -> DownloadId {
 }
 
 /// A list for the user. If the database cannot be read, an empty one has to do.
-fn converted<T: Into<U>, U>(result: browser_storage::Result<Vec<T>>) -> Vec<U> {
+pub(crate) fn converted<T: Into<U>, U>(result: browser_storage::Result<Vec<T>>) -> Vec<U> {
     let items = result.unwrap_or_else(|error| {
         tracing::error!(%error, "could not read from the database");
         Vec::new()
@@ -507,7 +527,7 @@ fn converted<T: Into<U>, U>(result: browser_storage::Result<Vec<T>>) -> Vec<U> {
 }
 
 impl StartClock {
-    fn performance(self) -> Performance {
+    pub(crate) fn performance(self) -> Performance {
         let drawn = browser_engine::performance();
         let startup =
             drawn.first_frame.map(|at| at.duration_since(self.created) + self.since_launch);

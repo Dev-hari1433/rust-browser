@@ -21,7 +21,7 @@ use crate::backend::{
     EditKey, EngineCommand, EngineError, EngineEvent, EngineOptions, EventSink, PageOptions,
     RenderBackend, TouchPhase,
 };
-use crate::page::{PageState, Shared, SharedOptions};
+use crate::page::{PageState, Shared, SharedOptions, Substitute};
 use crate::scripts;
 use crate::stats::STATS;
 use crate::surface::SurfaceTarget;
@@ -32,11 +32,18 @@ use crate::waker::EngineWaker;
 const PRIVATE_PREFIX: &str = "browser-private:";
 const THUMBNAIL_QUALITY: u8 = 70;
 
+/// A page to load, and the copy to show instead if there is one.
+struct Load {
+    url: Url,
+    options: PageOptions,
+    saved: Option<String>,
+}
+
 pub struct ServoBackend {
     // Declared before `servo` so that pages and the GL context are dropped first.
     shared: Rc<Shared>,
     /// Loads requested before there was a surface to create a page with.
-    waiting: HashMap<TabId, (Url, PageOptions)>,
+    waiting: HashMap<TabId, Load>,
     visible: bool,
     accessibility: bool,
     /// What the screen reader was told last.
@@ -72,6 +79,7 @@ impl ServoBackend {
                 events,
                 policy: options.policy,
                 blocker: options.blocker,
+                extensions: options.extensions,
                 global_privacy_control: options.global_privacy_control,
                 tab_ids: options.tab_ids,
             },
@@ -105,8 +113,8 @@ impl ServoBackend {
             view.set_hidpi_scale_factor(self.shared.scale());
         }
         self.resize(size);
-        for (tab, (url, options)) in std::mem::take(&mut self.waiting) {
-            self.load(tab, url, options)?;
+        for (tab, load) in std::mem::take(&mut self.waiting) {
+            self.load(tab, load)?;
         }
         Ok(())
     }
@@ -129,38 +137,53 @@ impl ServoBackend {
         self.shared.frame_due.set(true);
     }
 
-    fn load(&mut self, tab: TabId, url: Url, options: PageOptions) -> Result<(), EngineError> {
-        // Upgrading here avoids a visible detour through the insecure address.
-        let url = match self.shared.policy.evaluate(&RequestInfo::document(url.clone())) {
-            Decision::Upgrade(upgraded) => upgraded,
-            _ => url,
-        };
+    /// Follows the request policy to the address it wants to be loaded in the end. Doing
+    /// that here avoids a visible detour through the others.
+    fn final_address(&self, mut url: Url) -> Url {
+        // Without parameters first, and then over HTTPS.
+        for _ in 0..2 {
+            match self.shared.policy.evaluate(&RequestInfo::document(url.clone())) {
+                Decision::Upgrade(better) | Decision::Clean(better) => url = better,
+                _ => break,
+            }
+        }
+        url
+    }
+
+    fn load(&mut self, tab: TabId, load: Load) -> Result<(), EngineError> {
         if let Some((view, state)) = self.shared.page(tab) {
-            let options = PageOptions { private: state.options.get().private, ..options };
+            let private = state.options.get().private;
+            let load = Load { options: PageOptions { private, ..load.options }, ..load };
             if !state.shown.get() {
                 // Servo ignores a new address while it waits for the very first one.
                 self.shared.close_page(tab);
-                return self.load(tab, url, options);
+                return self.load(tab, load);
             }
-            state.reader.take();
-            self.shared.apply_options(&view, &state, options);
-            view.load(url);
+            self.shared.apply_options(&view, &state, load.options);
+            let is_saved = load.saved.is_some();
+            state.substitute.replace(load.saved.map(Substitute::Saved));
+            view.load(if is_saved { load.url } else { self.final_address(load.url) });
             return Ok(());
         }
         let Some(context) = self.shared.rendering_context() else {
-            self.waiting.insert(tab, (url, options));
+            self.waiting.insert(tab, load);
             return Ok(());
         };
+        let Load { url, options, saved } = load;
+        let url = if saved.is_some() { url } else { self.final_address(url) };
         let start = if options.private {
             Url::parse(&format!("{PRIVATE_PREFIX}{url}"))
                 .map_err(|error| EngineError::Script(error.to_string()))?
         } else {
             url
         };
-        // The options are applied right after the page is created. That is in time for the
-        // first request, which waits for this thread to let it through.
+        // The options and the copy are applied right after the page is created. That is in
+        // time for the first request, which waits for this thread to let it through.
         let builder = WebViewBuilder::new(&self.servo, context).url(start);
         self.shared.create_page(tab, options, builder);
+        if let Some((_, state)) = self.shared.page(tab) {
+            state.substitute.replace(saved.map(Substitute::Saved));
+        }
         self.update_visibility();
         Ok(())
     }
@@ -312,7 +335,7 @@ impl ServoBackend {
         }
     }
 
-    fn clear_browsing_data(&self) {
+    fn clear_site_data(&self) {
         let types = StorageType::Cookies | StorageType::Local | StorageType::Session;
         let data = self.servo.site_data_manager();
         let sites: Vec<_> = data.site_data(types).iter().map(|site| site.name()).collect();
@@ -321,7 +344,6 @@ impl ServoBackend {
         data.clear_cookies(None);
         // Servo's own way leaves out sites without a domain name.
         storage::browser_hooks::clear_web_storage(false);
-        self.servo.network_manager().clear_cache();
     }
 
     fn draw(&self) {
@@ -400,7 +422,13 @@ impl RenderBackend for ServoBackend {
                 self.visible = visible;
                 self.update_visibility();
             }
-            EngineCommand::Load { tab, url, options } => self.load(tab, url, options)?,
+            EngineCommand::Load { tab, url, options } => {
+                self.load(tab, Load { url, options, saved: None })?;
+            }
+            EngineCommand::ShowSaved { tab, url, options, html } => {
+                self.load(tab, Load { url, options, saved: Some(html) })?;
+            }
+            EngineCommand::ReportConsole(enabled) => self.shared.reports_console.set(enabled),
             EngineCommand::Reload(tab) => self.require_page(tab)?.0.reload(),
             EngineCommand::Stop(tab) => {
                 // Servo has no embedder call for this yet.
@@ -416,6 +444,16 @@ impl RenderBackend for ServoBackend {
                 let (view, _) = self.require_page(tab)?;
                 if view.can_go_forward() {
                     view.go_forward(1);
+                }
+            }
+            EngineCommand::GoBy { tab, steps } => {
+                let (view, _) = self.require_page(tab)?;
+                // Servo ignores steps beyond the end, but not without a complaint.
+                let distance = steps.unsigned_abs() as usize;
+                if steps < 0 && view.can_go_back() {
+                    view.go_back(distance);
+                } else if steps > 0 && view.can_go_forward() {
+                    view.go_forward(distance);
                 }
             }
             EngineCommand::ActivateTab(tab) => {
@@ -461,7 +499,7 @@ impl RenderBackend for ServoBackend {
             },
             EngineCommand::ShowReader { tab, html } => {
                 let (view, state) = self.require_page(tab)?;
-                *state.reader.borrow_mut() = Some(html);
+                state.substitute.replace(Some(Substitute::Reader(html)));
                 view.reload();
             }
             EngineCommand::Thumbnail { max_width, reply } => reply(self.thumbnail(max_width)),
@@ -484,7 +522,15 @@ impl RenderBackend for ServoBackend {
             EngineCommand::Cookies { url, private, reply } => {
                 reply(Ok(browser_hooks::cookies_for_url(&url.into(), private)));
             }
-            EngineCommand::ClearBrowsingData => self.clear_browsing_data(),
+            EngineCommand::ClearBrowsingData { sites, cache, reply } => {
+                if sites {
+                    self.clear_site_data();
+                }
+                if cache {
+                    self.servo.network_manager().clear_cache();
+                }
+                reply(Ok(()));
+            }
             EngineCommand::ClearPrivateData => {
                 browser_hooks::clear_private_data();
                 storage::browser_hooks::clear_web_storage(true);

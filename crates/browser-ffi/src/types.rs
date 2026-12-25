@@ -2,6 +2,7 @@
 
 use browser_core as core;
 use browser_engine as engine;
+use browser_net as net;
 use browser_storage as storage;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -21,6 +22,15 @@ pub enum BrowserError {
 impl BrowserError {
     pub(crate) fn start(error: impl ToString) -> Self {
         Self::Start(error.to_string())
+    }
+}
+
+impl From<core::ConfigError> for BrowserError {
+    fn from(error: core::ConfigError) -> Self {
+        match error {
+            core::ConfigError::Invalid { reason, .. } => Self::Invalid(reason),
+            other => Self::Storage(other.to_string()),
+        }
     }
 }
 
@@ -76,6 +86,12 @@ mirror!(Touch <=> engine::TouchPhase { Down, Move, Up, Cancel });
 mirror!(Key <=> engine::EditKey { Backspace, Delete, Enter, Tab, Left, Right, Up, Down });
 mirror!(AccessibleRole <=> engine::AccessibleRole {
     Text, Heading, Link, Button, CheckBox, RadioButton, TextField, ComboBox, Image
+});
+
+mirror!(UserContentKind <=> storage::UserContentKind { Script, Style });
+mirror!(ConsoleLevel <=> engine::ConsoleLevel { Debug, Info, Warning, Error });
+mirror!(RequestOutcome <=> net::RequestOutcome {
+    Allowed, Blocked, Upgraded, PrivateNetwork, Cleaned
 });
 
 impl Permission {
@@ -138,6 +154,12 @@ pub struct TabInfo {
     pub security: Security,
     pub reader_active: bool,
     pub bookmarked: bool,
+    /// Show the start page instead of the page.
+    pub home: bool,
+    /// This is a saved copy. Reloading gets the page itself.
+    pub offline: bool,
+    /// Whether going back closes the tab, because another one opened it.
+    pub closes_on_back: bool,
 }
 
 /// A tab as the tab switcher shows it.
@@ -148,6 +170,8 @@ pub struct TabSummary {
     pub url: Option<String>,
     pub private: bool,
     pub hibernated: bool,
+    /// Shows the start page.
+    pub home: bool,
     /// Goes up with every new thumbnail; 0 means there is none.
     pub thumbnail_version: u32,
 }
@@ -160,6 +184,7 @@ impl From<&core::Tab> for TabSummary {
             url: tab.url().map(ToString::to_string),
             private: tab.is_private(),
             hibernated: tab.is_hibernated(),
+            home: tab.shows_home(),
             thumbnail_version: tab.details().thumbnail_version,
         }
     }
@@ -180,6 +205,10 @@ pub struct BrowserState {
     pub can_undo_close: bool,
     /// Requests stopped since launch.
     pub blocked_requests: u64,
+    /// Ads and trackers stopped since the installation, except in private tabs.
+    pub blocked_total: u64,
+    /// A rough guess at what they would have taken to load.
+    pub saved_bytes: u64,
     /// Set while a search in the page is under way and has a result.
     pub find: Option<FindState>,
 }
@@ -324,17 +353,28 @@ pub struct Settings {
     pub search_name: String,
     /// URL with `{query}` where the search terms go.
     pub search_template: String,
+    /// Asks the search engine for suggestions while the user types.
+    pub search_suggestions: bool,
     pub https_only: bool,
     /// Takes effect when the app is started again.
     pub global_privacy_control: bool,
     pub block_ads: bool,
+    /// Cookie notices too. Only together with `block_ads`.
+    pub block_annoyances: bool,
+    /// Removes click identifiers from the addresses of pages.
+    pub strip_tracking: bool,
     pub restore_session: bool,
     pub save_history: bool,
     pub doh_mode: DohMode,
     pub doh_endpoint: String,
     pub toolbar_position: ToolbarPosition,
     pub theme: Theme,
+    pub force_dark: bool,
     pub max_live_tabs: u32,
+    /// Records requests and console messages, in memory only.
+    pub developer_tools: bool,
+    /// Answers at `Browser.diagnostics_address`.
+    pub diagnostic_server: bool,
 }
 
 impl From<&core::BrowserConfig> for Settings {
@@ -343,16 +383,22 @@ impl From<&core::BrowserConfig> for Settings {
             homepage: config.homepage.clone(),
             search_name: config.search_engine.name.clone(),
             search_template: config.search_engine.template.clone(),
+            search_suggestions: config.search_suggestions,
             https_only: config.https_only,
             global_privacy_control: config.global_privacy_control,
             block_ads: config.block_ads,
+            block_annoyances: config.block_annoyances,
+            strip_tracking: config.strip_tracking,
             restore_session: config.restore_session,
             save_history: config.save_history,
             doh_mode: config.doh_mode.into(),
             doh_endpoint: config.doh_endpoint.clone(),
             toolbar_position: config.toolbar_position.into(),
             theme: config.theme.into(),
+            force_dark: config.force_dark,
             max_live_tabs: config.max_live_tabs,
+            developer_tools: config.developer_tools,
+            diagnostic_server: config.diagnostic_server,
         }
     }
 }
@@ -366,16 +412,22 @@ impl Settings {
                 name: self.search_name,
                 template: self.search_template,
             },
+            search_suggestions: self.search_suggestions,
             https_only: self.https_only,
             global_privacy_control: self.global_privacy_control,
             block_ads: self.block_ads,
+            block_annoyances: self.block_annoyances,
+            strip_tracking: self.strip_tracking,
             restore_session: self.restore_session,
             save_history: self.save_history,
             doh_mode: self.doh_mode.into(),
             doh_endpoint: self.doh_endpoint,
             toolbar_position: self.toolbar_position.into(),
             theme: self.theme.into(),
+            force_dark: self.force_dark,
             max_live_tabs: self.max_live_tabs,
+            developer_tools: self.developer_tools,
+            diagnostic_server: self.diagnostic_server,
             ..config.clone()
         }
     }
@@ -513,6 +565,219 @@ pub struct Performance {
     pub resident_megabytes: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SearchEngine {
+    pub name: String,
+    pub template: String,
+    /// Whether it came with the browser and cannot be removed.
+    pub built_in: bool,
+}
+
+/// A site on the start page.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Shortcut {
+    pub id: i64,
+    pub title: String,
+    pub url: String,
+}
+
+impl From<storage::Shortcut> for Shortcut {
+    fn from(shortcut: storage::Shortcut) -> Self {
+        Self { id: shortcut.id, title: shortcut.title, url: shortcut.url }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SavedPage {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub bytes: u64,
+    pub saved_at_millis: i64,
+}
+
+impl From<storage::SavedPage> for SavedPage {
+    fn from(page: storage::SavedPage) -> Self {
+        Self {
+            id: page.id,
+            url: page.url,
+            title: page.title,
+            bytes: page.size,
+            saved_at_millis: page.saved_at,
+        }
+    }
+}
+
+/// A script or style that the user adds to websites.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct UserContent {
+    /// 0 to add a new one.
+    pub id: i64,
+    pub kind: UserContentKind,
+    /// Scripts have their own name, which replaces this.
+    pub name: String,
+    /// The site a style is for, or `*`. Not used for scripts.
+    pub site: String,
+    pub source: String,
+    pub enabled: bool,
+}
+
+impl From<storage::UserContent> for UserContent {
+    fn from(content: storage::UserContent) -> Self {
+        let storage::UserContent { id, kind, name, site, source, enabled } = content;
+        Self { id, kind: kind.into(), name, site, source, enabled }
+    }
+}
+
+impl From<UserContent> for storage::UserContent {
+    fn from(content: UserContent) -> Self {
+        let UserContent { id, kind, name, site, source, enabled } = content;
+        Self { id, kind: kind.into(), name, site, source, enabled }
+    }
+}
+
+/// What to delete.
+#[derive(Clone, Copy, Debug, Default, PartialEq, uniffi::Record)]
+pub struct ClearOptions {
+    pub history: bool,
+    /// Cookies and everything else that sites store.
+    pub site_data: bool,
+    pub cache: bool,
+    /// Only the list. Saved files stay.
+    pub downloads: bool,
+    pub saved_pages: bool,
+}
+
+/// A place in the history of a tab.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct TabHistoryEntry {
+    pub title: Option<String>,
+    pub url: String,
+    /// How far away it is, for `Browser.go_by`. 0 for the current page.
+    pub steps: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct BlockedHost {
+    pub host: String,
+    pub count: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct FilterList {
+    pub name: String,
+    pub version: Option<String>,
+    pub updated_at_millis: Option<i64>,
+    pub rules: u64,
+}
+
+impl From<net::ListInfo> for FilterList {
+    fn from(list: net::ListInfo) -> Self {
+        let millis = |seconds: u64| i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
+        Self {
+            name: list.name.to_owned(),
+            version: list.version,
+            updated_at_millis: list.updated_at.map(millis),
+            rules: list.rules,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct AdblockInfo {
+    /// Most often first. Since launch, without private tabs.
+    pub top_hosts: Vec<BlockedHost>,
+    pub lists: Vec<FilterList>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct VersionInfo {
+    pub core: String,
+    pub servo: String,
+    pub rust: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct FrameTimes {
+    /// Times between frames that directly followed each other.
+    pub micros: Vec<u32>,
+    /// Frames drawn within the last second.
+    pub last_second: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct LoggedRequest {
+    pub id: u64,
+    pub url: String,
+    pub method: String,
+    pub outcome: RequestOutcome,
+    pub at_millis: i64,
+}
+
+impl From<net::LoggedRequest> for LoggedRequest {
+    fn from(request: net::LoggedRequest) -> Self {
+        Self {
+            id: request.id,
+            url: request.url,
+            method: request.method,
+            outcome: request.outcome.into(),
+            at_millis: request.at_millis,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ConsoleMessage {
+    pub id: u64,
+    pub level: ConsoleLevel,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CrashReport {
+    pub at_millis: i64,
+    pub source: String,
+    pub version: String,
+    pub summary: String,
+    pub details: String,
+}
+
+impl From<core::CrashReport> for CrashReport {
+    fn from(report: core::CrashReport) -> Self {
+        Self {
+            at_millis: report.at,
+            source: report.source,
+            version: report.version,
+            summary: report.summary,
+            details: report.details,
+        }
+    }
+}
+
+/// Pages that the app draws itself, for addresses such as `about:perf`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum InternalPage {
+    Performance,
+    Adblock,
+    Version,
+    Settings,
+    Inspector,
+}
+
+impl InternalPage {
+    pub(crate) fn from_address(url: &core::Url) -> Option<Self> {
+        match (url.scheme(), url.path()) {
+            ("about", "perf" | "performance") => Some(Self::Performance),
+            ("about", "adblock") => Some(Self::Adblock),
+            ("about", "version" | "about") => Some(Self::Version),
+            ("about", "settings" | "preferences") => Some(Self::Settings),
+            ("about", "inspector" | "network" | "console") => Some(Self::Inspector),
+            _ => None,
+        }
+    }
+}
+
 /// Something on the page that a screen reader can stop at.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct AccessibleNode {
@@ -594,4 +859,6 @@ pub trait BrowserListener: Send + Sync {
     fn on_location_wanted(&self, high_accuracy: bool);
     fn on_location_not_wanted(&self);
     fn on_accessibility_tree(&self, nodes: Vec<AccessibleNode>);
+    /// The user asked for one of the pages that the app draws itself.
+    fn on_internal_page(&self, page: InternalPage);
 }

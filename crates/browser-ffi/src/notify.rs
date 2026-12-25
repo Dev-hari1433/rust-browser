@@ -8,7 +8,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
 use crate::guard::contain;
-use crate::types::{AccessibleNode, BrowserListener, BrowserState, DownloadInfo, Prompt, Settings};
+use crate::types::{
+    AccessibleNode, BrowserListener, BrowserState, DownloadInfo, InternalPage, Prompt, Settings,
+};
 
 /// What the user interface has to know that is not part of a state, so that every
 /// single one counts.
@@ -23,6 +25,7 @@ pub(crate) enum Notice {
     LocationWanted { high_accuracy: bool },
     LocationNotWanted,
     AccessibilityTree(Vec<AccessibleNode>),
+    InternalPage(InternalPage),
 }
 
 /// A separate task, so that a slow listener delays only itself; it then receives the
@@ -89,5 +92,6 @@ fn on_notice(listener: &dyn BrowserListener, notice: Notice) {
         Notice::LocationWanted { high_accuracy } => listener.on_location_wanted(high_accuracy),
         Notice::LocationNotWanted => listener.on_location_not_wanted(),
         Notice::AccessibilityTree(nodes) => listener.on_accessibility_tree(nodes),
+        Notice::InternalPage(page) => listener.on_internal_page(page),
     }
 }

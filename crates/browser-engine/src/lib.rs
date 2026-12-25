@@ -21,8 +21,8 @@ mod waker;
 
 pub use accessibility::{AccessibilityAction, AccessibleNode, AccessibleRole};
 pub use backend::{
-    EditKey, EngineCommand, EngineError, EngineEvent, EngineOptions, EventSink, LoadPhase,
-    PageOptions, Position, RenderBackend, TouchPhase,
+    ConsoleLevel, EditKey, EngineCommand, EngineError, EngineEvent, EngineOptions, EventSink,
+    LoadPhase, PageOptions, Position, RenderBackend, TouchPhase,
 };
 pub use engine_thread::EngineHandle;
 pub use image::RgbaImage;
@@ -30,11 +30,16 @@ pub use image::RgbaImage;
 pub use ndk::native_window::NativeWindow;
 pub use prompts::{MenuAction, Permission, Prompt, PromptAnswer, PromptId, SelectOption};
 pub use servo_backend::ServoBackend;
-pub use stats::Performance;
+pub use stats::{FrameTimes, Performance};
 pub use surface::SurfaceTarget;
 pub use waker::EngineWaker;
 
 /// How smoothly pages have been drawn so far.
 pub fn performance() -> Performance {
     stats::STATS.summary()
+}
+
+/// The times of the latest frames, for a chart.
+pub fn frame_times() -> FrameTimes {
+    stats::STATS.frame_times()
 }

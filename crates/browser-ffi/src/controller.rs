@@ -6,12 +6,14 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender as Reply;
 use std::time::Duration;
 
 use browser_core::{
-    BrowserConfig, BrowserEvent, ConfigError, DownloadId, EventBus, MemoryPressure, Navigation,
-    SessionError, SessionManager, SessionSnapshot, Tab, TabId, TabIdAllocator, TabInput, TabState,
-    Url, classify, resolve_input, site_of,
+    BUILT_IN_ENGINES, BrowserConfig, BrowserEvent, ConfigError, DownloadId, EventBus, HOME,
+    LaunchGuard, MemoryPressure, Navigation, SessionError, SessionManager, SessionSnapshot, Tab,
+    TabId, TabIdAllocator, TabInput, TabState, Url, classify, resolve_input, site_of,
 };
 use browser_engine::{EngineCommand, EngineEvent, EngineHandle, LoadPhase, PageOptions};
 use browser_reader::ReaderTheme;
@@ -26,7 +28,8 @@ use crate::notify::{Notice, notify};
 use crate::prompts::{Prompts, Resolution};
 use crate::services::Services;
 use crate::types::{
-    BrowserListener, BrowserState, DownloadInfo, FindState, PromptAnswer, TabInfo, TabSummary,
+    BrowserListener, BrowserState, ClearOptions, DownloadInfo, FindState, InternalPage,
+    PromptAnswer, TabHistoryEntry, TabInfo, TabSummary,
 };
 
 /// How long to collect changes before writing the session to disk.
@@ -41,6 +44,15 @@ pub(crate) enum Input {
         private: bool,
         background: bool,
     },
+    /// A link on the active page.
+    OpenLink {
+        url: String,
+        background: bool,
+    },
+    SearchWith {
+        engine: String,
+        text: String,
+    },
     NewTab {
         private: bool,
     },
@@ -48,6 +60,8 @@ pub(crate) enum Input {
     Stop,
     Back,
     Forward,
+    GoBy(i32),
+    TabHistory(Reply<Vec<TabHistoryEntry>>),
     Home,
     Activate(TabId),
     Switch {
@@ -60,8 +74,14 @@ pub(crate) enum Input {
     UpdateThumbnail,
     ThumbnailReady(TabId, Vec<u8>),
     SetVisible(bool),
-    ClearBrowsingData,
+    ClearData(ClearOptions),
+    Burn,
+    BurnPrivate,
+    /// Something was deleted, as the message says.
+    Deleted(String),
     ConfigChanged,
+    /// Pages look different when they are loaded again.
+    PageLookChanged,
     /// Bookmarks changed.
     LibraryChanged,
     SetZoom(u32),
@@ -78,6 +98,15 @@ pub(crate) enum Input {
         url: Url,
         html: Result<String, String>,
     },
+    SavePage,
+    PageCaptured {
+        page: CapturedPage,
+        html: Option<String>,
+    },
+    /// The title of a page that was saved, or why it was not.
+    PageSaved(Result<String, String>),
+    OpenSaved(i64),
+    SavedRead(Result<(Url, String), String>),
     Find(String),
     FindNext {
         forward: bool,
@@ -93,9 +122,17 @@ pub(crate) enum Input {
     Engine(EngineEvent),
 }
 
+/// A page on its way to being saved.
+#[derive(Clone, Debug)]
+pub(crate) struct CapturedPage {
+    url: Url,
+    title: String,
+}
+
 pub(crate) struct Controller {
     services: Arc<Services>,
     data_dir: PathBuf,
+    launch: LaunchGuard,
     bus: EventBus,
     session: SessionManager,
 }
@@ -109,10 +146,10 @@ pub(crate) struct Environment {
 }
 
 impl Controller {
-    pub fn new(services: Arc<Services>, data_dir: PathBuf) -> Self {
+    pub fn new(services: Arc<Services>, data_dir: PathBuf, launch: LaunchGuard) -> Self {
         let bus = EventBus::default();
         let session = SessionManager::new(bus.clone());
-        Self { services, data_dir, session, bus }
+        Self { services, data_dir, launch, session, bus }
     }
 
     pub fn tab_ids(&self) -> TabIdAllocator {
@@ -127,7 +164,7 @@ impl Controller {
         environment: Environment,
         inputs: UnboundedReceiver<Input>,
     ) -> Result<(), ConfigError> {
-        let Self { services, data_dir, bus, session } = self;
+        let Self { services, data_dir, launch, bus, session } = self;
         let Environment { engine, network, inputs: sender, listener } = environment;
         let config = services.config();
         let homepage = config.homepage_url()?;
@@ -155,6 +192,7 @@ impl Controller {
         let running = Running {
             services,
             session,
+            launch,
             session_path: data_dir.join("session.json"),
             bus,
             changes,
@@ -190,6 +228,7 @@ struct PageFacts {
 struct Running {
     services: Arc<Services>,
     session: SessionManager,
+    launch: LaunchGuard,
     session_path: PathBuf,
     bus: EventBus,
     /// Tells what an input changed.
@@ -214,7 +253,17 @@ struct Running {
 
 impl Running {
     async fn run(mut self, mut inputs: UnboundedReceiver<Input>) {
+        if self.config.developer_tools {
+            self.send(EngineCommand::ReportConsole(true));
+        }
         self.restore();
+        if self.launch.is_crash_loop()
+            && let Some(tab) = self.session.active_id()
+        {
+            // Whatever is open there may be what brings the browser down.
+            let _ = self.session.set_home(tab, true);
+            self.message("The browser closed unexpectedly, so your last page was not opened.");
+        }
         self.show_active_tab();
         self.react().await;
         self.publish_state();
@@ -267,14 +316,17 @@ impl Running {
                 self.open_tab(private, true);
                 self.show_active_tab();
             }
-            Input::Home => {
-                let homepage = self.homepage.clone();
-                self.navigate(homepage);
-            }
+            Input::OpenLink { url, background } => self.open_link(&url, background),
+            Input::SearchWith { engine, text } => self.search_with(&engine, &text),
+            Input::Home => self.go_home(),
             Input::Reload => self.reload(),
             Input::Stop => self.with_active(EngineCommand::Stop),
-            Input::Back => self.with_active(EngineCommand::GoBack),
+            Input::Back => self.go_back(),
             Input::Forward => self.with_active(EngineCommand::GoForward),
+            Input::GoBy(steps) => self.with_active(|tab| EngineCommand::GoBy { tab, steps }),
+            Input::TabHistory(reply) => {
+                let _ = reply.send(self.tab_history());
+            }
             Input::Activate(tab) => {
                 self.leave_active_tab();
                 if self.session.activate(tab).is_ok() {
@@ -293,14 +345,7 @@ impl Running {
                     self.close(tab);
                 }
             }
-            Input::ClosePrivateTabs => {
-                let private = self.session.tabs().iter().filter(|tab| tab.is_private());
-                for tab in private.map(Tab::id).collect::<Vec<_>>() {
-                    let _ = self.session.close(tab);
-                    self.send(EngineCommand::CloseTab(tab));
-                }
-                self.show_active_tab();
-            }
+            Input::ClosePrivateTabs => self.close_all(Tab::is_private),
             Input::UndoClose => {
                 self.leave_active_tab();
                 if self.session.undo_close().is_some() {
@@ -317,12 +362,24 @@ impl Running {
             }
             Input::SetVisible(visible) => {
                 self.send(EngineCommand::SetVisible(visible));
-                if !visible {
+                if visible {
+                    self.launch.enter();
+                } else {
+                    self.launch.leave();
                     // Android may kill a background app without further notice.
                     self.save();
                 }
             }
-            Input::ClearBrowsingData => self.clear_browsing_data(),
+            Input::ClearData(options) => {
+                self.clear_data(options, "The selected data was deleted.").await;
+            }
+            Input::Burn => self.burn().await,
+            Input::BurnPrivate => {
+                self.close_all(Tab::is_private);
+                self.message("Private tabs and everything they stored are gone.");
+            }
+            Input::Deleted(message) => self.message(message),
+            Input::PageLookChanged => self.reload_if_shown(),
             Input::ConfigChanged => self.config_changed(),
             Input::LibraryChanged => self.page.of = None,
             Input::SetZoom(percent) => {
@@ -348,6 +405,27 @@ impl Running {
             Input::ToggleReader => self.toggle_reader(),
             Input::PageRead { tab, url, html } => self.render_article(tab, url, html),
             Input::ReaderReady { tab, url, html } => self.show_article(tab, &url, html),
+            Input::SavePage => self.capture_page(),
+            Input::PageCaptured { page, html } => self.save_page(page, html),
+            Input::PageSaved(Ok(title)) => {
+                self.message(format!("Saved for offline reading: {title}"));
+            }
+            Input::PageSaved(Err(reason)) => self.message(reason),
+            Input::OpenSaved(id) => {
+                let (services, inputs) = (self.services.clone(), self.inputs.clone());
+                self.network.spawn_blocking(move || {
+                    let page = services.saved.open(id).map_err(|error| error.to_string());
+                    let page = page.and_then(|(page, html)| {
+                        let url = Url::parse(&page.url).map_err(|error| error.to_string())?;
+                        Ok((url, html))
+                    });
+                    if let Some(inputs) = inputs.upgrade() {
+                        let _ = inputs.send(Input::SavedRead(page));
+                    }
+                });
+            }
+            Input::SavedRead(Ok((url, html))) => self.show_saved(url, html),
+            Input::SavedRead(Err(reason)) => self.message(reason),
             Input::Find(text) => {
                 self.find = None;
                 self.finding = !text.is_empty();
@@ -417,9 +495,12 @@ impl Running {
                 self.save_soon();
             }
             EngineEvent::ResourceRequested { tab } => self.apply(tab, TabInput::ResourceRequested),
-            EngineEvent::RequestBlocked { tab, url, reason } => {
-                if let Some(tab) = tab {
-                    let _ = self.session.count_blocked_request(tab);
+            EngineEvent::RequestBlocked { tab, url, reason, is_ad } => {
+                if let Some(id) = tab {
+                    let _ = self.session.count_blocked_request(id);
+                    if is_ad && self.tab(id).is_some_and(|tab| !tab.is_private()) {
+                        self.services.count_blocked();
+                    }
                 }
                 self.bus.publish(BrowserEvent::RequestBlocked { tab, url, reason });
             }
@@ -429,9 +510,32 @@ impl Running {
                 self.activate_in_engine();
             }
             EngineEvent::CloseRequested { tab } => self.close(tab),
-            EngineEvent::PageCrashed { tab, reason } => self.apply(tab, TabInput::Crashed(reason)),
+            EngineEvent::PageCrashed { tab, reason } => self.page_crashed(tab, reason),
+            EngineEvent::Console { tab, level, message } => {
+                if self.tab(tab).is_some_and(|tab| !tab.is_private()) {
+                    self.services.console.add(level.into(), message);
+                }
+            }
             EngineEvent::SecurityChanged { tab, security } => {
                 let _ = self.session.set_security(tab, security);
+            }
+            EngineEvent::Prompt {
+                id,
+                prompt:
+                    browser_engine::Prompt::Permission(
+                        browser_engine::Permission::Camera | browser_engine::Permission::Microphone,
+                    ),
+                ..
+            } => {
+                // Servo has nothing behind these on Android, so asking would be a lie.
+                self.send(EngineCommand::AnswerPrompt {
+                    id,
+                    answer: browser_engine::PromptAnswer::Allow(false),
+                });
+                self.message(
+                    "This browser cannot use the camera or microphone. \
+                     The menu can open the page in another app.",
+                );
             }
             EngineEvent::Prompt { tab, id, prompt } => {
                 let Some(tab) = find_tab(&self.session, tab) else { return };
@@ -536,6 +640,15 @@ impl Running {
 
     /// The address for what the user typed, unless something else happens with it.
     fn resolve(&mut self, text: &str) -> Option<Url> {
+        let typed = Url::parse(text.trim()).ok();
+        if let Some(page) = typed.as_ref().and_then(InternalPage::from_address) {
+            self.notice(Notice::InternalPage(page));
+            return None;
+        }
+        if typed.is_some_and(|url| url.as_str() == HOME) {
+            self.go_home();
+            return None;
+        }
         let url = match resolve_input(text, &self.config.search_engine) {
             Ok(url) => url,
             Err(error) => {
@@ -571,6 +684,101 @@ impl Running {
         }
     }
 
+    fn open_link(&mut self, url: &str, background: bool) {
+        let Some(url) = self.resolve(url) else { return };
+        let Some(opener) = self.session.active_id() else { return self.navigate(url) };
+        if !background {
+            self.leave_active_tab();
+        }
+        if let Ok(tab) = self.session.open_from(opener, !background) {
+            if !background {
+                self.activate_in_engine();
+            }
+            self.load(tab, url);
+        }
+    }
+
+    fn search_with(&mut self, name: &str, text: &str) {
+        let built_in = BUILT_IN_ENGINES.iter().map(|engine| engine.engine());
+        let custom = self.config.custom_search_engines.iter().cloned();
+        let engine = built_in.chain(custom).find(|engine| engine.name == name);
+        match engine.map(|engine| engine.search_url(text.trim())) {
+            Some(Ok(url)) => self.navigate(url),
+            _ => self.message("This search engine is not available."),
+        }
+    }
+
+    fn go_home(&mut self) {
+        if self.homepage.as_str() != HOME {
+            let homepage = self.homepage.clone();
+            return self.navigate(homepage);
+        }
+        self.leave_active_tab();
+        let Some(tab) = self.session.active().filter(|tab| !tab.shows_home()) else { return };
+        let id = tab.id();
+        if tab.is_loading() {
+            self.send(EngineCommand::Stop(id));
+        }
+        let _ = self.session.set_home(id, true);
+        self.activate_in_engine();
+    }
+
+    /// From the start page to the page under it, to the page before, or to the tab that
+    /// opened this one.
+    fn go_back(&mut self) {
+        let Some(tab) = self.session.active() else { return };
+        let id = tab.id();
+        if tab.details().home && tab.url().is_some() {
+            let _ = self.session.set_home(id, false);
+            self.show_active_tab();
+        } else if tab.history().can_go_back() {
+            self.send(EngineCommand::GoBack(id));
+        } else if self.has_opener(tab) {
+            self.close(id);
+        }
+    }
+
+    fn has_opener(&self, tab: &Tab) -> bool {
+        tab.opener().is_some_and(|opener| self.tab(opener).is_some())
+    }
+
+    fn tab_history(&self) -> Vec<TabHistoryEntry> {
+        let Some(tab) = self.session.active() else { return Vec::new() };
+        let history = tab.history();
+        let current = history.current_index().and_then(|index| i32::try_from(index).ok());
+        let entries = (0i32..).zip(history.entries()).map(|(index, entry)| TabHistoryEntry {
+            title: entry.title.clone(),
+            url: entry.url.to_string(),
+            steps: index - current.unwrap_or(0),
+        });
+        let mut entries: Vec<_> = entries.collect();
+        entries.reverse();
+        entries
+    }
+
+    /// The first time, the page gets another chance. The second time, it is the page.
+    fn page_crashed(&mut self, tab: TabId, reason: String) {
+        if let Err(error) = self.services.crashes.write("page", &reason, "") {
+            tracing::warn!(%error, "could not write a crash report");
+        }
+        self.apply(tab, TabInput::Crashed(reason));
+        if self.session.active_id() != Some(tab) {
+            return;
+        }
+        let Some((crashes, url)) = self.tab(tab).map(|tab| (tab.crashes(), tab.url().cloned()))
+        else {
+            return;
+        };
+        match url {
+            Some(url) if crashes == 1 => self.load(tab, url),
+            _ => {
+                let _ = self.session.set_home(tab, true);
+                self.activate_in_engine();
+                self.message("This page keeps crashing, so it was closed.");
+            }
+        }
+    }
+
     fn open_tab(&mut self, private: bool, activate: bool) -> TabId {
         if private { self.session.open_private(activate) } else { self.session.open(activate) }
     }
@@ -580,6 +788,7 @@ impl Running {
             Some(tab) => tab,
             None => self.session.open(true),
         };
+        let _ = self.session.set_home(tab, false);
         self.activate_in_engine();
         self.load(tab, url);
     }
@@ -672,16 +881,31 @@ impl Running {
         self.save_soon();
     }
 
+    fn close_all(&mut self, which: fn(&Tab) -> bool) {
+        let tabs = self.session.tabs().iter().filter(|tab| which(tab));
+        for tab in tabs.map(Tab::id).collect::<Vec<_>>() {
+            let _ = self.session.close(tab);
+            self.send(EngineCommand::CloseTab(tab));
+        }
+        self.show_active_tab();
+        self.save_soon();
+    }
+
     /// Makes the engine show the active tab, loading it if it has no page. There is
     /// always a tab: without one, the homepage opens.
     fn show_active_tab(&mut self) {
         let Some(tab) = self.session.active() else {
+            if self.homepage.as_str() == HOME {
+                self.session.open(true);
+                return self.activate_in_engine();
+            }
             let homepage = self.homepage.clone();
             return self.navigate(homepage);
         };
         let (id, state, url) = (tab.id(), tab.state(), tab.url().cloned());
+        let covered = tab.details().home;
         self.activate_in_engine();
-        if let (TabState::Blank, Some(url)) = (state, url) {
+        if let (TabState::Blank, Some(url), false) = (state, url, covered) {
             self.load(id, url);
         }
     }
@@ -689,7 +913,10 @@ impl Running {
     /// Takes a picture of the active tab for the tab switcher.
     fn leave_active_tab(&self) {
         let Some(tab) = self.session.active() else { return };
-        if !tab.is_live() || !matches!(tab.state(), TabState::Interactive | TabState::Complete) {
+        if !tab.is_live()
+            || tab.shows_home()
+            || !matches!(tab.state(), TabState::Interactive | TabState::Complete)
+        {
             return;
         }
         let (tab, inputs) = (tab.id(), self.inputs.clone());
@@ -714,7 +941,9 @@ impl Running {
     }
 
     fn activate_in_engine(&self) {
-        self.send(EngineCommand::ActivateTab(self.session.active_id()));
+        // Under the start page, a page need not be drawn.
+        let tab = self.session.active().filter(|tab| !tab.details().home);
+        self.send(EngineCommand::ActivateTab(tab.map(Tab::id)));
     }
 
     fn with_active(&self, command: impl FnOnce(TabId) -> EngineCommand) {
@@ -743,6 +972,85 @@ impl Running {
             });
         });
         self.send(EngineCommand::ReadPage { reply });
+    }
+
+    fn capture_page(&self) {
+        let Some(tab) = self.session.active().filter(|tab| !tab.shows_home()) else { return };
+        if tab.is_private() {
+            return self.message("Pages in private tabs are not saved, so that nothing remains.");
+        }
+        let Some(url) = tab.url().filter(|url| matches!(url.scheme(), "http" | "https")) else {
+            return self.message("This page cannot be saved.");
+        };
+        let title = tab.title().unwrap_or_default().to_owned();
+        let (page, inputs) = (CapturedPage { url: url.clone(), title }, self.inputs.clone());
+        let reply = Box::new(move |result: Result<String, _>| {
+            if let Some(inputs) = inputs.upgrade() {
+                let _ = inputs.send(Input::PageCaptured { page, html: result.ok() });
+            }
+        });
+        self.send(EngineCommand::ReadPage { reply });
+        self.message("Saving the page…");
+    }
+
+    fn save_page(&self, page: CapturedPage, html: Option<String>) {
+        let Some(html) = html else { return self.message("This page is too large to be saved.") };
+        let (services, inputs) = (self.services.clone(), self.inputs.clone());
+        self.network.spawn(async move {
+            let CapturedPage { url, title } = page;
+            let archive =
+                browser_net::archive(&services.client, &services.policy, html, &url, false);
+            let result = match archive.await {
+                Ok(archive) => {
+                    if archive.missing > 0 {
+                        tracing::info!(
+                            missing = archive.missing,
+                            "saved a page without some parts"
+                        );
+                    }
+                    let write = move || {
+                        services.saved.add(url.as_str(), &title, &archive.html).map(|()| title)
+                    };
+                    match tokio::task::spawn_blocking(write).await {
+                        Ok(result) => result.map_err(|error| error.to_string()),
+                        Err(error) => Err(error.to_string()),
+                    }
+                }
+                Err(error) => Err(error.to_string()),
+            };
+            if let Some(inputs) = inputs.upgrade() {
+                let _ = inputs.send(Input::PageSaved(result));
+            }
+        });
+    }
+
+    /// Shows a saved page in the active tab if there is nothing in it, or else in a new one.
+    fn show_saved(&mut self, url: Url, html: String) {
+        let tab = match self.session.active().filter(|tab| tab.url().is_none() && !tab.is_private())
+        {
+            Some(tab) => tab.id(),
+            None => {
+                self.leave_active_tab();
+                self.open_tab(false, true)
+            }
+        };
+        let _ = self.session.set_home(tab, false);
+        self.activate_in_engine();
+        self.apply(tab, TabInput::Navigate(url.clone()));
+        let _ = self.session.set_offline(tab, true);
+        let options = self.options(tab);
+        self.send(EngineCommand::ShowSaved { tab, url, options, html });
+    }
+
+    /// Loads the active page again to apply something new to it.
+    fn reload_if_shown(&mut self) {
+        let shown = self
+            .session
+            .active()
+            .is_some_and(|tab| tab.is_live() && !tab.shows_home() && !tab.details().offline);
+        if shown {
+            self.reload();
+        }
     }
 
     fn render_article(&self, tab: TabId, url: Url, html: String) {
@@ -789,6 +1097,7 @@ impl Running {
     fn remember_visit(&self, tab: TabId, url: &Url, title: Option<&str>) {
         let Some(tab) = self.tab(tab).filter(|tab| self.is_remembered(tab)) else { return };
         if !tab.details().reader_active
+            && !tab.details().offline
             && let Err(error) = self.services.storage.record_visit(url.as_str(), title)
         {
             tracing::error!(%error, "could not record a visit");
@@ -809,19 +1118,68 @@ impl Running {
         self.config.save_history && !tab.is_private()
     }
 
-    fn clear_browsing_data(&mut self) {
-        self.send(EngineCommand::ClearBrowsingData);
-        self.services.resolver.clear_cache();
-        self.session.forget_closed_tabs();
-        if let Err(error) = self.services.storage.clear_browsing_data() {
-            tracing::error!(%error, "could not clear the history");
-            self.message("The history could not be deleted.");
+    /// Deletes what was asked for, and says so once the engine is done as well.
+    async fn clear_data(&mut self, options: ClearOptions, done: &str) {
+        let ClearOptions { history, site_data, cache, downloads, saved_pages } = options;
+        let mut failed = Vec::new();
+        if history {
+            self.services.clear_logs();
+            self.session.forget_closed_tabs();
+            self.services.thumbnails.keep_only(self.session.tabs());
+            if let Err(error) = self.services.storage.clear_browsing_data() {
+                tracing::error!(%error, "could not clear the history");
+                failed.push("history");
+            }
         }
-        self.services.thumbnails.keep_only(self.session.tabs());
+        if cache {
+            self.services.resolver.clear_cache();
+        }
+        if downloads {
+            for id in self.downloads.all().iter().map(|download| download.id).collect::<Vec<_>>() {
+                self.downloads.remove(id).await;
+            }
+        }
+        if saved_pages && let Err(error) = self.services.saved.clear() {
+            tracing::error!(%error, "could not delete the saved pages");
+            failed.push("saved pages");
+        }
+        let message = if failed.is_empty() {
+            done.to_owned()
+        } else {
+            format!("Not everything could be deleted: {}.", failed.join(", "))
+        };
+        let inputs = self.inputs.clone();
+        let reply = Box::new(move |_| {
+            if let Some(inputs) = inputs.upgrade() {
+                let _ = inputs.send(Input::Deleted(message));
+            }
+        });
+        self.send(EngineCommand::ClearBrowsingData { sites: site_data, cache, reply });
+    }
+
+    async fn burn(&mut self) {
+        // Without tabs first, so that no page can store anything new.
+        for tab in self.session.tabs().iter().map(Tab::id).collect::<Vec<_>>() {
+            let _ = self.session.close(tab);
+            self.send(EngineCommand::CloseTab(tab));
+        }
+        self.session.open(true);
+        self.activate_in_engine();
+        let options =
+            ClearOptions { history: true, site_data: true, cache: true, ..Default::default() };
+        self.clear_data(options, "Burned: tabs, history, cookies, site data and cache are gone.")
+            .await;
+        self.save();
     }
 
     fn config_changed(&mut self) {
-        self.config = self.services.config();
+        let before = std::mem::replace(&mut self.config, self.services.config());
+        if before.developer_tools != self.config.developer_tools {
+            self.send(EngineCommand::ReportConsole(self.config.developer_tools));
+        }
+        if before.force_dark != self.config.force_dark {
+            self.reload_if_shown();
+        }
         match self.config.homepage_url() {
             Ok(homepage) => self.homepage = homepage,
             Err(error) => tracing::error!(%error, "keeping the old homepage"),
@@ -863,11 +1221,18 @@ impl Running {
 
     fn publish_state(&mut self) {
         self.look_up_page();
+        let live = self.session.tabs().iter().filter(|tab| tab.is_live()).count();
+        let hibernated = self.session.tabs().iter().filter(|tab| tab.is_hibernated()).count();
+        self.services.live_tabs.store(live, Ordering::Relaxed);
+        self.services.hibernated_tabs.store(hibernated, Ordering::Relaxed);
+        let (blocked_total, saved_bytes) = self.services.blocked_total();
         let state = BrowserState {
             active_tab: self.session.active().map(|tab| self.info(tab)),
             tabs: self.session.tabs().iter().map(TabSummary::from).collect(),
             can_undo_close: self.session.can_undo_close(),
             blocked_requests: self.services.policy.stats().blocked,
+            blocked_total,
+            saved_bytes,
             find: self.find,
         };
         self.state.send_if_modified(|current| {
@@ -896,14 +1261,16 @@ impl Running {
 
     fn info(&self, tab: &Tab) -> TabInfo {
         let details = tab.details();
+        let home = tab.shows_home();
+        let can_go_back = if home { tab.url().is_some() } else { tab.history().can_go_back() };
         TabInfo {
             id: tab.id().0,
             url: tab.url().map(ToString::to_string),
             title: tab.title().map(str::to_owned),
             state: tab.state().into(),
             progress: tab.progress(),
-            can_go_back: tab.history().can_go_back(),
-            can_go_forward: tab.history().can_go_forward(),
+            can_go_back,
+            can_go_forward: !home && tab.history().can_go_forward(),
             private: tab.is_private(),
             desktop_mode: details.desktop_mode,
             zoom_percent: details.zoom_percent,
@@ -912,6 +1279,9 @@ impl Running {
             security: details.security.into(),
             reader_active: details.reader_active,
             bookmarked: self.page.bookmarked,
+            home,
+            offline: details.offline,
+            closes_on_back: !can_go_back && self.has_opener(tab),
         }
     }
 
@@ -922,6 +1292,7 @@ impl Running {
 
     fn save(&mut self) {
         self.save_at = None;
+        self.services.save_counters();
         self.services.thumbnails.keep_only(self.session.tabs());
         if !self.config.restore_session {
             return;

@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 browser-core = { workspace = true }
+browser-ext = { workspace = true }
 browser-net = { workspace = true }
 # The type of `WebResourceRequest::destination`, which Servo does not re-export.
 content-security-policy = "0.9"

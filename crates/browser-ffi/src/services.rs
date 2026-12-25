@@ -1,21 +1,36 @@
 //! What the browser uses from several threads: settings, storage and the network.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use browser_core::{BrowserConfig, ConfigError};
+use browser_core::{BrowserConfig, CrashReports};
+use browser_ext::{Extensions, UserScript, UserStyle};
 use browser_net::{
     ContentBlocker, DohConfig, FilterError, FilterStore, HttpClient, PolicyEngine, Resolver,
     tls_config,
 };
-use browser_storage::{PrivateOverlay, SiteSettings, Storage};
+use browser_storage::{PrivateOverlay, SiteSettings, Storage, UserContentKind};
 
+use crate::diagnostics::ConsoleLog;
+use crate::saved::SavedPages;
 use crate::thumbnails::Thumbnails;
 use crate::types::BrowserError;
 
 /// How often to look whether the filter lists are due for an update.
 const FILTER_CHECK: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// What an ad or tracker takes on average, scripts and pictures together. Nobody can know
+/// the size of something that was never loaded.
+const AVERAGE_BLOCKED_BYTES: u64 = 40_000;
+/// Name of the counter in the database; must never change.
+const BLOCKED: &str = "blocked";
+
+/// Where crash reports go, which has to work without anything else.
+pub(crate) fn crash_reports(data_dir: &Path) -> CrashReports {
+    CrashReports::new(data_dir.join("crashes"), env!("CARGO_PKG_VERSION"))
+}
 
 pub(crate) struct Services {
     config: RwLock<BrowserConfig>,
@@ -29,6 +44,17 @@ pub(crate) struct Services {
     pub client: HttpClient,
     pub thumbnails: Thumbnails,
     pub filters: FilterStore,
+    pub extensions: Extensions,
+    pub console: ConsoleLog,
+    pub crashes: CrashReports,
+    pub saved: SavedPages,
+    /// For the diagnostics.
+    pub live_tabs: AtomicUsize,
+    pub hibernated_tabs: AtomicUsize,
+    /// Ads and trackers blocked since the installation, and how many of them the database
+    /// does not know yet.
+    blocked: AtomicU64,
+    blocked_unsaved: AtomicU64,
 }
 
 impl Services {
@@ -51,18 +77,86 @@ impl Services {
         }
         let tls = tls_config([]).map_err(BrowserError::start)?;
         let resolver = Resolver::new(doh_config(&config)?, tls.clone());
-        Ok(Self {
-            policy: Arc::new(PolicyEngine::with_blocker(&config, blocker.clone())),
+        let policy = PolicyEngine::with_blocker(&config, blocker.clone());
+        policy.log().set_detailed(config.developer_tools);
+        let filters = FilterStore::new(data_dir.join("filters"));
+        filters.set_annoyances(config.block_annoyances);
+        let extensions = Extensions::default();
+        extensions.set_force_dark(config.force_dark);
+        let blocked = storage.counter(BLOCKED).unwrap_or_else(|error| {
+            tracing::error!(%error, "could not read how much was blocked");
+            0
+        });
+        let services = Self {
+            policy: Arc::new(policy),
             client: HttpClient::with_resolver(resolver.clone(), tls),
             private: PrivateOverlay::new(storage.clone()),
             thumbnails: Thumbnails::new(data_dir.join("thumbnails")),
-            filters: FilterStore::new(data_dir.join("filters")),
+            filters,
+            extensions,
+            console: ConsoleLog::default(),
+            crashes: crash_reports(data_dir),
+            saved: SavedPages::new(data_dir.join("saved"), storage.clone()),
+            live_tabs: AtomicUsize::new(0),
+            hibernated_tabs: AtomicUsize::new(0),
+            blocked: AtomicU64::new(blocked),
+            blocked_unsaved: AtomicU64::new(0),
             config: RwLock::new(config),
             config_path,
             storage,
             blocker,
             resolver,
-        })
+        };
+        services.load_user_content();
+        Ok(services)
+    }
+
+    /// Hands the user's scripts and styles to the engine, for pages that load from now on.
+    pub fn load_user_content(&self) {
+        let stored = self.storage.user_content().unwrap_or_else(|error| {
+            tracing::error!(%error, "could not read the user scripts");
+            Vec::new()
+        });
+        let (mut scripts, mut styles) = (Vec::new(), Vec::new());
+        for content in stored.into_iter().filter(|content| content.enabled) {
+            match content.kind {
+                UserContentKind::Script => match UserScript::parse(&content.source) {
+                    Ok(script) => scripts.push(script),
+                    Err(error) => tracing::warn!(%error, "skipped a user script"),
+                },
+                UserContentKind::Style => match content.site.parse() {
+                    Ok(site) => styles.push(UserStyle { site, css: content.source }),
+                    Err(error) => tracing::warn!(%error, "skipped a user style"),
+                },
+            }
+        }
+        self.extensions.replace(scripts, styles);
+    }
+
+    pub fn count_blocked(&self) {
+        self.blocked.fetch_add(1, Ordering::Relaxed);
+        self.blocked_unsaved.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How much was blocked since the installation, and the bytes that probably saved.
+    pub fn blocked_total(&self) -> (u64, u64) {
+        let blocked = self.blocked.load(Ordering::Relaxed);
+        (blocked, blocked.saturating_mul(AVERAGE_BLOCKED_BYTES))
+    }
+
+    pub fn save_counters(&self) {
+        let new = self.blocked_unsaved.swap(0, Ordering::Relaxed);
+        if new > 0
+            && let Err(error) = self.storage.add_to_counter(BLOCKED, new)
+        {
+            tracing::error!(%error, "could not save how much was blocked");
+        }
+    }
+
+    /// Forgets what the diagnostics recorded about pages.
+    pub fn clear_logs(&self) {
+        self.policy.log().clear();
+        self.console.clear();
     }
 
     pub fn config(&self) -> BrowserConfig {
@@ -72,19 +166,23 @@ impl Services {
     /// Saves a changed configuration and applies it to everything but the tabs.
     pub fn change_config(
         &self,
-        change: impl FnOnce(&BrowserConfig) -> BrowserConfig,
+        change: impl FnOnce(&BrowserConfig) -> Result<BrowserConfig, BrowserError>,
     ) -> Result<(), BrowserError> {
         let mut current = self.config.write().unwrap_or_else(PoisonError::into_inner);
-        let config = change(&current);
+        let config = change(&current)?;
         let doh = DohConfig::from_config(&config)
             .map_err(|error| BrowserError::Invalid(error.to_string()))?;
-        config.save(&self.config_path).map_err(|error| match error {
-            ConfigError::Invalid { .. } => BrowserError::Invalid(error.to_string()),
-            _ => BrowserError::Storage(error.to_string()),
-        })?;
+        config.save(&self.config_path)?;
         self.resolver.configure(doh);
         self.blocker.set_enabled(config.block_ads);
         self.policy.set_https_only(config.https_only);
+        self.policy.set_strip_tracking(config.strip_tracking);
+        self.policy.log().set_detailed(config.developer_tools);
+        if !config.developer_tools {
+            self.console.clear();
+        }
+        self.filters.set_annoyances(config.block_annoyances);
+        self.extensions.set_force_dark(config.force_dark);
         *current = config;
         Ok(())
     }
@@ -158,7 +256,7 @@ impl Services {
     }
 
     /// Building the rules takes long, so it happens on a thread of its own.
-    async fn install_filters(self: &Arc<Self>) {
+    pub async fn install_filters(self: &Arc<Self>) {
         let services = self.clone();
         let load = move || services.blocker.install(services.filters.load());
         if tokio::task::spawn_blocking(load).await.is_err() {

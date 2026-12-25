@@ -116,7 +116,7 @@ mod tests {
         fn execute(&mut self, command: EngineCommand) -> Result<(), EngineError> {
             match command {
                 EngineCommand::DetachSurface => return Err(EngineError::NoSurface),
-                EngineCommand::ClearBrowsingData => panic!("boom"),
+                EngineCommand::ClearPrivateData => panic!("boom"),
                 EngineCommand::SetVisible(_) => self.rewake = true,
                 _ => {}
             }
@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn a_panic_is_reported_and_later_sends_fail_cleanly() {
         let (handle, log, events) = start();
-        handle.send(EngineCommand::ClearBrowsingData).unwrap();
+        handle.send(EngineCommand::ClearPrivateData).unwrap();
         assert_eq!(
             events.recv_timeout(TIMEOUT).unwrap(),
             EngineEvent::Failed { reason: "boom".into() }

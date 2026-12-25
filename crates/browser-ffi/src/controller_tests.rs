@@ -39,6 +39,14 @@ impl RenderBackend for Recorder {
                 reply(Ok(None));
                 return Ok(());
             }
+            EngineCommand::ActivateTab(None) => "activate nothing".to_owned(),
+            EngineCommand::GoBy { tab, steps } => format!("go {tab} {steps}"),
+            EngineCommand::ShowSaved { tab, url, html, .. } => format!("saved {tab} {url} {html}"),
+            EngineCommand::ReportConsole(enabled) => format!("console {enabled}"),
+            EngineCommand::ClearBrowsingData { sites, cache, reply } => {
+                reply(Ok(()));
+                format!("clear {sites} {cache}")
+            }
             EngineCommand::ReadPage { reply } => {
                 reply(Ok(ARTICLE.to_owned() + &"<p>Many words, in one article.".repeat(100)));
                 return Ok(());
@@ -112,6 +120,9 @@ impl BrowserListener for Listener {
     fn on_location_not_wanted(&self) {
         self.note("no location");
     }
+    fn on_internal_page(&self, page: InternalPage) {
+        self.note(format!("page {page:?}"));
+    }
     fn on_accessibility_tree(&self, nodes: Vec<crate::types::AccessibleNode>) {
         self.note(format!("{} nodes", nodes.len()));
     }
@@ -153,7 +164,11 @@ impl Fixture {
         let (prompts_sender, prompts) = mpsc::channel();
         let (downloads_sender, downloads) = mpsc::channel();
         let (inputs, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let controller = Controller::new(services.clone(), directory.path().to_owned());
+        let controller = Controller::new(
+            services.clone(),
+            directory.path().to_owned(),
+            LaunchGuard::begin(directory.path().join("launch")),
+        );
         let tab_ids = controller.tab_ids();
         let engine =
             EngineHandle::start(Arc::new(|_| {}), move |_| Recorder(commands_sender)).unwrap();
@@ -189,6 +204,28 @@ impl Fixture {
         let fixture = Self::start();
         fixture.expect_commands(&["activate tab-1", "load tab-1 https://home.test/"]);
         fixture
+    }
+
+    /// With the browser's own start page in the first tab, instead of a homepage.
+    fn at_home() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let fixture = Self::start_in(directory, |config| config.homepage = HOME.into());
+        fixture.expect_commands(&["activate tab-1"]);
+        fixture
+    }
+
+    fn open(&self, tab: u64, address: &str) {
+        self.send(Input::Open(address.into()));
+        let load = format!("load tab-{tab} {address}");
+        self.expect_commands(&[&format!("activate tab-{tab}"), &load]);
+        self.arrive(tab, address);
+        self.wait_for_tab(|tab| tab.state == LoadState::Complete);
+    }
+
+    fn open_privately(&self, tab: u64, address: &str) {
+        self.send(Input::Open(address.into()));
+        let load = format!("load tab-{tab} {address} private");
+        self.expect_commands(&[&format!("activate tab-{tab}"), &load]);
     }
 
     fn send(&self, input: Input) {
@@ -259,14 +296,244 @@ fn starts_at_the_homepage_and_follows_the_engine() {
 }
 
 #[test]
-fn crashed_pages_are_loaded_afresh() {
+fn crashed_pages_get_one_more_chance() {
     let fixture = Fixture::started();
-    fixture.engine(EngineEvent::PageCrashed { tab: TabId(1), reason: "oom".into() });
-    fixture.wait_for_tab(|tab| tab.state == LoadState::Crashed);
+    let crash = || EngineEvent::PageCrashed { tab: TabId(1), reason: "oom".into() };
+    fixture.engine(crash());
+    fixture.expect_commands(&["load tab-1 https://home.test/"]);
+    fixture.engine(crash());
+    fixture.expect_commands(&["activate nothing"]);
+    fixture.wait_for_tab(|tab| tab.home);
+    assert!(fixture.note().contains("crashing"));
+    assert_eq!(fixture.services.crashes.list().len(), 2);
+    // Whoever asks for the page gets it.
+    fixture.send(Input::Back);
+    fixture.expect_commands(&["activate tab-1"]);
+    fixture.wait_for_tab(|tab| !tab.home && tab.state == LoadState::Crashed);
     fixture.send(Input::Reload);
     fixture.expect_commands(&["load tab-1 https://home.test/"]);
-    fixture.send(Input::Reload);
+}
+
+#[test]
+fn a_browser_that_keeps_crashing_starts_without_the_last_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut session = SessionManager::default();
+    let tab = session.open(true);
+    let urls = vec![url("https://example.com/a")];
+    session.apply(tab, TabInput::HistoryChanged { urls, current: 0 }).unwrap();
+    session.snapshot().save(&directory.path().join("session.json")).unwrap();
+    let launch = directory.path().join("launch");
+    while !LaunchGuard::begin(&launch).is_crash_loop() {}
+    let fixture = Fixture::start_in(directory, |_| {});
+    fixture.expect_commands(&["activate nothing"]);
+    fixture.wait_for_tab(|tab| tab.home);
+    assert!(fixture.note().contains("unexpectedly"));
+    fixture.send(Input::SetVisible(false));
+    fixture.expect_commands(&["SetVisible"]);
+    fixture.send(Input::Back);
+    fixture.expect_commands(&["activate tab-1", "load tab-1 https://example.com/a"]);
+    assert!(!LaunchGuard::begin(launch).is_crash_loop());
+}
+
+#[test]
+fn the_start_page_covers_the_page() {
+    let fixture = Fixture::at_home();
+    let tab = fixture.wait_for_tab(|tab| tab.home);
+    assert!(!tab.can_go_back && !tab.can_go_forward && !tab.closes_on_back);
+    fixture.open(1, "https://a.test/");
+    fixture.send(Input::Home);
+    fixture.expect_commands(&["activate nothing"]);
+    let tab = fixture.wait_for_tab(|tab| tab.home);
+    assert!(tab.can_go_back);
+    fixture.send(Input::Home);
+    fixture.send(Input::Back);
+    fixture.expect_commands(&["activate tab-1"]);
+    fixture.wait_for_tab(|tab| !tab.home);
+    // The address does the same as the button, and there is always a tab.
+    fixture.send(Input::Open("about:home".into()));
+    fixture.expect_commands(&["activate nothing"]);
+    fixture.open(1, "https://b.test/");
+    fixture.send(Input::CloseActiveTab);
+    fixture.expect_commands(&["close tab-1", "activate tab-2"]);
+    fixture.wait_for_tab(|tab| tab.id == 2 && tab.home);
+}
+
+#[test]
+fn back_leads_to_the_tab_that_a_link_came_from() {
+    let fixture = Fixture::at_home();
+    fixture.open(1, "https://a.test/");
+    let link = |background| Input::OpenLink { url: "https://b.test/".into(), background };
+    fixture.send(link(false));
+    fixture.expect_commands(&["activate tab-2", "load tab-2 https://b.test/"]);
+    fixture.wait_for_tab(|tab| tab.id == 2 && tab.closes_on_back);
+    fixture.send(Input::Back);
+    fixture.expect_commands(&["close tab-2", "activate tab-1"]);
+    fixture.send(link(true));
+    fixture.expect_commands(&["load tab-3 https://b.test/"]);
+    let state = fixture.wait_for_state(|state| state.tabs.len() == 2);
+    assert_eq!(state.active_tab.unwrap().id, 1);
+}
+
+#[test]
+fn a_tab_can_jump_through_its_history() {
+    let fixture = Fixture::started();
+    let urls = ["a", "b", "c"].map(|name| url(&format!("https://{name}.test/"))).to_vec();
+    fixture.engine(EngineEvent::HistoryChanged { tab: TabId(1), urls, current: 1 });
+    let (reply, answer) = mpsc::channel();
+    fixture.send(Input::TabHistory(reply));
+    let entries = answer.recv_timeout(TIMEOUT).unwrap();
+    let entries: Vec<_> = entries.iter().map(|entry| (entry.url.as_str(), entry.steps)).collect();
+    assert_eq!(entries, [("https://c.test/", 1), ("https://b.test/", 0), ("https://a.test/", -1)]);
+    fixture.send(Input::GoBy(-1));
+    fixture.expect_commands(&["go tab-1 -1"]);
+}
+
+#[test]
+fn searches_and_internal_pages_have_their_own_ways() {
+    let fixture = Fixture::at_home();
+    let search = |engine: &str| Input::SearchWith { engine: engine.into(), text: "a.test".into() };
+    fixture.send(search("Wikipedia"));
+    fixture.expect_commands(&["activate tab-1"]);
+    let load = fixture.commands.recv_timeout(TIMEOUT).unwrap();
+    assert!(load.contains("wikipedia.org") && load.contains("a.test"), "{load}");
+    fixture.send(search("Nobody"));
+    assert!(fixture.note().contains("not available"));
+    for (address, page) in [
+        ("about:perf", "Performance"),
+        ("about:adblock", "Adblock"),
+        ("about:version", "Version"),
+        ("about:settings", "Settings"),
+        ("about:inspector", "Inspector"),
+    ] {
+        fixture.send(Input::Open(address.into()));
+        assert_eq!(fixture.note(), format!("page {page}"));
+    }
+}
+
+#[test]
+fn saved_pages_open_without_the_network() {
+    let fixture = Fixture::at_home();
+    fixture.send(Input::SavePage);
+    fixture.open(1, "https://a.test/");
+    fixture.send(Input::SavePage);
+    assert!(fixture.note().starts_with("Saving"));
+    assert!(fixture.note().ends_with("Title"));
+    let pages = fixture.services.storage.saved_pages().unwrap();
+    assert_eq!((pages.len(), pages[0].url.as_str()), (1, "https://a.test/"));
+
+    fixture.send(Input::OpenSaved(pages[0].id));
+    fixture.expect_commands(&["activate tab-2"]);
+    let shown = fixture.commands.recv_timeout(TIMEOUT).unwrap();
+    assert!(shown.starts_with("saved tab-2 https://a.test/ "), "{shown}");
+    assert!(shown.contains("Many words, in one article."));
+    fixture.services.storage.clear_browsing_data().unwrap();
+    fixture.arrive(2, "https://a.test/");
+    let tab = fixture.wait_for_tab(|tab| tab.id == 2 && tab.state == LoadState::Complete);
+    assert!(tab.offline);
+    assert_eq!(fixture.services.storage.history("", 5, 0).unwrap(), []);
+    fixture.send(Input::OpenSaved(99));
+    assert!(fixture.note().contains("no longer"));
+
+    fixture.send(Input::NewTab { private: true });
+    fixture.expect_commands(&["activate tab-3"]);
+    fixture.open_privately(3, "https://b.test/");
+    fixture.send(Input::SavePage);
+    assert!(fixture.note().contains("private"));
+}
+
+#[test]
+fn chosen_data_is_deleted_and_the_rest_stays() {
+    let fixture = Fixture::at_home();
+    fixture.open(1, "https://a.test/");
+    fixture.services.saved.add("https://a.test/", "A", "a").unwrap();
+    let options = ClearOptions { cache: true, saved_pages: true, ..Default::default() };
+    fixture.send(Input::ClearData(options));
+    fixture.expect_commands(&["clear false true"]);
+    assert!(fixture.note().contains("deleted"));
+    let storage = &fixture.services.storage;
+    assert!(storage.saved_pages().unwrap().is_empty());
+    assert_eq!(storage.history("", 5, 0).unwrap().len(), 1);
+    fixture.send(Input::ClearData(ClearOptions { history: true, ..Default::default() }));
+    fixture.expect_commands(&["clear false false"]);
+    fixture.note();
+    assert_eq!(storage.history("", 5, 0).unwrap(), []);
+}
+
+#[test]
+fn burning_leaves_only_what_was_kept_on_purpose() {
+    let fixture = Fixture::at_home();
+    fixture.open(1, "https://a.test/");
+    fixture.services.storage.add_bookmark("https://a.test/", "A", None, &[]).unwrap();
+    fixture.send(Input::NewTab { private: true });
+    fixture.expect_commands(&["activate tab-2"]);
+    fixture.send(Input::BurnPrivate);
+    fixture.expect_commands(&["close tab-2", "activate tab-1", "ClearPrivateData"]);
+    assert!(fixture.note().contains("Private"));
+    assert_eq!(fixture.services.storage.history("", 5, 0).unwrap().len(), 1);
+
+    fixture.send(Input::Burn);
+    fixture.expect_commands(&["close tab-1", "activate tab-3", "clear true true"]);
+    assert!(fixture.note().starts_with("Burned"));
+    let state = fixture.wait_for_state(|state| state.tabs.len() == 1 && state.tabs[0].id == 3);
+    assert!(!state.can_undo_close && state.active_tab.unwrap().home);
+    let storage = &fixture.services.storage;
+    assert_eq!(storage.history("", 5, 0).unwrap(), []);
+    assert!(storage.is_bookmarked("https://a.test/").unwrap());
+    let session = std::fs::read_to_string(fixture.directory.path().join("session.json")).unwrap();
+    assert!(!session.contains("a.test"), "{session}");
+}
+
+#[test]
+fn blocked_ads_are_counted_for_good() {
+    let fixture = Fixture::at_home();
+    let blocked = |is_ad| EngineEvent::RequestBlocked {
+        tab: Some(TabId(1)),
+        url: url("https://ads.test/"),
+        reason: "ad".into(),
+        is_ad,
+    };
+    fixture.engine(blocked(true));
+    fixture.engine(blocked(false));
+    let state = fixture.wait_for_state(|state| state.blocked_total == 1);
+    assert!(state.saved_bytes > 0);
+    fixture.send(Input::SetVisible(false));
+    fixture.expect_commands(&["SetVisible"]);
+    fixture.send(Input::Find("x".into()));
+    fixture.commands.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(fixture.services.storage.counter("blocked").unwrap(), 1);
+}
+
+#[test]
+fn developer_tools_record_only_normal_tabs() {
+    let fixture = Fixture::at_home();
+    fixture
+        .services
+        .change_config(|config| Ok(BrowserConfig { developer_tools: true, ..config.clone() }))
+        .unwrap();
+    fixture.send(Input::ConfigChanged);
+    fixture.expect_commands(&["console true"]);
+    fixture.send(Input::NewTab { private: true });
+    fixture.expect_commands(&["activate tab-2"]);
+    for tab in [1, 2] {
+        let (level, message) = (browser_engine::ConsoleLevel::Error, format!("from {tab}"));
+        fixture.engine(EngineEvent::Console { tab: TabId(tab), level, message });
+    }
+    fixture.send(Input::FindNext { forward: true });
+    fixture.commands.recv_timeout(TIMEOUT).unwrap();
+    let messages = fixture.services.console.messages();
+    assert_eq!((messages.len(), messages[0].text.as_str()), (1, "from 1"));
+}
+
+#[test]
+fn dark_pages_show_at_once() {
+    let fixture = Fixture::at_home();
+    fixture.open(1, "https://a.test/");
+    let change = |config: &BrowserConfig| Ok(BrowserConfig { force_dark: true, ..config.clone() });
+    fixture.services.change_config(change).unwrap();
+    fixture.send(Input::ConfigChanged);
     fixture.expect_commands(&["Reload"]);
+    let page = url("https://a.test/");
+    assert_eq!(fixture.services.extensions.for_page(&page).styles.len(), 1);
 }
 
 #[test]
@@ -350,7 +617,7 @@ fn private_tabs_leave_no_trace() {
     fixture.send(Input::SetShield(false));
     fixture.expect_commands(&["Reload"]);
     fixture.wait_for_tab(|tab| !tab.shield_enabled);
-    let prompt = browser_engine::Prompt::Permission(browser_engine::Permission::Camera);
+    let prompt = browser_engine::Prompt::Permission(browser_engine::Permission::Geolocation);
     fixture.engine(EngineEvent::Prompt { tab: TabId(2), id: 1, prompt });
     assert!(fixture.prompts.recv_timeout(TIMEOUT).unwrap().private);
     fixture.send(Input::AnswerPrompt(1, PromptAnswer::Permission { allow: true, remember: true }));
@@ -400,6 +667,16 @@ fn permissions_are_asked_once() {
     fixture.expect_commands(&["answer 1 Allow(false)"]);
     fixture.engine(EngineEvent::Prompt { tab: TabId(1), id: 2, prompt: prompt() });
     fixture.expect_commands(&["answer 2 Allow(false)"]);
+    assert!(fixture.prompts.try_recv().is_err());
+}
+
+#[test]
+fn what_cannot_work_is_refused_with_a_reason() {
+    let fixture = Fixture::started();
+    let prompt = browser_engine::Prompt::Permission(browser_engine::Permission::Camera);
+    fixture.engine(EngineEvent::Prompt { tab: TabId(1), id: 1, prompt });
+    fixture.expect_commands(&["answer 1 Allow(false)"]);
+    assert!(fixture.note().contains("camera"));
     assert!(fixture.prompts.try_recv().is_err());
 }
 
@@ -522,7 +799,7 @@ fn settings_apply_at_once_and_are_saved() {
     settings.block_ads = false;
     settings.theme = Theme::Amoled;
     settings.homepage = "https://new.test/".into();
-    fixture.services.change_config(|config| settings.clone().apply_to(config)).unwrap();
+    fixture.services.change_config(|config| Ok(settings.clone().apply_to(config))).unwrap();
     fixture.send(Input::ConfigChanged);
     assert_eq!(fixture.note(), "settings Amoled");
     assert!(!is_upgraded() && !fixture.services.blocker.protects(&page));
@@ -530,7 +807,7 @@ fn settings_apply_at_once_and_are_saved() {
     fixture.expect_commands(&["activate tab-1", "load tab-1 https://new.test/"]);
 
     settings.homepage = "no address".into();
-    assert!(fixture.services.change_config(|config| settings.apply_to(config)).is_err());
+    assert!(fixture.services.change_config(|config| Ok(settings.apply_to(config))).is_err());
     let saved = BrowserConfig::load(&fixture.directory.path().join("config.json")).unwrap();
     assert_eq!(saved.homepage, "https://new.test/");
 }
