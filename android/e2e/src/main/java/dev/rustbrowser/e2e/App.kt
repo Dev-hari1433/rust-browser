@@ -148,10 +148,14 @@ class App {
         see(fields)
         var field: UiObject2? = null
         waitUntil("there are ${index + 1} text fields") {
-            field = device.findObjects(fields).getOrNull(index)
-            field != null
+            try {
+                field = device.findObjects(fields).getOrNull(index)
+                field?.text = text
+                field != null
+            } catch (error: StaleObjectException) {
+                false
+            }
         }
-        checkNotNull(field).text = text
         SystemClock.sleep(300)
     }
 
@@ -281,9 +285,16 @@ class App {
     fun type(text: String) {
         tap(address)
         SystemClock.sleep(500)
-        val field = see(ADDRESS_FIELD)
-        field.text = text
-        waitUntil("the address is typed") { find(ADDRESS_FIELD, 0)?.let(::textOf) == text }
+        see(ADDRESS_FIELD)
+        waitUntil("the address is typed") {
+            try {
+                find(ADDRESS_FIELD, 0)?.takeIf { textOf(it) != text }?.text = text
+                find(ADDRESS_FIELD, 0)?.let(::textOf) == text
+            } catch (error: StaleObjectException) {
+                // Compose replaced the field meanwhile.
+                false
+            }
+        }
         go()
         seeNoMore(ADDRESS_FIELD)
     }

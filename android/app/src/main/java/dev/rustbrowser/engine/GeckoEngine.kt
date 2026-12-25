@@ -515,7 +515,11 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         const val JPEG_QUALITY = 80
 
         // In milliseconds.
-        const val EXTENSION_PATIENCE = 3_000L
+        /**
+         * How long the first page waits for the blocker. A slow phone needs several seconds after
+         * a cold start, and if the extension fails, it says so at once.
+         */
+        const val EXTENSION_PATIENCE = 30_000L
         const val CAPTURE_PATIENCE = 1_000L
 
         /** When to draw a page again after its surface changed. */
