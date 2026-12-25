@@ -146,4 +146,25 @@ Tell users and testers, so that nobody reports it as a bug of the app:
 
 ## 6. Sizes
 
-To be filled in from the first complete build.
+From the build of 25 December 2026 ([run 26](https://github.com/Dev-hari1433/rust-browser/actions/runs/51731246821)).
+Every build prints this table for itself, in the step that checks the release.
+
+| File | Size |
+| --- | --- |
+| Download from Play for a 64-bit ARM phone, about | 41.6 MB |
+| `app-release.aab`, with both ABIs and the symbols for crash reports | 178.8 MB |
+| `app-release-unsigned.apk`, with both ABIs | 213.6 MB |
+
+What is in the APK:
+
+| Part | Size | In the APK |
+| --- | --- | --- |
+| Engine for arm64-v8a (`libbrowser_ffi.so`) | 100.17 MB | 100.17 MB |
+| Engine for x86_64 (`libbrowser_ffi.so`) | 109.12 MB | 109.12 MB |
+| Other native libraries, both ABIs | 2.66 MB | 2.66 MB |
+| Code (dex) | 2.89 MB | 1.33 MB |
+| Resources | 0.24 MB | 0.24 MB |
+| Other | 0.10 MB | 0.04 MB |
+
+Native libraries are stored without compression, so that Android can load them straight from the
+APK. Play compresses them for the download. Nearly all of the size is Servo.
