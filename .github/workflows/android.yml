@@ -162,12 +162,12 @@ jobs:
           if-no-files-found: ignore
 
   emulator:
-    name: Release test (Android API ${{ matrix.api }}, ${{ matrix.api == 34 && 'arm64-v8a' || 'x86_64' }})
+    name: Release test (Android API ${{ matrix.api }}, ${{ matrix.api == 34 && 'arm64-v8a' || 'x86_64' }}, ${{ matrix.tests }})
     needs: apk
     runs-on: ubuntu-24.04
-    timeout-minutes: 130
+    timeout-minutes: 80
     env:
-      CLASSES: ${{ inputs.tests }}
+      CLASSES: ${{ matrix.tests }}
       # Android 14 translates ARM64 code, so it runs the very file that phones get. That
       # is still no phone: neither its processor nor its graphics driver.
       ABI: ${{ matrix.api == 34 && 'arm64-v8a' || 'x86_64' }}
@@ -175,6 +175,8 @@ jobs:
       fail-fast: false
       matrix:
         api: ${{ fromJSON(inputs.apis || '[26, 34, 36]') }}
+        # Side by side, so that nobody waits two hours for the results.
+        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["PagesTest TabsTest PrivacyTest", "PromptsTest LibraryTest SettingsTest", "FaultsTest LiveSitesTest YouTubeTest"]') }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -211,6 +213,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: emulator-${{ matrix.api }}
+          name: emulator-${{ matrix.api }}-${{ strategy.job-index }}
           path: results
           if-no-files-found: ignore

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests the release APK of one processor type on the connected emulator, from outside.
-# Usage: release-test.sh <ABI>
+# Usage: CLASSES="PagesTest ..." release-test.sh <ABI>
 set -euo pipefail
 
 app=dev.rustbrowser
@@ -28,7 +28,7 @@ fi
 
 failed=0
 # One class at a time, so that a fault of the emulator in one hides nothing about the others.
-for class in ${CLASSES:-PagesTest TabsTest PrivacyTest PromptsTest LibraryTest SettingsTest FaultsTest LiveSitesTest YouTubeTest}; do
+for class in $CLASSES; do
   timeout 180 adb wait-for-device || true
   timeout 180 adb shell 'until pm path android > /dev/null 2>&1; do sleep 2; done' || true
   adb logcat -c || true
