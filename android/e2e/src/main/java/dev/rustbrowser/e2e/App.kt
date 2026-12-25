@@ -1,0 +1,188 @@
+package dev.rustbrowser.e2e
+
+import android.graphics.Bitmap
+import android.os.SystemClock
+import android.util.Log
+import android.view.KeyEvent
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.StaleObjectException
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
+import androidx.test.uiautomator.Until
+import java.io.File
+
+const val APP = "dev.rustbrowser"
+private const val TAG = "E2E"
+
+/** What came of loading a page. */
+sealed interface Outcome {
+    /** By the only definition that counts, see section 4 of PRODUCTION_PLAN.md. */
+    data object Loaded : Outcome
+
+    /** The site wants proof that a person is using it. That is no success. */
+    data class RobotCheck(val sign: String) : Outcome
+
+    data class Failed(val reason: String) : Outcome
+}
+
+/** The browser as someone holding the phone sees it. */
+class App {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    val device: UiDevice = UiDevice.getInstance(instrumentation)
+
+    fun start() {
+        shell("am force-stop $APP")
+        shell("am start -W -n $APP/.MainActivity")
+        check(find(address, 60_000) != null) { "The app does not show its address bar" }
+    }
+
+    fun shell(command: String): String = device.executeShellCommand(command)
+
+    fun pid(): String = shell("pidof $APP").trim()
+
+    fun find(what: BySelector, timeout: Long = 10_000): UiObject2? = device.wait(Until.findObject(what), timeout)
+
+    fun tap(text: String) = tap(By.text(text))
+
+    fun tap(what: BySelector) {
+        val end = SystemClock.uptimeMillis() + 15_000
+        while (true) {
+            // Compose may replace the object between finding and tapping it.
+            try {
+                (find(what) ?: error("Not on screen: $what\n${visibleTexts()}")).click()
+                return
+            } catch (error: StaleObjectException) {
+                if (SystemClock.uptimeMillis() > end) throw error
+            }
+        }
+    }
+
+    /** Types into the address bar and presses Go on the keyboard. */
+    fun type(text: String) {
+        tap(address)
+        SystemClock.sleep(500)
+        val field = checkNotNull(find(address)) { "The address bar is gone" }
+        field.text = text
+        SystemClock.sleep(300)
+        device.pressKeyCode(KeyEvent.KEYCODE_ENTER)
+    }
+
+    fun visibleTexts(): String = try {
+        device.findObjects(By.pkg(APP)).mapNotNull { it.text ?: it.contentDescription }.distinct().joinToString(" | ").take(2000)
+    } catch (error: StaleObjectException) {
+        "(changing)"
+    }
+
+    /**
+     * Loads `typed` and judges the result by the app's own technical details, the text
+     * that this site is known to show, and the picture on the screen.
+     */
+    fun load(typed: String, expected: Regex, host: String): Outcome {
+        val before = SystemClock.uptimeMillis()
+        type(typed)
+        // Until the load has ended, one way or the other. A page may also keep loading
+        // while its text is there, so that is the first thing to look for.
+        var texts = ""
+        var found = false
+        while (SystemClock.uptimeMillis() - before < 75_000) {
+            texts = pageTexts()
+            found = expected.containsMatchIn(texts)
+            if (found || device.hasObject(By.text("Copy error report"))) break
+            SystemClock.sleep(500)
+        }
+        // Let it finish drawing.
+        SystemClock.sleep(3_000)
+        texts = pageTexts()
+        val picture = screenshot("load-" + host)
+        val report = report()
+        Log.i(TAG, "$typed after ${SystemClock.uptimeMillis() - before} ms\n$report\nTEXTS ${texts.take(600)}")
+        fun line(name: String) = report.lineSequence().firstOrNull { it.startsWith("$name: ") }?.substringAfter(": ")
+        val sign = ROBOT_CHECK.find(texts)?.value
+        return when {
+            line("LoadError") != "none" -> Outcome.Failed("LoadError ${line("LoadError")}")
+            sign != null -> Outcome.RobotCheck(sign)
+            line("Host")?.contains(host) != true -> Outcome.Failed("The host is ${line("Host")}")
+            line("State") !in listOf("shown", "loading") -> Outcome.Failed("The state is ${line("State")}")
+            line("HTTP status") != "200" -> Outcome.Failed("The HTTP status is ${line("HTTP status")}")
+            line("TLS") != "verified" && line("State") == "shown" -> Outcome.Failed("TLS is ${line("TLS")}")
+            line("First paint") == "never" -> Outcome.Failed("Nothing was painted")
+            !found -> Outcome.Failed("Not on the page: $expected. Texts: ${texts.take(500)}")
+            isOneColour(picture) -> Outcome.Failed("The page is a single colour")
+            else -> Outcome.Loaded
+        }
+    }
+
+    /** The texts inside the page, as a screen reader gets them from the engine. */
+    fun pageTexts(): String = try {
+        val page = device.findObject(By.pkg(APP).clazz("android.webkit.WebView"))
+        page?.let { root ->
+            (listOf(root) + root.findObjects(By.pkg(APP)))
+                .mapNotNull { node -> node.text?.ifEmpty { null } ?: node.contentDescription }
+                .joinToString("\n")
+        }.orEmpty()
+    } catch (error: StaleObjectException) {
+        ""
+    }
+
+    /** Opens the technical details, reads them and closes them again. */
+    fun report(): String {
+        tap(By.desc("Menu"))
+        tap("Technical details of this page")
+        val end = SystemClock.uptimeMillis() + 15_000
+        var text = ""
+        while (SystemClock.uptimeMillis() < end && "Time:" !in text) {
+            text = try {
+                find(By.textContains("Rust Browser error report"))?.text.orEmpty()
+            } catch (error: StaleObjectException) {
+                ""
+            }
+        }
+        tap("Close")
+        check("Time:" in text) { "The technical details stay empty: $text" }
+        return text
+    }
+
+    fun screenshot(name: String): Bitmap {
+        val directory = checkNotNull(instrumentation.targetContext.getExternalFilesDir("screenshots"))
+        val picture = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "There is no screenshot" }
+            .copy(Bitmap.Config.ARGB_8888, false)
+        File(directory, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return picture
+    }
+
+    /** Looks at the middle of the screen, away from the bars of the app and of Android. */
+    private fun isOneColour(picture: Bitmap): Boolean {
+        val colours = HashSet<Int>()
+        for (y in picture.height / 5 until picture.height * 9 / 10 step 5) {
+            for (x in 0 until picture.width step 5) colours += picture.getPixel(x, y)
+        }
+        return colours.size < 8
+    }
+
+    fun setAirplaneMode(on: Boolean) {
+        shell("cmd connectivity airplane-mode ${if (on) "enable" else "disable"}")
+        val end = SystemClock.uptimeMillis() + 60_000
+        while (SystemClock.uptimeMillis() < end) {
+            val connected = "Active default network: none" !in shell("dumpsys connectivity")
+            if (connected != on) {
+                // Android needs a moment to tell the apps.
+                SystemClock.sleep(3_000)
+                return
+            }
+            SystemClock.sleep(1_000)
+        }
+        error("Airplane mode does not change the connection")
+    }
+
+    companion object {
+        val address: BySelector = By.res("address")
+
+        val ROBOT_CHECK = Regex(
+            "unusual traffic|not a robot|you're human|you’re human|are human|confirm you’re not a bot|" +
+                "confirm you're not a bot|Captcha|select all squares|made by a human|Just a moment",
+            RegexOption.IGNORE_CASE,
+        )
+    }
+}

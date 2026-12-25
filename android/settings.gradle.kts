@@ -19,4 +19,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "RustBrowser"
-include(":app")
+include(":app", ":e2e")

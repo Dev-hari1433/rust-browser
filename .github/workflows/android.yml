@@ -1,13 +1,41 @@
 name: Android
 
 on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
   workflow_dispatch:
+    inputs:
+      print_screenshots:
+        description: Print the emulator's screenshots into its log, as base64
+        type: boolean
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: never
+
 jobs:
-  spike:
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  apk:
+    name: Release APK
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -17,34 +45,114 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v5
-      - name: Current versions
-        run: |
-          g=https://dl.google.com/dl/android/maven2/androidx
-          for a in compose/compose-bom activity/activity-compose core/core-ktx core/core-splashscreen lifecycle/lifecycle-runtime-compose test/runner test/ext/junit-ktx test/uiautomator/uiautomator; do
-            echo "$a $(curl -fsS $g/$a/maven-metadata.xml | grep -oE '<version>[^<]+' | cut -c10- | grep -vE 'alpha|beta|rc' | tail -2 | tr '\n' ' ')"
-          done
-          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" "$ANDROID_HOME/ndk"
-      - name: Build
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: apk
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+      # Without it, every build would be signed with a new key, and Android would not
+      # install it over the one before.
+      - uses: actions/cache@v5
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-1
+      - name: Unit tests, lint and release tests
+        working-directory: android
+        run: ./gradlew --no-daemon -Pcommit=${GITHUB_SHA::7} :app:testDebugUnitTest :app:lintRelease :e2e:assembleDebug
+      - name: Build the release for phones and for emulators
         working-directory: android
         run: |
-          for abi in arm64-v8a x86_64; do
-            ./gradlew --no-daemon --no-configuration-cache -Pabi=$abi assembleRelease
-            mkdir -p /tmp/apk && cp app/build/outputs/apk/release/app-release.apk /tmp/apk/spike-$abi.apk
+          mkdir -p "$RUNNER_TEMP/apk"
+          for abi in x86_64 arm64-v8a; do
+            ./gradlew --no-daemon -Pabi=$abi -Pcommit=${GITHUB_SHA::7} :app:assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/apk/rust-browser-$abi.apk"
           done
-          ls -l /tmp/apk; sha256sum /tmp/apk/*
-      - run: bash .github/check-alignment.sh /tmp/apk/spike-arm64-v8a.apk
-      - run: sudo apt-get update > /dev/null; sudo apt-get install -y imagemagick > /dev/null
+          cp e2e/build/outputs/apk/debug/e2e-debug.apk "$RUNNER_TEMP/apk/e2e.apk"
+      - name: Check it
+        run: |
+          apk=$RUNNER_TEMP/apk/rust-browser-arm64-v8a.apk
+          bash .github/check-alignment.sh "$apk"
+          # The names that native code and reflection look for must have survived R8.
+          mapping=android/app/build/outputs/mapping/release/mapping.txt
+          for name in dev.rustbrowser.ffi.UniffiLib com.sun.jna.Native org.mozilla.geckoview.GeckoSession org.mozilla.gecko.GeckoThread; do
+            grep -q "^$name -> $name:" "$mapping" || { echo "::error::R8 renamed or removed $name"; exit 1; }
+          done
+          # And R8 must really have run.
+          grep -qE "^dev\.rustbrowser\.engine\.BrowserController -> [a-zA-Z0-9.]{1,12}:" "$mapping" || { echo "::error::The release is not minified"; exit 1; }
+          cd "$RUNNER_TEMP/apk" && ls -l && sha256sum *.apk | tee sha256.txt
+          { echo '### SHA-256'; echo '```'; cat sha256.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/apk/rust-browser-arm64-v8a.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apks
+          path: ${{ runner.temp }}/apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gradle-reports
+          path: |
+            android/app/build/reports
+            android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: ignore
+
+  emulator:
+    name: Release test (Android API ${{ matrix.api }}, ${{ matrix.abi }})
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Android's translation of ARM64 code runs the very file that phones get. That
+          # is still no phone: neither its processor nor its graphics driver.
+          - { api: 34, image: google_apis, abi: arm64-v8a }
+          - { api: 26, image: google_apis, abi: x86_64 }
+          - { api: 36, image: google_apis, abi: x86_64 }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github
+      - uses: actions/download-artifact@v8
+        with:
+          name: apks
+          path: apk
       - name: Allow KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
-          target: google_apis
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.image }}
           arch: x86_64
           profile: pixel_5
+          cores: 4
           ram-size: 4096M
           disk-size: 6000M
+          disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash .github/spike.sh
+          script: bash .github/release-test.sh ${{ matrix.abi }}
+      - name: Print the screenshots
+        if: ${{ !cancelled() && inputs.print_screenshots }}
+        run: |
+          sudo apt-get update > /dev/null
+          sudo apt-get install -y imagemagick > /dev/null
+          find results -name '*.png' | sort | while read -r file; do
+            echo "SHOT $(basename "$file") $(convert "$file" -resize 360x -quality 60 jpg:- | base64 -w0)"
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: emulator-${{ matrix.api }}
+          path: results
+          if-no-files-found: ignore
