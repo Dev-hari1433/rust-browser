@@ -132,6 +132,8 @@ class App {
 
     /** The texts inside the page, as a screen reader gets them from the engine. */
     fun pageTexts(): String = try {
+        // Setting this empties a cache, which otherwise misses changes behind an overlay.
+        instrumentation.uiAutomation.run { serviceInfo = serviceInfo }
         val page = device.findObject(By.pkg(APP).clazz("android.webkit.WebView"))
         page?.let { root ->
             (listOf(root) + root.findObjects(By.pkg(APP)))
@@ -169,7 +171,13 @@ class App {
 
     fun screenshot(name: String): Bitmap {
         val directory = checkNotNull(instrumentation.targetContext.getExternalFilesDir("screenshots"))
-        val picture = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "There is no screenshot" }
+        // A busy emulator sometimes needs a second request.
+        var shot = instrumentation.uiAutomation.takeScreenshot()
+        if (shot == null) {
+            SystemClock.sleep(2_000)
+            shot = instrumentation.uiAutomation.takeScreenshot()
+        }
+        val picture = checkNotNull(shot) { "There is no screenshot" }
             .copy(Bitmap.Config.ARGB_8888, false)
         File(directory, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return picture
