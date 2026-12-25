@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use browser_core::TabId;
 use browser_net::{Decision, RequestInfo};
@@ -25,7 +26,7 @@ use crate::backend::{
 use crate::page::{PageState, Shared, SharedOptions, Substitute};
 use crate::scripts;
 use crate::stats::STATS;
-use crate::surface::SurfaceTarget;
+use crate::surface::{Surface, SurfaceTarget};
 use crate::waker::EngineWaker;
 
 /// Tells our patched Servo to keep a new page private; see
@@ -40,13 +41,17 @@ struct Load {
     saved: Option<String>,
 }
 
+/// How long the buffers of a window can take to follow its size.
+const SETTLING: Duration = Duration::from_millis(500);
+
 pub struct ServoBackend {
     // Declared before `servo` so that pages and the GL context are dropped first.
     shared: Rc<Shared>,
     /// Loads requested before there was a surface to create a page with.
     waiting: HashMap<TabId, Load>,
-    /// No frame was drawn yet since the window got its size.
-    resized: Cell<bool>,
+    /// When the window got its size, until it has settled.
+    resized: Cell<Option<Instant>>,
+    waker: EngineWaker,
     visible: bool,
     accessibility: bool,
     /// What the screen reader was told last.
@@ -74,7 +79,7 @@ impl ServoBackend {
         let servo = ServoBuilder::default()
             .opts(Opts { config_dir: Some(options.data_dir), ..Default::default() })
             .preferences(preferences)
-            .event_loop_waker(Box::new(waker))
+            .event_loop_waker(Box::new(waker.clone()))
             .build();
         let shared = Shared::new(
             servo.clone(),
@@ -91,6 +96,7 @@ impl ServoBackend {
             shared,
             waiting: HashMap::new(),
             resized: Cell::default(),
+            waker,
             visible: true,
             accessibility: false,
             accessible: Vec::new(),
@@ -109,7 +115,7 @@ impl ServoBackend {
         let mut surface = self.shared.surface.borrow_mut();
         match surface.as_mut() {
             Some(surface) => surface.attach(target)?,
-            None => *surface = Some(crate::surface::Surface::new(target)?),
+            None => *surface = Some(Surface::new(target)?),
         }
         drop(surface);
 
@@ -139,7 +145,7 @@ impl ServoBackend {
         }
         // A new or resized window starts out empty.
         self.shared.frame_due.set(true);
-        self.resized.set(true);
+        self.resized.set(Some(Instant::now()));
     }
 
     /// Follows the request policy to the address it wants to be loaded in the end. Doing
@@ -353,24 +359,29 @@ impl ServoBackend {
 
     fn draw(&self) {
         let shared = &self.shared;
-        let context = match &*shared.surface.borrow() {
-            Some(surface) if surface.is_attached() && self.visible => surface.rendering_context(),
+        let attached = shared.surface.borrow().as_ref().is_some_and(Surface::is_attached);
+        if !attached || !self.visible {
             // `frame_due` stays set, so the frame is drawn once that is possible.
-            _ => return,
-        };
+            return;
+        }
         if !shared.frame_due.replace(false) {
             return;
         }
         if let Some((view, _)) = shared.active_page() {
             view.paint();
-            context.present();
+            if !shared.surface.borrow_mut().as_mut().is_some_and(Surface::present) {
+                return;
+            }
             STATS.drawn();
-            if self.resized.replace(false) {
-                // The buffer for the first frame may still have the size from before, which
-                // leaves a part of the window black. A page without changes would never draw
-                // over it.
-                view.paint();
-                context.present();
+            // The buffers of the first frames can still have the size from before, which
+            // leaves a part of the window black. A page without changes would never draw
+            // over that, so go on for a moment. Presenting waits for the display.
+            match self.resized.get() {
+                Some(since) if since.elapsed() < SETTLING => {
+                    shared.frame_due.set(true);
+                    self.waker.wake();
+                }
+                _ => self.resized.set(None),
             }
         }
     }

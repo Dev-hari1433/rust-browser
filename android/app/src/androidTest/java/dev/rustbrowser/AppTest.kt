@@ -248,10 +248,16 @@ abstract class AppTest {
     }
 
     /** The colour of the toolbar's lower edge as it is on screen. */
-    protected fun colorAbovePage(): Int {
-        val location = IntArray(2).also(surface()::getLocationOnScreen)
-        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
-        return screen.copy(Bitmap.Config.ARGB_8888, false).getPixel(location[0] + 2, location[1] - 2)
+    protected fun colorAbovePage() = colorOnScreen { -2 }
+
+    /** The page may be smaller than its place, which [capture] would not notice. */
+    protected fun colorAtPageEnd() = colorOnScreen { it.height - 3 }
+
+    private fun colorOnScreen(y: (View) -> Int): Int {
+        val view = surface()
+        val location = IntArray(2).also(view::getLocationOnScreen)
+        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot()).copy(Bitmap.Config.ARGB_8888, false)
+        return screen.getPixel(location[0] + 2, (location[1] + y(view)).coerceIn(0, screen.height - 1))
     }
 
     protected fun tap(y: Float = 0.5f) = gesture(listOf(y, y), stepMs = 40)
@@ -280,6 +286,8 @@ abstract class AppTest {
 
     /** Saved where CI picks it up with adb. */
     protected fun screenshot(name: String) {
+        // Nothing in the app is as black as a place where nothing was drawn.
+        if (!name.startsWith("failure-")) waitUntil("the page fills its place") { colorAtPageEnd() != Color.BLACK }
         val bitmap = instrumentation.uiAutomation.takeScreenshot() ?: return
         val directory = File(compose.activity.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
         val file = File(directory, "$name.png")

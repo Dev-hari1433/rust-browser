@@ -97,6 +97,23 @@ impl Surface {
         Ok(())
     }
 
+    /// Shows what was drawn. Returns whether there still is a window to show it in.
+    pub fn present(&mut self) -> bool {
+        match &self.context {
+            Context::Headless(context) => context.present(),
+            #[cfg(target_os = "android")]
+            Context::Window { .. } => {
+                if !android::present() {
+                    // The app has let go of the window, and will say so soon. Some drivers
+                    // crash if they get another frame for it.
+                    tracing::debug!("the window is gone");
+                    self.attached = false;
+                }
+            }
+        }
+        self.attached
+    }
+
     /// Releases the window, but keeps the GL context and its resources.
     pub fn detach(&mut self) {
         self.attached = false;
@@ -117,6 +134,7 @@ fn failed(error: impl std::fmt::Debug) -> EngineError {
 
 #[cfg(target_os = "android")]
 mod android {
+    use std::ffi::c_void;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
@@ -136,6 +154,21 @@ mod android {
     fn contain<T>(action: impl FnOnce() -> Result<T, EngineError>) -> Result<T, EngineError> {
         catch_unwind(AssertUnwindSafe(action))
             .unwrap_or_else(|panic| Err(EngineError::Surface(panic_message(&*panic))))
+    }
+
+    #[link(name = "EGL")]
+    unsafe extern "C" {
+        fn eglGetCurrentDisplay() -> *mut c_void;
+        fn eglGetCurrentSurface(which: i32) -> *mut c_void;
+        fn eglSwapBuffers(display: *mut c_void, surface: *mut c_void) -> u32;
+    }
+
+    /// What `RenderingContext::present` does, which keeps failures to itself.
+    pub fn present() -> bool {
+        const EGL_DRAW: i32 = 0x3059;
+        // SAFETY: Painting has just made the context current on this thread. Without one
+        // the calls fail, as they do for a window that is gone.
+        unsafe { eglSwapBuffers(eglGetCurrentDisplay(), eglGetCurrentSurface(EGL_DRAW)) != 0 }
     }
 
     pub fn create(

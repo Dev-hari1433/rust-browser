@@ -169,6 +169,8 @@ pub struct Tab {
     progress: u8,
     crash_reason: Option<String>,
     history: NavigationHistory,
+    /// The title that the current entry of the history had before its last one.
+    renamed: Option<Option<String>>,
 }
 
 impl Tab {
@@ -187,6 +189,7 @@ impl Tab {
             progress: 0,
             crash_reason: None,
             history: NavigationHistory::default(),
+            renamed: None,
         }
     }
 
@@ -385,6 +388,7 @@ impl Tab {
             TabInput::HistoryChanged { urls, current } => {
                 let previous = self.history.clone();
                 self.history.sync(urls, current);
+                self.return_title(&previous);
                 self.name_history_entry();
                 return Ok(previous != self.history);
             }
@@ -404,7 +408,25 @@ impl Tab {
     fn name_history_entry(&mut self) {
         let is_current = self.history.current().map(|entry| &entry.url) == self.url.as_ref();
         if is_current && self.title.is_some() {
-            self.history.set_current_title(self.title.clone());
+            let before = self.history.current().and_then(|entry| entry.title.clone());
+            if before != self.title {
+                self.renamed = Some(before);
+                self.history.set_current_title(self.title.clone());
+            }
+        }
+    }
+
+    /// On the way through the history, the title of the next page can arrive before it is
+    /// known that the last one was left, which then got that title.
+    fn return_title(&mut self, previous: &NavigationHistory) {
+        let Some(before) = self.renamed.take() else { return };
+        let (Some(left), Some(now)) = (previous.current_index(), self.history.current_index())
+        else {
+            return;
+        };
+        let title = |index: usize| self.history.entries().get(index)?.title.as_ref();
+        if left != now && title(left).is_some() && title(left) == title(now) {
+            self.history.set_title(left, before);
         }
     }
 
@@ -560,6 +582,45 @@ mod tests {
         let titles: Vec<_> =
             tab.history().entries().iter().map(|entry| entry.title.as_deref()).collect();
         assert_eq!(titles, [Some("A"), Some("B"), Some("C")]);
+    }
+
+    #[test]
+    fn going_back_leaves_the_titles_alone() {
+        let history = |current| TabInput::HistoryChanged {
+            urls: vec![url("a"), url("b"), url("c")],
+            current,
+        };
+        let title = |name: &str| TabInput::TitleChanged(Some(name.into()));
+        let mut tab = tab_after([
+            TabInput::Navigate(url("a")),
+            title("A"),
+            TabInput::HistoryChanged { urls: vec![url("a")], current: 0 },
+            TabInput::Navigate(url("b")),
+            title("B"),
+            TabInput::HistoryChanged { urls: vec![url("a"), url("b")], current: 1 },
+            TabInput::Navigate(url("c")),
+            title("C"),
+            history(2),
+        ]);
+        let titles = |tab: &Tab| -> Vec<_> {
+            tab.history().entries().iter().map(|entry| entry.title.clone().unwrap()).collect()
+        };
+        // The title comes first, last or in between.
+        for inputs in [
+            [title("A"), history(0), TabInput::UrlChanged(url("a"))],
+            [title("C"), TabInput::UrlChanged(url("c")), history(2)],
+            [TabInput::UrlChanged(url("b")), title("B"), history(1)],
+            [history(0), TabInput::UrlChanged(url("a")), title("A")],
+        ] {
+            for input in inputs {
+                tab.apply(input).unwrap();
+            }
+            assert_eq!(titles(&tab), ["A", "B", "C"]);
+        }
+        // A page may change its title before it is left.
+        tab.apply(title("New")).unwrap();
+        tab.apply(history(1)).unwrap();
+        assert_eq!(titles(&tab), ["New", "B", "C"]);
     }
 
     #[test]

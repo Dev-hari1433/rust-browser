@@ -12,8 +12,8 @@ use std::{fs, thread};
 use browser_engine::{EngineCommand, SurfaceTarget};
 use browser_ffi::{
     AccessibleNode, Browser, BrowserListener, BrowserOptions, BrowserState, DownloadInfo,
-    InternalPage, LoadState, Prompt, PromptAnswer, PromptKind, Settings, Shortcut, UserContent,
-    UserContentKind,
+    InternalPage, LoadState, Prompt, PromptAnswer, PromptKind, Settings, Shortcut, TabInfo,
+    UserContent, UserContentKind,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -51,13 +51,22 @@ impl BrowserListener for Listener {
 }
 
 fn wait_for_title(states: &Receiver<BrowserState>, title: &str) -> BrowserState {
+    wait_for_tab(states, title, |_| true)
+}
+
+/// Servo reports the title and what is before and after a page in either order.
+fn wait_for_tab(
+    states: &Receiver<BrowserState>,
+    title: &str,
+    matches: impl Fn(&TabInfo) -> bool,
+) -> BrowserState {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let state = states
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|_| panic!("never saw {title:?} finish loading"));
         if state.active_tab.as_ref().is_some_and(|tab| {
-            tab.title.as_deref() == Some(title) && tab.state == LoadState::Complete
+            tab.title.as_deref() == Some(title) && tab.state == LoadState::Complete && matches(tab)
         }) {
             return state;
         }
@@ -137,15 +146,14 @@ fn opens_pages_and_saves_the_session() {
 
     wait_for_title(&states, "/home");
     browser.open(format!("{address}/next"));
-    let tab = wait_for_title(&states, "/next").active_tab.unwrap();
-    assert!(tab.can_go_back && !tab.can_go_forward);
+    let state = wait_for_tab(&states, "/next", |tab| tab.can_go_back && !tab.can_go_forward);
+    let tab = state.active_tab.unwrap();
     assert_eq!(tab.progress, 100);
 
     wait_for_picture(&browser, |image| image.get_pixel(5, 5).0 == [0, 255, 0, 255]);
 
     browser.go_back();
-    let tab = wait_for_title(&states, "/home").active_tab.unwrap();
-    assert!(tab.can_go_forward);
+    wait_for_tab(&states, "/home", |tab| tab.can_go_forward);
 
     // What was visited is offered again.
     let found = browser.suggestions("nex".to_owned(), 5);

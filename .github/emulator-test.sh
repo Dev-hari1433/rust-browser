@@ -26,6 +26,10 @@ for ((round = 1; round <= rounds; round++)); do
 done
 
 adb logcat -d > results/logcat.txt
+if ((failed)); then
+  # What the process was doing if it crashed. Older versions only log a part of it.
+  adb root && adb wait-for-device && adb shell 'cat /data/tombstones/tombstone_* | grep -v "^memory" | head -n 400' || true
+fi
 echo "The minified app"
 python3 .github/smoke-test.py "$(find apk -name 'app-phone-x86_64.apk')" 2>&1 | tee results/smoke.txt || failed=1
 grep -E 'RustBrowser|libc  |DEBUG  |AndroidRuntime' results/logcat.txt | tail -n 200 || true

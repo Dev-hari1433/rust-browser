@@ -762,6 +762,31 @@ fn visits_count_even_if_the_address_comes_late() {
 }
 
 #[test]
+fn going_back_does_not_rename_the_page_that_was_left() {
+    let fixture = Fixture::started();
+    let tab = TabId(1);
+    let urls = [url("https://a.test/north"), url("https://a.test/south")];
+    for (index, name) in ["North", "South"].into_iter().enumerate() {
+        let (url, title) = (urls[index].clone(), Some(name.to_owned()));
+        fixture.engine(EngineEvent::Load { tab, phase: LoadPhase::Started });
+        fixture.engine(EngineEvent::UrlChanged { tab, url: url.clone() });
+        fixture.engine(EngineEvent::TitleChanged { tab, title: title.clone() });
+        let urls = urls[..=index].to_vec();
+        fixture.engine(EngineEvent::HistoryChanged { tab, urls, current: index });
+        fixture.engine(EngineEvent::Load { tab, phase: LoadPhase::Finished });
+        fixture.engine(EngineEvent::Visited { tab, url, title });
+    }
+    fixture.engine(EngineEvent::TitleChanged { tab, title: Some("North".into()) });
+    fixture.engine(EngineEvent::HistoryChanged { tab, urls: urls.to_vec(), current: 0 });
+    fixture.engine(EngineEvent::UrlChanged { tab, url: urls[0].clone() });
+    fixture.wait_for_tab(|tab| tab.can_go_forward && tab.url.as_deref() == Some(urls[0].as_str()));
+    let found = fixture.services.storage.suggestions("a.test", 5).unwrap();
+    let mut titles: Vec<_> = found.iter().filter_map(|item| item.title.as_deref()).collect();
+    titles.sort_unstable();
+    assert_eq!(titles, ["North", "South"]);
+}
+
+#[test]
 fn a_search_ends_even_if_a_result_comes_late() {
     let fixture = Fixture::started();
     let result = EngineEvent::FindResult { tab: TabId(1), current: 1, total: 3 };

@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use browser_core::{
     BUILT_IN_ENGINES, BrowserConfig, BrowserEvent, ConfigError, DownloadId, EventBus, HOME,
-    LaunchGuard, MemoryPressure, Navigation, SessionError, SessionManager, SessionSnapshot, Tab,
-    TabId, TabIdAllocator, TabInput, TabState, Url, classify, resolve_input, site_of,
+    HistoryEntry, LaunchGuard, MemoryPressure, Navigation, SessionError, SessionManager,
+    SessionSnapshot, Tab, TabId, TabIdAllocator, TabInput, TabState, Url, classify, resolve_input,
+    site_of,
 };
 use browser_engine::{EngineCommand, EngineEvent, EngineHandle, LoadPhase, PageOptions};
 use browser_reader::ReaderTheme;
@@ -497,7 +498,13 @@ impl Running {
                 self.save_soon();
             }
             EngineEvent::HistoryChanged { tab, urls, current } => {
+                let left = self.tab(tab).and_then(|tab| {
+                    Some((tab.history().current_index()?, tab.history().current()?.clone()))
+                });
                 self.apply(tab, TabInput::HistoryChanged { urls, current });
+                if let Some((index, before)) = left {
+                    self.correct_title(tab, index, &before);
+                }
                 self.save_soon();
             }
             EngineEvent::ResourceRequested { tab } => self.apply(tab, TabInput::ResourceRequested),
@@ -1118,6 +1125,20 @@ impl Running {
             && let Err(error) = self.services.storage.update_title(url.as_str(), title)
         {
             tracing::error!(%error, "could not record a title");
+        }
+    }
+
+    /// The title of the next page can arrive before the last one was left. The tab notices
+    /// that and gives the last one its title back, which the history has to follow.
+    fn correct_title(&self, tab: TabId, index: usize, before: &HistoryEntry) {
+        let Some(tab) = self.tab(tab).filter(|tab| self.is_remembered(tab)) else { return };
+        if let Some(entry) = tab.history().entries().get(index)
+            && let Some(title) = &entry.title
+            && entry.url == before.url
+            && entry.title != before.title
+            && let Err(error) = self.services.storage.update_title(entry.url.as_str(), title)
+        {
+            tracing::error!(%error, "could not correct a title");
         }
     }
 
