@@ -1,155 +1,57 @@
 name: Android
 
 on:
-  push:
-    branches: [main]
-    paths-ignore: ["**.md"]
-  pull_request:
-    paths-ignore: ["**.md"]
   workflow_dispatch:
-
-concurrency:
-  group: android-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: never
-  NDK_VERSION: 28.2.13676358
-
 jobs:
-  rust:
-    name: Rust checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      # The other crates need a full Servo build; see README.md for running them.
-      - run: cargo clippy -p browser-core -p browser-net --all-targets --locked -- -D warnings
-      - run: cargo test -p browser-core -p browser-net --locked
-
-  native:
-    name: Native library (${{ matrix.abi }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 330
-    strategy:
-      fail-fast: false
-      matrix:
-        abi: [x86_64, arm64-v8a]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
-      - name: Install the NDK
-        run: |
-          set +o pipefail
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.abi }}
-          cache-on-failure: true
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk@4.1.2
-      - name: Build
-        working-directory: android
-        run: ./gradlew --no-daemon -PrustAbis=${{ matrix.abi }} :app:cargoNdkBuild
-      - run: ls -lhR android/app/build/rust/jniLibs
-      - uses: actions/upload-artifact@v4
-        with:
-          name: jniLibs-${{ matrix.abi }}
-          path: android/app/build/rust/jniLibs
-          if-no-files-found: error
-          retention-days: 7
-
-  apk:
-    name: APK
-    needs: native
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: bindings
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: jniLibs-*
-          path: jniLibs
-          merge-multiple: true
-      - name: Build, unit test and lint
-        working-directory: android
-        run: >
-          ./gradlew --no-daemon -PprebuiltJniLibs="$GITHUB_WORKSPACE/jniLibs"
-          assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
-      - run: ls -lh android/app/build/outputs/apk/debug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: apk
-          path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: gradle-reports
-          path: android/app/build/reports
-          if-no-files-found: ignore
-
-  emulator:
-    name: Emulator test (API ${{ matrix.api }})
-    needs: apk
+  spike:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        # The oldest supported version and a recent one.
-        api: [26, 34]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
         with:
-          sparse-checkout: .github
-      - uses: actions/download-artifact@v4
-        with:
-          name: apk
-          path: apk
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v5
+      - name: What Mozilla publishes
+        run: |
+          m=https://maven.mozilla.org/maven2/org/mozilla/geckoview
+          curl -fsS $m/geckoview-arm64-v8a/maven-metadata.xml | grep -E '<(latest|release|version)>(16[2-4])' || true
+          v=$(sed -n 's/^geckoview = "\(.*\)"/\1/p' android/gradle/libs.versions.toml)
+          curl -fsS $m/geckoview-arm64-v8a/$v/geckoview-arm64-v8a-$v.pom
+          curl -fsS -o /tmp/g.aar $m/geckoview-arm64-v8a/$v/geckoview-arm64-v8a-$v.aar
+          mkdir /tmp/g && cd /tmp/g && unzip -q ../g.aar && ls -lR . | head -80
+          echo "=== proguard"; cat proguard.txt
+          echo "=== manifest"; cat AndroidManifest.xml
+          echo "=== api"
+          for c in GeckoRuntime 'GeckoRuntime$Delegate' 'GeckoSession' 'GeckoSession$ContentDelegate' 'GeckoSession$NavigationDelegate' 'GeckoSession$NavigationDelegate$LoadRequest' 'GeckoSession$ProgressDelegate' 'GeckoSession$ProgressDelegate$SecurityInformation' 'GeckoSession$PromptDelegate' 'GeckoSession$PromptDelegate$FilePrompt' 'GeckoSession$HistoryDelegate' 'GeckoSession$HistoryDelegate$HistoryList' 'GeckoSession$Loader' GeckoView WebExtensionController WebExtension 'WebExtension$MessageDelegate' 'WebExtension$MessageSender' WebResponse WebRequestError 'GeckoRuntimeSettings$Builder' GeckoResult; do
+            javap -public -constants -cp classes.jar "org.mozilla.geckoview.$c" | sed 's/org\.mozilla\.geckoview\.//g; s/java\.lang\.//g; s/public //; s/abstract //'
+          done
+      - name: Build
+        working-directory: android
+        run: |
+          for abi in arm64-v8a x86_64; do
+            ./gradlew --no-daemon --no-configuration-cache -Pabi=$abi assembleRelease
+            mkdir -p /tmp/apk && cp app/build/outputs/apk/release/app-release.apk /tmp/apk/spike-$abi.apk
+          done
+          ls -l /tmp/apk && sha256sum /tmp/apk/*
+      - run: bash .github/check-alignment.sh /tmp/apk/spike-arm64-v8a.apk
+      - run: sudo apt-get update > /dev/null; sudo apt-get install -y imagemagick > /dev/null
       - name: Allow KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: ${{ matrix.api }}
+          api-level: 34
+          target: google_apis
           arch: x86_64
           profile: pixel_5
           ram-size: 4096M
           disk-size: 6000M
-          disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash .github/emulator-test.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: emulator-${{ matrix.api }}
-          path: results
-          if-no-files-found: ignore
+          script: bash .github/spike.sh

@@ -1,10 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["third_party"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.88.0"
 license = "MIT"
@@ -12,9 +11,9 @@ license = "MIT"
 [workspace.dependencies]
 browser-core = { path = "crates/browser-core" }
 browser-net = { path = "crates/browser-net" }
-browser-engine = { path = "crates/browser-engine" }
-# Pinned exactly: Servo's embedding API still changes between minor releases.
-servo = { version = "=0.9.0", default-features = false }
+browser-reader = { path = "crates/browser-reader" }
+browser-ext = { path = "crates/browser-ext" }
+browser-storage = { path = "crates/browser-storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -31,18 +30,21 @@ unused_must_use = "deny"
 [profile.dev]
 debug = "line-tables-only"
 
-# Servo is unusably slow without optimisation, and its debug info is enormous.
 [profile.dev.package."*"]
 opt-level = 1
 debug = false
+
+# Slower to build, but smaller and faster. Panics keep unwinding, because browser-ffi
+# catches them: aborting would turn any bug in a page's code into a crash of the app.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
 
 # What the APK ships, including debug APKs. Symbols stay in the library so that
 # UniFFI can read its metadata; the Android Gradle Plugin strips the packaged copy.
 [profile.mobile]
 inherits = "release"
-debug = false
 strip = "debuginfo"
-
-[patch.crates-io]
-# Text in most non-Latin scripts; see third_party/servo-fonts/README.md.
-servo-fonts = { path = "third_party/servo-fonts" }

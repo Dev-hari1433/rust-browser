@@ -2,10 +2,309 @@
 <resources>
     <string name="app_name">Rust Browser</string>
     <string name="address_hint">Search or type an address</string>
+    <string name="address_hint_private">Search or type an address privately</string>
     <string name="back">Back</string>
     <string name="forward">Forward</string>
     <string name="reload">Reload</string>
     <string name="stop">Stop loading</string>
+    <string name="home">Home page</string>
+    <string name="menu">Menu</string>
+    <string name="close">Close</string>
+    <string name="cancel">Cancel</string>
+    <string name="clear">Clear</string>
+    <string name="ok">OK</string>
+    <string name="open">Open</string>
+    <string name="save">Save</string>
+    <string name="edit">Edit</string>
+    <string name="delete">Delete</string>
+    <string name="share">Share</string>
+    <string name="loading">Loading…</string>
+    <string name="name">Name</string>
+    <string name="address">Address</string>
+    <string name="failed">Failed</string>
+    <string name="percent">%1$d%%</string>
+    <string name="link">link</string>
     <string name="page_crashed">This page crashed.</string>
     <string name="engine_failed">The browser engine stopped. Close the app and open it again.</string>
+
+    <!-- Address bar -->
+    <string name="edit_address">Edit the address</string>
+    <string name="site_info">About this site</string>
+    <string name="secure">secure connection</string>
+    <string name="not_secure">not secure</string>
+    <string name="certificate_invalid">certificate not valid</string>
+    <string name="security_unknown">no information about the connection</string>
+    <string name="secure_explanation">The connection is encrypted, and the site proved that it is the one in the address.</string>
+    <string name="not_secure_explanation">The connection is not encrypted. Others on the network can read and change what you see and send.</string>
+    <string name="certificate_error_explanation">The site could not prove that it is the one in the address. Someone may be pretending to be it.</string>
+    <string name="certificate_bypassed_explanation">The site could not prove that it is the one in the address. You chose to visit it anyway, until the app is closed.</string>
+    <string name="show_certificate">Show certificate</string>
+    <string name="certificate_subject">Issued to</string>
+    <string name="certificate_issuer">Issued by</string>
+    <string name="certificate_validity">Valid</string>
+    <string name="certificate_names">For these addresses</string>
+    <string name="certificate_fingerprint">SHA-256 fingerprint</string>
+    <string name="shield">Block ads and trackers on this site</string>
+    <string name="tap_to_forget">Allowed or blocked by you. Tap to have the site ask again.</string>
+
+    <!-- Menu -->
+    <string name="new_tab">New tab</string>
+    <string name="new_private_tab">New private tab</string>
+    <string name="add_bookmark">Add bookmark</string>
+    <string name="bookmark">Bookmark</string>
+    <string name="bookmarks">Bookmarks</string>
+    <string name="history">History</string>
+    <string name="downloads">Downloads</string>
+    <string name="find_in_page">Find in page</string>
+    <string name="find_count">%1$d/%2$d</string>
+    <string name="find_previous">Previous match</string>
+    <string name="find_next">Next match</string>
+    <string name="reader_mode">Reader mode</string>
+    <string name="desktop_site">Desktop site</string>
+    <string name="zoom">Zoom on this site</string>
+    <string name="zoom_in">Larger</string>
+    <string name="zoom_out">Smaller</string>
+    <string name="settings">Settings</string>
+
+    <!-- Tabs -->
+    <string name="tabs">Tabs</string>
+    <string name="show_tabs">Show %1$d tabs</string>
+    <string name="normal_tabs">Normal (%1$d)</string>
+    <string name="private_tabs">Private (%1$d)</string>
+    <string name="private_tab">Private tab</string>
+    <string name="private_explanation">Private tabs keep history, cookies and site data only until the last one of them is closed. Sites and your network can still see your visits. Files you download stay.</string>
+    <string name="no_tabs">No open tabs</string>
+    <string name="close_tab">Close tab</string>
+    <string name="close_all">Close all</string>
+    <string name="undo_close">Undo close</string>
+    <string name="show_as_grid">Show as grid</string>
+    <string name="show_as_list">Show as list</string>
+
+    <!-- Prompts -->
+    <string name="site_says">%1$s says</string>
+    <string name="page_says">This page says</string>
+    <string name="sign_in_to">Sign in to %1$s</string>
+    <string name="sign_in">Sign in</string>
+    <string name="user_name">User name</string>
+    <string name="password">Password</string>
+    <string name="permission_question">This site wants to use: %1$s</string>
+    <string name="permission_location">your location</string>
+    <string name="permission_camera">your camera</string>
+    <string name="permission_microphone">your microphone</string>
+    <string name="permission_clipboard">what you copied</string>
+    <string name="remember">Remember for this site</string>
+    <string name="remember_private">Remember until the private tabs are closed</string>
+    <string name="allow">Allow</string>
+    <string name="block">Block</string>
+    <string name="file_not_read">The file could not be read.</string>
+    <string name="open_other_app">This link opens another app: %1$s</string>
+    <string name="no_app_for_link">No app can open “%1$s” links.</string>
+    <string name="open_in_new_tab">Open in new tab</string>
+    <string name="open_in_private_tab">Open in private tab</string>
+    <string name="copy_link">Copy link</string>
+    <string name="share_link">Share link</string>
+    <string name="download_link">Download link</string>
+    <string name="open_image">Open image in new tab</string>
+    <string name="download_image">Download image</string>
+    <string name="cut">Cut</string>
+    <string name="copy">Copy</string>
+    <string name="paste">Paste</string>
+    <string name="select_all">Select all</string>
+    <string name="location_not_allowed">Android does not let this app use the location. You can change that in the app’s settings.</string>
+    <string name="location_off">The location is turned off on this phone.</string>
+
+    <!-- Bookmarks and history -->
+    <string name="search_bookmarks">Search bookmarks</string>
+    <string name="no_bookmarks">No bookmarks here</string>
+    <string name="new_folder">New folder</string>
+    <string name="delete_folder">Delete the folder “%1$s” and everything in it?</string>
+    <string name="tags">Tags, separated by commas</string>
+    <string name="search_history">Search history</string>
+    <string name="no_history">No visited pages</string>
+    <string name="clear_history">Clear history</string>
+    <string name="clear_history_question">Forget all pages you visited?</string>
+
+    <!-- Downloads -->
+    <string name="no_downloads">No downloads</string>
+    <string name="received_of">%1$s of %2$s</string>
+    <string name="paused">paused</string>
+    <string name="pause">Pause</string>
+    <string name="resume">Continue</string>
+    <string name="saving">Waiting to be saved to the Downloads folder</string>
+    <string name="remove_from_list">Remove from the list</string>
+    <string name="download_saved">Saved %1$s to Downloads</string>
+    <string name="download_not_saved">Could not save %1$s to Downloads</string>
+    <string name="no_app_for_file">No app can open this file.</string>
+
+    <!-- Settings -->
+    <string name="appearance">Appearance</string>
+    <string name="toolbar_position">Address bar</string>
+    <string name="top">At the top</string>
+    <string name="bottom">At the bottom</string>
+    <string name="theme">Theme</string>
+    <string name="theme_system">Like the system</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_amoled">Black</string>
+    <string name="homepage">Home page</string>
+    <string name="search_engine">Search engine</string>
+    <string name="privacy">Privacy</string>
+    <string name="block_ads">Block ads and trackers</string>
+    <string name="update_filters">Update the block lists now</string>
+    <string name="updating_filters">Updating the block lists…</string>
+    <string name="filters_updated">The block lists are up to date.</string>
+    <string name="https_only">Only secure connections</string>
+    <string name="https_only_details">Opens every page over HTTPS</string>
+    <string name="global_privacy_control">Ask sites not to sell my data</string>
+    <string name="after_restart">A change takes effect after the app is restarted</string>
+    <string name="private_dns">Private DNS</string>
+    <string name="dns_off">Off: ask the network’s server</string>
+    <string name="dns_opportunistic">When it works</string>
+    <string name="dns_strict">Always, or load nothing</string>
+    <string name="dns_server">Private DNS server</string>
+    <string name="save_history">Remember visited pages</string>
+    <string name="clear_browsing_data">Clear browsing data</string>
+    <string name="restore_session">Reopen tabs at the next start</string>
+    <string name="live_tabs">Pages kept in memory</string>
+    <string name="site_permissions">Site permissions</string>
+    <string name="allowed">allowed</string>
+    <string name="blocked">blocked</string>
+    <string name="about">About</string>
+    <string name="status_startup">Start of the app to first page frame</string>
+    <string name="status_frames">Frames drawn</string>
+    <string name="status_slow_frames">Late frames</string>
+    <string name="status_median_frame">Time between frames, median</string>
+    <string name="status_p95_frame">Time between frames, 95th percentile</string>
+    <string name="status_refresh">Screen refresh</string>
+    <string name="status_memory">Memory used by the app</string>
+    <string name="status_blocked">Requests blocked since start</string>
+
+    <plurals name="blocked_on_page">
+        <item quantity="one">%d request blocked on this page</item>
+        <item quantity="other">%d requests blocked on this page</item>
+    </plurals>
+    <plurals name="downloading">
+        <item quantity="one">Downloading %d file</item>
+        <item quantity="other">Downloading %d files</item>
+    </plurals>
+    <plurals name="saved_pages_size">
+        <item quantity="one">%1$d page, %2$s</item>
+        <item quantity="other">%1$d pages, %2$s</item>
+    </plurals>
+
+    <!-- Toolbar -->
+    <string name="tab_history">Where this tab has been</string>
+    <string name="current_page">Current page</string>
+    <string name="shield_down">Ads and trackers are allowed on this site</string>
+    <string name="burn_private">Close private tabs and delete their data</string>
+    <string name="search">Search</string>
+    <string name="search_with">Search with %1$s</string>
+    <string name="address_copied">Address copied</string>
+    <string name="paste_and_go">Paste and go</string>
+
+    <!-- Start page -->
+    <string name="add_shortcut">Add site</string>
+    <string name="edit_shortcut">Edit site</string>
+    <string name="move_forward">Move earlier</string>
+    <string name="move_back">Move later</string>
+    <string name="remove">Remove</string>
+    <string name="blocked_total">Ads and trackers blocked</string>
+    <string name="saved_data">Data saved (estimate)</string>
+    <string name="private_not_saved">Not kept after the last private tab is closed</string>
+    <string name="private_not_saved_details">Visited pages, cookies, site data and what you typed into forms</string>
+    <string name="private_saved">Kept</string>
+    <string name="private_saved_details">Files you download and bookmarks you add</string>
+    <string name="private_visible">Not hidden</string>
+    <string name="private_visible_details">The sites you visit, your network and your provider can still see you</string>
+
+    <!-- More menu -->
+    <string name="edit_bookmark">Edit bookmark</string>
+    <string name="share_page">Share page</string>
+    <string name="add_to_home_screen">Add to home screen</string>
+    <string name="home_screen_refused">Your home screen does not accept new icons.</string>
+    <string name="save_page">Save page offline</string>
+    <string name="open_in_other_app">Open in another app</string>
+    <string name="burn">Burn session now</string>
+
+    <!-- Saved pages -->
+    <string name="saved_pages">Saved pages</string>
+    <string name="saved_copy">saved copy</string>
+    <string name="no_saved_pages">No saved pages. The menu can save the page you are reading, to open it without a connection.</string>
+    <string name="delete_all">Delete all</string>
+    <string name="delete_saved_pages_question">Delete all saved pages?</string>
+
+    <!-- More settings -->
+    <string name="advanced">Advanced</string>
+    <string name="force_dark">Dark websites</string>
+    <string name="force_dark_details">Turns bright pages dark. Some may look odd.</string>
+    <string name="own_homepage">Use a website as home page</string>
+    <string name="own_homepage_details">Instead of the start page of this browser</string>
+    <string name="default_browser">Make this the default browser</string>
+    <string name="add_search_engine">Add search engine</string>
+    <string name="search_template" formatted="false">Address with %s</string>
+    <string name="search_template_help" formatted="false">Put %s where the search words go, as in https://example.com/search?q=%s</string>
+    <string name="search_suggestions">Suggestions from the search engine</string>
+    <string name="search_suggestions_details">Sends what you type to the search engine while you type it. Never in private tabs, and never addresses.</string>
+    <string name="block_annoyances">Block cookie notices too</string>
+    <string name="strip_tracking">Clean links</string>
+    <string name="strip_tracking_details">Removes click identifiers such as utm_source, fbclid and gclid from addresses</string>
+    <string name="clear_history_choice">Visited pages and closed tabs</string>
+    <string name="clear_sites_choice">Cookies and site data. Signs you out of most sites.</string>
+    <string name="clear_cache_choice">Cached pages and pictures</string>
+    <string name="clear_downloads_choice">List of downloads. The files stay.</string>
+    <string name="clear_saved_choice">Pages saved offline</string>
+    <string name="user_content">Scripts and styles</string>
+    <string name="user_content_details">Your own changes to websites</string>
+    <string name="new_script">New script</string>
+    <string name="new_style">New style</string>
+    <string name="script">Script</string>
+    <string name="style">Style</string>
+    <string name="style_site">Site, or * for all</string>
+    <string name="style_help">CSS. Add !important to rules that must win over those of the site.</string>
+    <string name="script_help">JavaScript that starts with a header. Its @match lines say on which pages it runs. Only add scripts that you trust: they can read everything on those pages.</string>
+    <string name="no_user_content">No scripts or styles</string>
+    <string name="developer_tools">Developer tools</string>
+    <string name="developer_tools_details">Records requests and console messages of normal tabs, in memory only</string>
+    <string name="diagnostic_server">Diagnostics for a computer</string>
+    <string name="diagnostic_server_details">Answers with a report in JSON, only on this phone. Reach it from a computer with adb forward.</string>
+
+    <!-- Diagnostics -->
+    <string name="diagnostics">Diagnostics</string>
+    <string name="performance">Speed and memory</string>
+    <string name="status_fps">Frames in the last second</string>
+    <string name="status_pss">Its share of memory (PSS)</string>
+    <string name="status_live_tabs">Tabs in memory</string>
+    <string name="status_hibernated_tabs">Hibernated tabs</string>
+    <string name="frame_times">Time between frames</string>
+    <string name="no_frames">Scroll a page, and come back here.</string>
+    <string name="adblock">Ad blocker</string>
+    <string name="filter_lists">Block lists</string>
+    <string name="updated_at">updated %1$s</string>
+    <string name="built_in_list">part of the app</string>
+    <string name="rules">%1$,d rules</string>
+    <string name="top_blocked">Blocked most since start</string>
+    <string name="nothing_blocked">Nothing yet</string>
+    <string name="version">Version</string>
+    <string name="version_core">Browser core</string>
+    <string name="version_servo">Servo engine</string>
+    <string name="version_rust">Rust compiler</string>
+    <string name="version_target">Built for</string>
+    <string name="version_android">Android</string>
+    <string name="inspector">Inspector</string>
+    <string name="network">Network</string>
+    <string name="console">Console</string>
+    <string name="clear_logs">Clear</string>
+    <string name="no_requests">No requests yet. Open a page.</string>
+    <string name="no_console">No messages yet. Open a page.</string>
+    <string name="outcome_allowed">Allowed</string>
+    <string name="outcome_blocked">Blocked by the ad blocker</string>
+    <string name="outcome_upgraded">Upgraded to HTTPS</string>
+    <string name="outcome_private_network">Blocked: wanted into your private network</string>
+    <string name="outcome_cleaned">Click identifiers removed</string>
+    <string name="crash_reports">Crash reports</string>
+    <string name="crash_reports_details">Reports hold no addresses or personal data, and stay on this phone unless you share them.</string>
+    <string name="no_crash_reports">No crashes</string>
+    <string name="crashed_before">The browser closed unexpectedly</string>
+    <string name="view_report">View report</string>
+    <string name="not_now">Not now</string>
 </resources>

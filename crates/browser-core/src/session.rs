@@ -1,5 +1,6 @@
 //! The set of open tabs, which one is active, and saving/restoring them.
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::{fs, io};
 
@@ -10,9 +11,11 @@ use url::Url;
 use crate::events::{BrowserEvent, EventBus};
 use crate::history::NavigationHistory;
 use crate::persist::write_atomically;
-use crate::tab::{Tab, TabId, TabIdAllocator, TabInput, TransitionError};
+use crate::tab::{Security, Tab, TabDetails, TabId, TabIdAllocator, TabInput, TransitionError};
 
 const SNAPSHOT_VERSION: u32 = 1;
+const MAX_CLOSED_TABS: usize = 10;
+const ZOOM_PERCENT: RangeInclusive<u32> = 25..=500;
 
 #[derive(Debug, Error)]
 pub enum SessionError {
@@ -61,11 +64,40 @@ impl SessionSnapshot {
     }
 }
 
+/// How urgently the system wants memory back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemoryPressure {
+    Moderate,
+    Critical,
+}
+
+impl MemoryPressure {
+    fn live_tabs_to_keep(self) -> usize {
+        match self {
+            Self::Moderate => 3,
+            Self::Critical => 1,
+        }
+    }
+}
+
+/// A closed tab and where it was in the strip.
+#[derive(Debug)]
+struct ClosedTab {
+    index: usize,
+    tab: Tab,
+}
+
 /// Owns every [`Tab`] and publishes an event for each observable change.
 #[derive(Debug, Default)]
 pub struct SessionManager {
     tabs: Vec<Tab>,
     active: Option<TabId>,
+    /// The most recent one is last. Never contains a private tab.
+    closed: Vec<ClosedTab>,
+    /// Private tabs that are gone, but whose last pop-up may still be on its way.
+    closed_private: Vec<TabId>,
+    /// Counts activations. A counter orders them reliably, unlike the clock.
+    activations: u64,
     ids: TabIdAllocator,
     bus: EventBus,
 }
@@ -96,18 +128,47 @@ impl SessionManager {
     }
 
     /// Adds and activates a tab the engine opened on behalf of a page
-    /// (`window.open`, `target=_blank`), next to its opener.
+    /// (`window.open`, `target=_blank`), next to its opener and as private as it.
     pub fn adopt_popup(&mut self, id: TabId, opener: TabId) {
         let index = self.index_of(opener).map_or(self.tabs.len(), |index| index + 1);
-        self.tabs.insert(index, Tab::new(id));
-        self.bus.publish(BrowserEvent::TabOpened(id));
+        let private =
+            self.tab(opener).is_some_and(Tab::is_private) || self.closed_private.contains(&opener);
+        let mut tab = if private { Tab::new_private(id) } else { Tab::new(id) };
+        tab.mark_live();
+        tab.opener = Some(opener);
+        self.insert(index, tab);
         self.set_active(Some(id));
     }
 
-    /// Opens a blank tab at the end of the strip.
+    /// Opens a blank normal tab at the end of the strip.
     pub fn open(&mut self, activate: bool) -> TabId {
         let id = self.ids.next_id();
-        self.insert(Tab::new(id));
+        self.open_tab(Tab::new(id), activate)
+    }
+
+    /// Like [`Self::open`], for a tab that is never saved nor offered for undo.
+    pub fn open_private(&mut self, activate: bool) -> TabId {
+        let id = self.ids.next_id();
+        self.open_tab(Tab::new_private(id), activate)
+    }
+
+    /// Opens a blank tab for a link of `opener`, next to it and as private as it.
+    pub fn open_from(&mut self, opener: TabId, activate: bool) -> Result<TabId, SessionError> {
+        let index = self.index_of(opener)? + 1;
+        let id = self.ids.next_id();
+        let private = self.tab(opener).is_some_and(Tab::is_private);
+        let mut tab = if private { Tab::new_private(id) } else { Tab::new(id) };
+        tab.opener = Some(opener);
+        self.insert(index, tab);
+        if activate {
+            self.set_active(Some(id));
+        }
+        Ok(id)
+    }
+
+    fn open_tab(&mut self, tab: Tab, activate: bool) -> TabId {
+        let id = tab.id();
+        self.insert(self.tabs.len(), tab);
         if activate || self.active.is_none() {
             self.set_active(Some(id));
         }
@@ -120,45 +181,206 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Closes a tab. If it was active, the tab to its left takes over (the opener,
-    /// for a pop-up), or its right-hand neighbour when it was first. Returns the tab that is active afterwards.
+    /// Activates the next or previous tab of the same kind (private or normal).
+    /// Returns the new active tab, or `None` when there is none in that direction.
+    pub fn switch(&mut self, forward: bool) -> Option<TabId> {
+        let index = self.index_of(self.active?).ok()?;
+        let private = self.tabs.get(index)?.is_private();
+        let target = if forward {
+            self.tabs.iter().skip(index + 1).find(|tab| tab.is_private() == private)
+        } else {
+            self.tabs.iter().take(index).rfind(|tab| tab.is_private() == private)
+        }?
+        .id();
+        self.set_active(Some(target));
+        Some(target)
+    }
+
+    /// Closes a tab. If it was active, the tab that opened it takes over, or else the
+    /// nearest one of the same kind to its left, or to its right; only then a tab of
+    /// the other kind. Returns the tab that is active afterwards.
     pub fn close(&mut self, id: TabId) -> Result<Option<TabId>, SessionError> {
         let index = self.index_of(id)?;
-        self.tabs[index].apply(TabInput::Close)?;
-        self.tabs.remove(index);
+        let tab = self.tabs.remove(index);
+        let (private, opener) = (tab.is_private(), tab.opener);
+        if private {
+            self.closed_private.push(id);
+        } else if tab.url().is_some() {
+            if self.closed.len() == MAX_CLOSED_TABS {
+                self.closed.remove(0);
+            }
+            self.closed.push(ClosedTab { index, tab });
+        }
         self.bus.publish(BrowserEvent::TabClosed(id));
         if self.active == Some(id) {
-            let successor = self.tabs.get(index.saturating_sub(1)).map(Tab::id);
-            self.set_active(successor);
+            let opener = opener.filter(|opener| self.tab(*opener).is_some());
+            self.set_active(opener.or_else(|| self.successor(index, private)));
+        }
+        if private && !self.tabs.iter().any(Tab::is_private) {
+            self.bus.publish(BrowserEvent::PrivateSessionEnded);
         }
         Ok(self.active)
     }
 
+    /// The tab that takes over from one that was at `index`.
+    fn successor(&self, index: usize, private: bool) -> Option<TabId> {
+        let nearest = |accept: &dyn Fn(&&Tab) -> bool| {
+            let mut left = self.tabs.iter().take(index);
+            left.rfind(accept).or_else(|| self.tabs.iter().skip(index).find(accept))
+        };
+        nearest(&|tab| tab.is_private() == private).or_else(|| nearest(&|_| true)).map(Tab::id)
+    }
+
+    pub fn can_undo_close(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
+    /// Brings back the normal tab that was closed last, where it was, and activates
+    /// it. It has a new id and is hibernated; the returned URL needs loading.
+    pub fn undo_close(&mut self) -> Option<(TabId, Url)> {
+        let ClosedTab { index, tab } = self.closed.pop()?;
+        let url = tab.url()?.clone();
+        let id = self.ids.next_id();
+        self.insert(index.min(self.tabs.len()), tab.reopened(id));
+        self.set_active(Some(id));
+        Some((id, url))
+    }
+
+    /// Makes closed tabs unrecoverable, for when the user clears browsing data.
+    pub fn forget_closed_tabs(&mut self) {
+        self.closed.clear();
+    }
+
+    /// Records that the engine created a page for the tab. Loads do this too.
+    pub fn mark_live(&mut self, id: TabId) -> Result<(), SessionError> {
+        self.update(id, Tab::mark_live)
+    }
+
+    /// Records that the engine discarded the tab's page. The tab goes back to
+    /// `Blank` but keeps its URL and title; reloading it brings back that URL only,
+    /// because the engine cannot restore a back/forward list.
+    pub fn hibernate(&mut self, id: TabId) -> Result<(), SessionError> {
+        self.update(id, Tab::hibernate)
+    }
+
+    /// The tabs to hibernate so that at most `max_live` pages remain, least recently
+    /// used first. The active tab always keeps its page, and tabs that are loading
+    /// are chosen last.
+    pub fn to_hibernate(&self, max_live: usize) -> Vec<TabId> {
+        let is_active = |tab: &Tab| Some(tab.id()) == self.active;
+        // The active tab counts even if its page is still to be created.
+        let live = self.tabs.iter().filter(|tab| tab.is_live() || is_active(tab)).count();
+        let excess = live.saturating_sub(max_live);
+        let mut candidates: Vec<&Tab> = self
+            .tabs
+            .iter()
+            // Without an address there would be nothing to bring back.
+            .filter(|tab| tab.is_live() && !is_active(tab) && tab.url().is_some())
+            .collect();
+        candidates.sort_by_key(|tab| (tab.is_loading(), tab.last_used));
+        candidates.into_iter().take(excess).map(Tab::id).collect()
+    }
+
+    /// Like [`Self::to_hibernate`]: keeps three pages, or only the active one.
+    pub fn for_pressure(&self, pressure: MemoryPressure) -> Vec<TabId> {
+        self.to_hibernate(pressure.live_tabs_to_keep())
+    }
+
+    /// Sets the zoom level, limited to what the engine supports.
+    pub fn set_zoom_percent(&mut self, id: TabId, percent: u32) -> Result<(), SessionError> {
+        let percent = percent.clamp(*ZOOM_PERCENT.start(), *ZOOM_PERCENT.end());
+        self.update_details(id, |details| details.zoom_percent = percent)
+    }
+
+    pub fn set_desktop_mode(&mut self, id: TabId, enabled: bool) -> Result<(), SessionError> {
+        self.update_details(id, |details| details.desktop_mode = enabled)
+    }
+
+    pub fn set_security(&mut self, id: TabId, security: Security) -> Result<(), SessionError> {
+        self.update_details(id, |details| details.security = security)
+    }
+
+    pub fn set_reader_active(&mut self, id: TabId, active: bool) -> Result<(), SessionError> {
+        self.update_details(id, |details| details.reader_active = active)
+    }
+
+    /// Covers the tab's page with the start page, or uncovers it.
+    pub fn set_home(&mut self, id: TabId, home: bool) -> Result<(), SessionError> {
+        self.update_details(id, |details| details.home = home)
+    }
+
+    pub fn set_offline(&mut self, id: TabId, offline: bool) -> Result<(), SessionError> {
+        self.update_details(id, |details| details.offline = offline)
+    }
+
+    pub fn count_blocked_request(&mut self, id: TabId) -> Result<(), SessionError> {
+        self.update_details(id, |details| {
+            details.blocked_requests = details.blocked_requests.saturating_add(1);
+        })
+    }
+
+    /// Records that a new thumbnail was stored.
+    pub fn thumbnail_updated(&mut self, id: TabId) -> Result<(), SessionError> {
+        self.update_details(id, |details| {
+            // Skips 0, which means that there is none.
+            details.thumbnail_version = details.thumbnail_version.checked_add(1).unwrap_or(1);
+        })
+    }
+
+    fn update_details(
+        &mut self,
+        id: TabId,
+        change: impl FnOnce(&mut TabDetails),
+    ) -> Result<(), SessionError> {
+        self.update(id, |tab| change(&mut tab.details))
+    }
+
+    fn update(&mut self, id: TabId, change: impl FnOnce(&mut Tab)) -> Result<(), SessionError> {
+        let tab = self.tab_mut(id)?;
+        let observable = |tab: &Tab| (tab.is_live(), tab.state(), tab.details);
+        let before = observable(tab);
+        change(tab);
+        if before != observable(tab) {
+            self.bus.publish(BrowserEvent::TabChanged(id));
+        }
+        Ok(())
+    }
+
     /// Feeds one input to a tab and announces what changed.
     pub fn apply(&mut self, id: TabId, input: TabInput) -> Result<(), SessionError> {
-        let index = self.index_of(id)?;
-        let tab = &mut self.tabs[index];
+        let tab = self.tab_mut(id)?;
         let is_navigation = matches!(input, TabInput::Navigate(_));
         let kind = EventKind::of(&input);
         if !tab.apply(input)? {
             return Ok(());
         }
-        let tab = &self.tabs[index];
+        let event = kind.event(tab);
         if is_navigation {
-            self.bus.publish(EventKind::Url.event(tab));
-            self.bus.publish(EventKind::Title.event(tab));
+            let (url, title) = (EventKind::Url.event(tab), EventKind::Title.event(tab));
+            self.bus.publish(url);
+            self.bus.publish(title);
         }
-        self.bus.publish(kind.event(tab));
+        self.bus.publish(event);
         Ok(())
     }
 
+    /// What may be written to disk: the normal tabs. If the active tab is not among
+    /// them, the most recently used one that is takes its place.
     pub fn snapshot(&self) -> SessionSnapshot {
         // Blank tabs are not worth restoring, so indices are computed after filtering.
-        let saved: Vec<&Tab> =
-            self.tabs.iter().filter(|tab| tab.history().current().is_some()).collect();
+        let saved: Vec<&Tab> = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.is_private() && tab.history().current().is_some())
+            .collect();
+        let active = saved
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, tab)| (Some(tab.id()) == self.active, tab.last_used))
+            .map(|(index, _)| index);
         SessionSnapshot {
             version: SNAPSHOT_VERSION,
-            active: saved.iter().position(|tab| Some(tab.id()) == self.active),
+            active,
             tabs: saved
                 .into_iter()
                 .map(|tab| TabSnapshot { history: tab.history().clone() })
@@ -166,7 +388,8 @@ impl SessionManager {
         }
     }
 
-    /// Appends the snapshot's tabs and returns, for each, the URL that needs loading.
+    /// Appends the snapshot's tabs, hibernated, and returns for each the URL that
+    /// needs loading once it is shown.
     pub fn restore(&mut self, snapshot: SessionSnapshot) -> Vec<(TabId, Url)> {
         let mut restored = Vec::new();
         let mut active = None;
@@ -176,7 +399,7 @@ impl SessionManager {
                 continue;
             };
             let id = self.ids.next_id();
-            self.insert(Tab::restored(id, history));
+            self.insert(self.tabs.len(), Tab::restored(id, history));
             if snapshot.active == Some(index) {
                 active = Some(id);
             }
@@ -188,17 +411,35 @@ impl SessionManager {
         restored
     }
 
-    fn insert(&mut self, tab: Tab) {
+    fn insert(&mut self, index: usize, mut tab: Tab) {
         let id = tab.id();
-        self.tabs.push(tab);
+        // A tab opened in the background is wanted soon, so it counts as used.
+        tab.last_used = self.next_activation();
+        self.tabs.insert(index, tab);
         self.bus.publish(BrowserEvent::TabOpened(id));
     }
 
     fn set_active(&mut self, id: Option<TabId>) {
         if self.active != id {
+            // The tab being left was in use until now.
+            for used in [self.active, id].into_iter().flatten() {
+                let now = self.next_activation();
+                if let Ok(tab) = self.tab_mut(used) {
+                    tab.last_used = now;
+                }
+            }
             self.active = id;
             self.bus.publish(BrowserEvent::ActiveTabChanged(id));
         }
+    }
+
+    fn next_activation(&mut self) -> u64 {
+        self.activations += 1;
+        self.activations
+    }
+
+    fn tab_mut(&mut self, id: TabId) -> Result<&mut Tab, SessionError> {
+        self.tabs.iter_mut().find(|tab| tab.id() == id).ok_or(SessionError::UnknownTab(id))
     }
 
     fn index_of(&self, id: TabId) -> Result<usize, SessionError> {
@@ -356,5 +597,251 @@ mod tests {
         let restored = session.restore(SessionSnapshot::load(&path).unwrap().unwrap());
         assert_eq!(restored.len(), 1);
         assert_eq!(session.active_id(), Some(restored[0].0));
+    }
+
+    /// Opens a background tab with a finished page.
+    fn open_loaded(session: &mut SessionManager, path: &str) -> TabId {
+        let id = session.open(false);
+        visit(session, id, &[path], 0);
+        session.apply(id, TabInput::LoadFinished).unwrap();
+        id
+    }
+
+    fn drain(events: &mut tokio::sync::broadcast::Receiver<BrowserEvent>) -> Vec<BrowserEvent> {
+        std::iter::from_fn(|| events.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn private_tabs_leave_no_trace() {
+        let mut session = SessionManager::default();
+        let older = open_loaded(&mut session, "older");
+        let recent = open_loaded(&mut session, "recent");
+        open_loaded(&mut session, "never-shown");
+        session.activate(older).unwrap();
+        session.activate(recent).unwrap();
+        let private = session.open_private(true);
+        visit(&mut session, private, &["secret"], 0);
+
+        let snapshot = session.snapshot();
+        assert!(!serde_json::to_string(&snapshot).unwrap().contains("secret"));
+        assert_eq!((snapshot.tabs.len(), snapshot.active), (3, Some(1)));
+
+        session.close(private).unwrap();
+        assert!(!session.can_undo_close());
+        assert!(session.undo_close().is_none());
+    }
+
+    #[test]
+    fn popups_are_as_private_as_their_opener() {
+        let mut session = SessionManager::default();
+        let (normal, private) = (session.open(true), session.open_private(true));
+        let mut popup_of = |opener| {
+            let id = session.id_allocator().next_id();
+            session.adopt_popup(id, opener);
+            let popup = session.tab(id).unwrap();
+            assert!(popup.is_live());
+            (id, popup.is_private())
+        };
+        assert!(!popup_of(normal).1);
+        let (popup, is_private) = popup_of(private);
+        assert!(is_private);
+
+        // The opener can close while the pop-up is on its way.
+        session.close(private).unwrap();
+        session.close(popup).unwrap();
+        let late = session.id_allocator().next_id();
+        session.adopt_popup(late, private);
+        assert!(session.tab(late).unwrap().is_private());
+    }
+
+    #[test]
+    fn closing_stays_among_tabs_of_the_same_kind() {
+        let bus = EventBus::default();
+        let mut events = bus.subscribe();
+        let mut session = SessionManager::new(bus);
+        let first = session.open_private(true);
+        let normal = session.open(false);
+        let second = session.open_private(true);
+        drain(&mut events);
+
+        assert_eq!(session.close(second).unwrap(), Some(first));
+        assert!(!drain(&mut events).contains(&BrowserEvent::PrivateSessionEnded));
+        assert_eq!(session.close(first).unwrap(), Some(normal));
+        assert_eq!(
+            drain(&mut events),
+            [
+                BrowserEvent::TabClosed(first),
+                BrowserEvent::ActiveTabChanged(Some(normal)),
+                BrowserEvent::PrivateSessionEnded,
+            ]
+        );
+        session.close(normal).unwrap();
+        assert!(!drain(&mut events).contains(&BrowserEvent::PrivateSessionEnded));
+    }
+
+    #[test]
+    fn switching_skips_the_other_kind_and_stops_at_the_ends() {
+        let mut session = SessionManager::default();
+        assert_eq!(session.switch(true), None);
+        let a = session.open(true);
+        let private = session.open_private(false);
+        let b = session.open(false);
+        assert_eq!(session.switch(false), None);
+        assert_eq!(session.switch(true), Some(b));
+        assert_eq!(session.switch(true), None);
+        assert_eq!(session.active_id(), Some(b));
+        assert_eq!(session.switch(false), Some(a));
+        session.activate(private).unwrap();
+        assert_eq!((session.switch(true), session.switch(false)), (None, None));
+    }
+
+    #[test]
+    fn closed_tabs_return_to_their_place_with_their_history() {
+        let mut session = SessionManager::default();
+        let first = open_loaded(&mut session, "first");
+        let middle = session.open(true);
+        visit(&mut session, middle, &["a", "b", "c"], 1);
+        session.set_zoom_percent(middle, 150).unwrap();
+        session.thumbnail_updated(middle).unwrap();
+        let last = open_loaded(&mut session, "last");
+        session.close(middle).unwrap();
+        assert!(session.can_undo_close());
+
+        let (reopened, address) = session.undo_close().unwrap();
+        assert_ne!(reopened, middle);
+        assert_eq!((address, session.active_id()), (url("b"), Some(reopened)));
+        let order: Vec<_> = session.tabs().iter().map(Tab::id).collect();
+        assert_eq!(order, [first, reopened, last]);
+        let tab = session.tab(reopened).unwrap();
+        assert!(tab.is_hibernated() && tab.state() == TabState::Blank);
+        assert_eq!(tab.history().current_index(), Some(1));
+        assert_eq!((tab.details().zoom_percent, tab.details().thumbnail_version), (150, 0));
+        assert!(!session.can_undo_close());
+    }
+
+    #[test]
+    fn only_the_last_ten_closed_tabs_are_remembered() {
+        let mut session = SessionManager::default();
+        for index in 0..12 {
+            let tab = open_loaded(&mut session, &index.to_string());
+            session.close(tab).unwrap();
+        }
+        let blank = session.open(true);
+        session.close(blank).unwrap();
+        let reopened: Vec<_> =
+            std::iter::from_fn(|| session.undo_close()).map(|(_, url)| url).collect();
+        let expected: Vec<_> = (2..12).rev().map(|index| url(&index.to_string())).collect();
+        assert_eq!(reopened, expected);
+
+        let tab = session.active_id().unwrap();
+        session.close(tab).unwrap();
+        session.forget_closed_tabs();
+        assert!(!session.can_undo_close());
+    }
+
+    #[test]
+    fn the_least_recently_used_pages_are_hibernated_first() {
+        let mut session = SessionManager::default();
+        let tabs: Vec<_> =
+            ["a", "b", "c", "d", "e"].map(|path| open_loaded(&mut session, path)).into();
+        for index in [3, 1, 4, 0, 2] {
+            session.activate(tabs[index]).unwrap();
+        }
+        assert!(session.to_hibernate(5).is_empty());
+        assert_eq!(session.to_hibernate(3), [tabs[3], tabs[1]]);
+        assert_eq!(session.for_pressure(MemoryPressure::Moderate), [tabs[3], tabs[1]]);
+        let all_but_active = [tabs[3], tabs[1], tabs[4], tabs[0]];
+        assert_eq!(session.for_pressure(MemoryPressure::Critical), all_but_active);
+        assert_eq!(session.to_hibernate(0), all_but_active, "never the active one");
+
+        // A loading page goes last, however long ago it was used.
+        session.apply(tabs[3], TabInput::Reload).unwrap();
+        assert_eq!(session.to_hibernate(3), [tabs[1], tabs[4]]);
+        assert_eq!(session.to_hibernate(1), [tabs[1], tabs[4], tabs[0], tabs[3]]);
+
+        session.hibernate(tabs[1]).unwrap();
+        assert_eq!(session.to_hibernate(3), [tabs[4]]);
+    }
+
+    #[test]
+    fn hibernated_and_restored_tabs_wake_on_reload() {
+        let bus = EventBus::default();
+        let mut events = bus.subscribe();
+        let mut session = SessionManager::new(bus);
+        let tab = session.open_private(true);
+        visit(&mut session, tab, &["a", "b"], 1);
+        drain(&mut events);
+        session.hibernate(tab).unwrap();
+        session.hibernate(tab).unwrap();
+        assert_eq!(drain(&mut events), [BrowserEvent::TabChanged(tab)]);
+        assert!(session.active().unwrap().is_hibernated());
+        session.apply(tab, TabInput::Reload).unwrap();
+        assert!(session.active().unwrap().is_live());
+
+        let id = open_loaded(&mut session, "c");
+        let mut later = SessionManager::default();
+        later.restore(session.snapshot());
+        assert!(later.active().unwrap().is_hibernated());
+        assert!(later.to_hibernate(1).is_empty());
+        assert!(matches!(later.hibernate(id), Err(SessionError::UnknownTab(_))));
+    }
+
+    #[test]
+    fn details_announce_real_changes_once() {
+        let bus = EventBus::default();
+        let mut events = bus.subscribe();
+        let mut session = SessionManager::new(bus);
+        let tab = session.open(true);
+        drain(&mut events);
+        let mut changes = |change: &dyn Fn(&mut SessionManager) -> Result<(), SessionError>| {
+            change(&mut session).unwrap();
+            change(&mut session).unwrap();
+            drain(&mut events)
+        };
+        let once = [BrowserEvent::TabChanged(tab)];
+        assert_eq!(changes(&|session| session.set_zoom_percent(tab, 9000)), once);
+        assert_eq!(changes(&|session| session.set_desktop_mode(tab, true)), once);
+        assert_eq!(changes(&|session| session.set_security(tab, Security::Secure)), once);
+        assert_eq!(changes(&|session| session.set_reader_active(tab, true)), once);
+        assert_eq!(changes(&|session| session.mark_live(tab)), once);
+        assert_eq!(changes(&|session| session.count_blocked_request(tab)).len(), 2);
+        assert_eq!(changes(&|session| session.thumbnail_updated(tab)).len(), 2);
+        assert_eq!(
+            *session.active().unwrap().details(),
+            TabDetails {
+                zoom_percent: 500,
+                desktop_mode: true,
+                blocked_requests: 2,
+                thumbnail_version: 2,
+                security: Security::Secure,
+                reader_active: true,
+                home: false,
+                offline: false,
+            }
+        );
+        assert!(session.set_desktop_mode(TabId(99), true).is_err());
+    }
+
+    #[test]
+    fn closing_a_child_returns_to_its_opener() {
+        let mut session = SessionManager::default();
+        let first = session.open(true);
+        let other = session.open(false);
+        let a = session.open_from(first, false).unwrap();
+        let b = session.open_from(first, true).unwrap();
+        let order: Vec<_> = session.tabs().iter().map(Tab::id).collect();
+        assert_eq!(order, [first, b, a, other]);
+        assert_eq!(session.active_id(), Some(b));
+        session.activate(a).unwrap();
+        assert_eq!(session.close(a).unwrap(), Some(first), "and not its neighbour");
+        session.close(first).unwrap();
+        session.activate(b).unwrap();
+        assert_eq!(session.close(b).unwrap(), Some(other));
+
+        let private = session.open_private(true);
+        let child = session.open_from(private, true).unwrap();
+        assert!(session.tab(child).unwrap().is_private());
+        assert_eq!(session.tab(child).unwrap().opener(), Some(private));
+        assert!(session.open_from(first, true).is_err());
     }
 }

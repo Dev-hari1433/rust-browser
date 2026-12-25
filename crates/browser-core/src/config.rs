@@ -1,5 +1,6 @@
 //! User configuration: defaults, validation and persistence.
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::{fs, io};
 
@@ -8,9 +9,17 @@ use thiserror::Error;
 use url::Url;
 
 use crate::persist::write_atomically;
+use crate::search::SearchEngine;
 
-/// Placeholder replaced by the encoded query in a search template.
-const QUERY_PLACEHOLDER: &str = "{query}";
+/// Every live page costs tens of megabytes, and the engine stops at 32.
+const LIVE_TABS: RangeInclusive<u32> = 1..=32;
+
+/// The browser's own start page.
+pub const HOME: &str = "about:home";
+/// What earlier versions wrote for a homepage that nobody had chosen.
+const OLD_HOMEPAGE: &str = "https://servo.org/";
+/// Written to new files, to tell them from those of earlier versions.
+const VERSION: u32 = 3;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -27,51 +36,33 @@ pub enum ConfigError {
 #[serde(rename_all = "snake_case")]
 pub enum DohMode {
     /// Use the operating system resolver.
-    #[default]
     Off,
     /// Prefer DNS-over-HTTPS and fall back to the system resolver.
+    #[default]
     Opportunistic,
     /// Only ever use DNS-over-HTTPS; fail the lookup otherwise.
     Strict,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct SearchEngine {
-    pub name: String,
-    /// URL containing `{query}` where the percent-encoded search terms go.
-    pub template: String,
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolbarPosition {
+    Top,
+    /// Within reach of the thumb.
+    #[default]
+    Bottom,
 }
 
-impl Default for SearchEngine {
-    fn default() -> Self {
-        Self {
-            name: "DuckDuckGo".into(),
-            template: "https://duckduckgo.com/html/?q={query}".into(),
-        }
-    }
-}
-
-impl SearchEngine {
-    pub fn search_url(&self, query: &str) -> Result<Url, ConfigError> {
-        if !self.template.contains(QUERY_PLACEHOLDER) {
-            return Err(ConfigError::Invalid {
-                field: "search_engine.template",
-                reason: format!("must contain {QUERY_PLACEHOLDER}"),
-            });
-        }
-        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-        let url =
-            Url::parse(&self.template.replace(QUERY_PLACEHOLDER, &encoded)).map_err(|error| {
-                ConfigError::Invalid { field: "search_engine.template", reason: error.to_string() }
-            })?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(ConfigError::Invalid {
-                field: "search_engine.template",
-                reason: "must be an http(s) URL".into(),
-            });
-        }
-        Ok(url)
-    }
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    /// Follow the device.
+    #[default]
+    System,
+    Light,
+    Dark,
+    /// Dark on pure black, which saves power on OLED screens.
+    Amoled,
 }
 
 /// Everything the user can configure. Unknown or missing fields fall back to
@@ -79,8 +70,16 @@ impl SearchEngine {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct BrowserConfig {
+    /// Which version of the browser wrote this; 0 for the ones that did not say.
+    #[serde(default)]
+    pub version: u32,
+    /// [`HOME`] for the browser's own start page, or any website.
     pub homepage: String,
     pub search_engine: SearchEngine,
+    /// Added by the user, next to [`BUILT_IN_ENGINES`](crate::search::BUILT_IN_ENGINES).
+    pub custom_search_engines: Vec<SearchEngine>,
+    /// Ask the search engine for suggestions while typing, which tells it every letter.
+    pub search_suggestions: bool,
     /// Upgrade plain-HTTP page loads to HTTPS (loopback hosts are exempt).
     pub https_only: bool,
     /// Expose `navigator.globalPrivacyControl`, asking sites not to sell or share data.
@@ -92,19 +91,50 @@ pub struct BrowserConfig {
     pub blocked_hosts: Vec<String>,
     /// Restore the previous session's tabs at launch.
     pub restore_session: bool,
+    /// Block ads and trackers with filter lists.
+    pub block_ads: bool,
+    /// Block cookie notices too. Needs `block_ads`.
+    pub block_annoyances: bool,
+    /// Remove click and campaign identifiers from the addresses of pages.
+    pub strip_tracking: bool,
+    /// Remember visited pages. Private tabs are never remembered.
+    pub save_history: bool,
+    pub toolbar_position: ToolbarPosition,
+    pub theme: Theme,
+    /// Show websites with dark colours, whether or not they have a dark design.
+    pub force_dark: bool,
+    /// Keep a log of requests and console messages, in memory only.
+    pub developer_tools: bool,
+    /// Answer diagnostic requests on this device, for use over `adb forward`.
+    pub diagnostic_server: bool,
+    /// How many tabs keep their page in memory, from 1 to 32.
+    pub max_live_tabs: u32,
 }
 
 impl Default for BrowserConfig {
     fn default() -> Self {
         Self {
-            homepage: "https://servo.org/".into(),
+            version: VERSION,
+            homepage: HOME.into(),
             search_engine: SearchEngine::default(),
+            custom_search_engines: Vec::new(),
+            search_suggestions: false,
             https_only: true,
             global_privacy_control: true,
-            doh_mode: DohMode::Off,
+            doh_mode: DohMode::default(),
             doh_endpoint: "https://cloudflare-dns.com/dns-query".into(),
             blocked_hosts: Vec::new(),
             restore_session: true,
+            block_ads: true,
+            block_annoyances: false,
+            strip_tracking: true,
+            save_history: true,
+            toolbar_position: ToolbarPosition::default(),
+            theme: Theme::default(),
+            force_dark: false,
+            developer_tools: false,
+            diagnostic_server: false,
+            max_live_tabs: 8,
         }
     }
 }
@@ -118,6 +148,9 @@ impl BrowserConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.homepage_url()?;
         self.search_engine.search_url("test")?;
+        for engine in &self.custom_search_engines {
+            engine.search_url("test")?;
+        }
         let endpoint = Url::parse(&self.doh_endpoint).map_err(|error| ConfigError::Invalid {
             field: "doh_endpoint",
             reason: error.to_string(),
@@ -126,6 +159,12 @@ impl BrowserConfig {
             return Err(ConfigError::Invalid {
                 field: "doh_endpoint",
                 reason: "must use https".into(),
+            });
+        }
+        if !LIVE_TABS.contains(&self.max_live_tabs) {
+            return Err(ConfigError::Invalid {
+                field: "max_live_tabs",
+                reason: format!("must be from {} to {}", LIVE_TABS.start(), LIVE_TABS.end()),
             });
         }
         Ok(())
@@ -138,9 +177,18 @@ impl BrowserConfig {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(error.into()),
         };
-        let config: Self = serde_json::from_slice(&bytes)?;
+        let mut config: Self = serde_json::from_slice(&bytes)?;
+        config.migrate();
         config.validate()?;
         Ok(config)
+    }
+
+    /// Brings settings from earlier versions up to date.
+    fn migrate(&mut self) {
+        if self.version == 0 && self.homepage == OLD_HOMEPAGE {
+            self.homepage = HOME.into();
+        }
+        self.version = VERSION;
     }
 
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
@@ -186,6 +234,45 @@ mod tests {
     }
 
     #[test]
+    fn files_from_phase_1_get_the_new_defaults() {
+        let config: BrowserConfig =
+            serde_json::from_str(r#"{"doh_mode": "off", "restore_session": false}"#).unwrap();
+        assert_eq!(config.doh_mode, DohMode::Off, "an explicit choice is kept");
+        assert!(config.block_ads && config.save_history);
+        assert_eq!(config.max_live_tabs, 8);
+        assert_eq!(BrowserConfig::default().doh_mode, DohMode::Opportunistic);
+    }
+
+    #[test]
+    fn the_old_default_homepage_becomes_the_start_page_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+        fs::write(&path, r#"{"homepage": "https://servo.org/"}"#).unwrap();
+        let mut config = BrowserConfig::load(&path).unwrap();
+        assert_eq!(config.homepage, HOME);
+        config.homepage = OLD_HOMEPAGE.into();
+        config.save(&path).unwrap();
+        assert_eq!(BrowserConfig::load(&path).unwrap().homepage, OLD_HOMEPAGE, "a choice");
+
+        fs::write(&path, r#"{"homepage": "https://mine.example/"}"#).unwrap();
+        assert_eq!(BrowserConfig::load(&path).unwrap().homepage, "https://mine.example/");
+    }
+
+    #[test]
+    fn choices_are_written_in_snake_case() {
+        let config = BrowserConfig {
+            toolbar_position: ToolbarPosition::Top,
+            theme: Theme::Amoled,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["toolbar_position"], "top");
+        assert_eq!(json["theme"], "amoled");
+        assert_eq!(json["doh_mode"], "opportunistic");
+        assert_eq!(serde_json::from_value::<BrowserConfig>(json).unwrap(), config);
+    }
+
+    #[test]
     fn rejects_bad_values() {
         let insecure_doh =
             BrowserConfig { doh_endpoint: "http://dns.example/query".into(), ..Default::default() };
@@ -194,16 +281,21 @@ mod tests {
             Err(ConfigError::Invalid { field: "doh_endpoint", .. })
         ));
 
-        for template in ["https://search.example/", "javascript:{query}"] {
-            let engine = SearchEngine { name: "x".into(), template: template.into() };
-            assert!(engine.search_url("q").is_err(), "{template} should be rejected");
+        for max_live_tabs in [0, 33] {
+            let config = BrowserConfig { max_live_tabs, ..Default::default() };
+            assert!(matches!(
+                config.validate(),
+                Err(ConfigError::Invalid { field: "max_live_tabs", .. })
+            ));
         }
-    }
 
-    #[test]
-    fn search_terms_are_encoded() {
-        let url = SearchEngine::default().search_url("a&b=c d#é").unwrap();
-        assert_eq!(url.query(), Some("q=a%26b%3Dc+d%23%C3%A9"));
-        assert_eq!(url.fragment(), None);
+        let config = BrowserConfig {
+            custom_search_engines: vec![SearchEngine {
+                name: "x".into(),
+                template: "https://search.example/".into(),
+            }],
+            ..Default::default()
+        };
+        assert!(config.validate().is_err());
     }
 }

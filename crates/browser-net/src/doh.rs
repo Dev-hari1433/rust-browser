@@ -1,9 +1,6 @@
 //! DNS-over-HTTPS (RFC 8484) configuration and message encoding.
 //!
-//! Servo 0.9.0 resolves names with the operating system and offers no resolver
-//! hook, so nothing routes page traffic through this module yet. See
-//! `PROGRESS.md` for the Phase 2 plan. [`DohConfig::is_enforceable`] lets callers
-//! tell the user the truth instead of silently ignoring the setting.
+//! Pure encoding and decoding; [`Resolver`](crate::Resolver) does the talking.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
@@ -67,9 +64,16 @@ impl DohConfig {
         &self.endpoint
     }
 
-    /// Whether the browser currently honours this configuration in full.
-    pub fn is_enforceable(&self) -> bool {
-        self.mode == DohMode::Off
+    /// Addresses of the endpoint, if it is a well-known one. Knowing them avoids
+    /// asking the network's own DNS server where to find the private one.
+    pub fn known_addresses(&self) -> Vec<IpAddr> {
+        let addresses: &[[u8; 4]] = match self.endpoint.host_str() {
+            Some("cloudflare-dns.com" | "one.one.one.one") => &[[1, 1, 1, 1], [1, 0, 0, 1]],
+            Some("dns.quad9.net") => &[[9, 9, 9, 9], [149, 112, 112, 112]],
+            Some("dns.google") => &[[8, 8, 8, 8], [8, 8, 4, 4]],
+            _ => &[],
+        };
+        addresses.iter().copied().map(IpAddr::from).collect()
     }
 
     /// URL for a cache-friendly RFC 8484 GET request.
@@ -194,14 +198,27 @@ impl<'a> Reader<'a> {
 
 /// Unpadded base64url (RFC 4648 §5).
 fn base64url(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    encode(bytes, b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+}
+
+/// Standard base64 with padding (RFC 4648 §4), as HTTP authentication uses it.
+pub(crate) fn base64(bytes: &[u8]) -> String {
+    let mut encoded =
+        encode(bytes, b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+    while !encoded.len().is_multiple_of(4) {
+        encoded.push('=');
+    }
+    encoded
+}
+
+fn encode(bytes: &[u8], alphabet: &[u8; 64]) -> String {
     let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let group = chunk.iter().fold(0u32, |group, byte| (group << 8) | u32::from(*byte))
             << (8 * (3 - chunk.len()));
         for index in 0..=chunk.len() {
             let sextet = (group >> (18 - 6 * index)) & 0x3f;
-            encoded.push(char::from(ALPHABET[sextet as usize]));
+            encoded.push(char::from(alphabet[sextet as usize]));
         }
     }
     encoded
@@ -278,18 +295,14 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_modes_are_admitted() {
-        assert!(DohConfig::new(DohMode::Off, QUAD9).unwrap().is_enforceable());
-        assert!(!DohConfig::new(DohMode::Strict, QUAD9).unwrap().is_enforceable());
-    }
-
-    #[test]
     fn base64url_matches_rfc_4648() {
         for (input, expected) in
             [("", ""), ("f", "Zg"), ("fo", "Zm8"), ("foo", "Zm9v"), ("foob", "Zm9vYg")]
         {
             assert_eq!(base64url(input.as_bytes()), expected);
+            assert_eq!(base64(input.as_bytes()).trim_end_matches('='), expected);
         }
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
         assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
     }
 }

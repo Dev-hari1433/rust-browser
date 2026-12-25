@@ -1,6 +1,6 @@
 //! HTTP caching helpers: `Cache-Control`, freshness and a bounded memory cache.
 //!
-//! Servo keeps its own HTTP cache for page loads. These helpers serve responses
+//! The engine keeps its own HTTP cache for page loads. These helpers serve responses
 //! the browser produces or fetches itself, such as filter lists and favicons.
 
 use std::collections::HashMap;

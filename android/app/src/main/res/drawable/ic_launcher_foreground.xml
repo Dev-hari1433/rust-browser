@@ -1,0 +1,12 @@
+<!-- A globe. Only the middle 66 of the 108 units are visible in every shape of icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M54,32a22,22 0 1,0 0.01,0zM32,54h44M54,32c-13,13 -13,31 0,44c13,-13 13,-31 0,-44"
+        android:strokeWidth="4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+</vector>
