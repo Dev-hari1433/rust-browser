@@ -52,7 +52,12 @@ pub fn error_report(
     };
     let scheme = page.url.split(':').next().unwrap_or_default();
     let unknown = || "not reported".to_owned();
-    let status = load.status.map_or_else(|| "no answer".to_owned(), |status| status.to_string());
+    let status = match load.status {
+        Some(status) => status.to_string(),
+        // Only a failed load says that there was no answer.
+        None if page.error.is_none() => "not reported".to_owned(),
+        None => "no answer".to_owned(),
+    };
     let tls = match (scheme, load.secure) {
         ("https", true) => "verified",
         ("https", false) => "not established",

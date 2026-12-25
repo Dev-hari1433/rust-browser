@@ -67,7 +67,7 @@
     <string name="error_stopped_hint">You stopped this page before it showed anything.</string>
     <string name="error_crashed">This page stopped</string>
     <string name="error_crashed_hint">It crashed. The rest of the browser is fine.</string>
-    <string name="error_killed_hint">Android ended it to free memory. The rest of the browser is fine.</string>
+    <string name="error_killed_hint">It crashed, or Android ended it to free memory. The rest of the browser is fine.</string>
     <string name="error_unknown">The page did not load</string>
     <string name="error_unknown_hint">The reason is in the technical details.</string>
 

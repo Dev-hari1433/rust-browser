@@ -191,6 +191,8 @@ pub struct PageLoad {
     painted: bool,
     ended_without_content: Option<u64>,
     facts: LoadFacts,
+    /// The facts about the page in `committed`, for when a later load fails.
+    committed_facts: LoadFacts,
 }
 
 impl Default for PageLoad {
@@ -210,6 +212,7 @@ impl Default for PageLoad {
             painted: false,
             ended_without_content: None,
             facts: LoadFacts::default(),
+            committed_facts: LoadFacts::default(),
         }
     }
 }
@@ -316,10 +319,11 @@ impl PageLoad {
             }
             EngineEvent::Title(title) => self.title = title.filter(|title| !title.is_empty()),
             EngineEvent::CanGoBack(possible) => self.can_go_back = possible,
-            EngineEvent::Painted if loading && self.begun => {
+            // Slow phones may draw a page only after all of it has arrived.
+            EngineEvent::Painted if self.begun && (loading || self.phase == Phase::Shown) => {
                 self.painted = true;
-                self.facts.painted_after = Some(now.saturating_sub(self.requested_at));
                 self.last_progress = now;
+                self.facts.painted_after.get_or_insert(now.saturating_sub(self.requested_at));
             }
             EngineEvent::Ended { success } if loading && self.begun => self.end(success, now),
             EngineEvent::Failed { url, error, code } => self.fail(url, error, code),
@@ -429,6 +433,10 @@ impl PageLoad {
     }
 
     fn restart(&mut self, url: String, now: u64) {
+        let on_page = matches!(self.phase, Phase::Loading | Phase::Shown);
+        if on_page && self.committed.is_some() && self.committed == self.requested {
+            self.committed_facts = self.facts.clone();
+        }
         self.phase = Phase::Loading;
         self.requested = Some(url);
         self.progress = 0;
@@ -446,7 +454,7 @@ impl PageLoad {
 
     fn show_committed(&mut self) {
         self.requested.clone_from(&self.committed);
-        self.facts = LoadFacts::default();
+        self.facts = self.committed_facts.clone();
         self.phase = Phase::Shown;
     }
 }
@@ -528,6 +536,38 @@ mod tests {
         assert_eq!(view.title.as_deref(), Some("A"));
         assert_eq!(page.facts().painted_after, Some(300));
         assert_eq!(page.facts().ended_after, Some(500));
+    }
+
+    #[test]
+    fn a_picture_after_the_end_counts() {
+        let mut page = PageLoad::default();
+        page.request(A, 0);
+        for event in [started(A), location(A), EngineEvent::Ended { success: true }] {
+            page.handle(event, 100);
+        }
+        assert_eq!(page.facts().painted_after, None);
+        let view = page.handle(EngineEvent::Painted, 200);
+        page.handle(EngineEvent::Painted, 300);
+        assert_eq!(
+            (view.loading, view.error, page.facts().painted_after),
+            (false, None, Some(200))
+        );
+    }
+
+    #[test]
+    fn the_page_behind_an_error_keeps_its_facts() {
+        let mut page = showing_a();
+        page.handle(EngineEvent::Security { secure: true }, 100);
+        for _ in 0..2 {
+            page.request(B, 200);
+            page.handle(started(B), 200);
+            page.handle(failed(B, LoadError::UnknownHost), 300);
+        }
+        assert_eq!(page.facts().status, None);
+        assert_eq!(page.back(), BackAction::Dismissed);
+        let view = page.view(400);
+        assert!(view.secure, "the page is as safe as it was");
+        assert_eq!((view.url.as_str(), page.facts().status), (A, Some(200)));
     }
 
     #[test]

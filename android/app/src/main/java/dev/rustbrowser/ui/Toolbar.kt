@@ -1,5 +1,6 @@
 package dev.rustbrowser.ui
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -37,8 +38,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
@@ -50,6 +53,10 @@ import androidx.compose.ui.unit.dp
 import dev.rustbrowser.R
 import dev.rustbrowser.engine.BrowserController
 import dev.rustbrowser.ffi.PageView
+import kotlinx.coroutines.delay
+
+/** In milliseconds. */
+private const val FIRST_TAP = 300L
 
 /** What the menu can open. */
 enum class MenuAction { DETAILS, ADD_TO_HOME_SCREEN, CRASH_REPORTS, START_PAGE }
@@ -113,18 +120,31 @@ private fun Menu(page: PageView, onMenu: (MenuAction) -> Unit) {
 
 @Composable
 private fun AddressField(page: PageView, onOpen: (String) -> Unit, modifier: Modifier) {
-    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val rest = remember { FocusRequester() }
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
     var text by remember { mutableStateOf(TextFieldValue()) }
+    var justFocused by remember { mutableStateOf(false) }
+    fun selectAll() {
+        text = text.copy(selection = TextRange(0, text.text.length))
+    }
     // What the user types stays, even if the page goes elsewhere meanwhile.
     LaunchedEffect(page.url, focused) {
         if (!focused) text = TextFieldValue(page.url)
     }
     LaunchedEffect(focused) {
-        if (focused) text = text.copy(selection = TextRange(0, text.text.length))
+        if (focused) {
+            selectAll()
+            // The tap that gave the focus also puts the cursor somewhere, a moment later.
+            justFocused = true
+            delay(FIRST_TAP)
+            justFocused = false
+        }
     }
-    Surface(modifier, RoundedCornerShape(24.dp), MaterialTheme.colorScheme.surfaceContainerHighest) {
+    // Without a place to go, the focus returns to the text field on old Android versions
+    // and after a key press, and the keyboard stays open.
+    Surface(modifier.focusRequester(rest).focusable(), RoundedCornerShape(24.dp), MaterialTheme.colorScheme.surfaceContainerHighest) {
         Row(Modifier.height(44.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!focused && !page.home && !page.loading && page.error == null) {
                 Icon(
@@ -135,7 +155,7 @@ private fun AddressField(page: PageView, onOpen: (String) -> Unit, modifier: Mod
             }
             BasicTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = { if (justFocused && it.text == text.text) selectAll() else text = it },
                 modifier = Modifier.weight(1f).testTag("address"),
                 textStyle = LocalTextStyle.current.copy(color = MaterialTheme.colorScheme.onSurface),
                 keyboardOptions = KeyboardOptions(
@@ -147,7 +167,8 @@ private fun AddressField(page: PageView, onOpen: (String) -> Unit, modifier: Mod
                 keyboardActions = KeyboardActions(onGo = {
                     if (text.text.isNotBlank()) {
                         onOpen(text.text)
-                        focus.clearFocus()
+                        rest.requestFocus()
+                        keyboard?.hide()
                     }
                 }),
                 singleLine = true,

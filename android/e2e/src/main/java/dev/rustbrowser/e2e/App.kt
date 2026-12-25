@@ -1,6 +1,7 @@
 package dev.rustbrowser.e2e
 
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
@@ -34,8 +35,17 @@ class App {
 
     fun start() {
         shell("am force-stop $APP")
+        closeCrashDialog(0)
         shell("am start -W -n $APP/.MainActivity")
         check(find(address, 60_000) != null) { "The app does not show its address bar" }
+    }
+
+    /**
+     * Old Android versions put a dialog of their own over the app when a page's process
+     * crashes. It is about that process only.
+     */
+    fun closeCrashDialog(timeout: Long) {
+        if (Build.VERSION.SDK_INT < 28 && find(By.text("Close app"), timeout) != null) tap("Close app")
     }
 
     fun shell(command: String): String = device.executeShellCommand(command)
@@ -70,34 +80,40 @@ class App {
     }
 
     fun visibleTexts(): String = try {
-        device.findObjects(By.pkg(APP)).mapNotNull { it.text ?: it.contentDescription }.distinct().joinToString(" | ").take(2000)
+        device.findObjects(By.pkg(APP)).mapNotNull(::textOf).distinct().joinToString(" | ").take(2000)
     } catch (error: StaleObjectException) {
         "(changing)"
     }
 
     /**
      * Loads `typed` and judges the result by the app's own technical details, the text
-     * that this site is known to show, and the picture on the screen.
+     * that this site is known to show, and the picture on the screen. A page gets 75
+     * seconds to meet all of it.
      */
     fun load(typed: String, expected: Regex, host: String): Outcome {
-        val before = SystemClock.uptimeMillis()
+        val begin = SystemClock.uptimeMillis()
         type(typed)
-        // Until the load has ended, one way or the other. A page may also keep loading
-        // while its text is there, so that is the first thing to look for.
-        var texts = ""
-        var found = false
-        while (SystemClock.uptimeMillis() - before < 75_000) {
-            texts = pageTexts()
-            found = expected.containsMatchIn(texts)
-            if (found || device.hasObject(By.text("Copy error report"))) break
-            SystemClock.sleep(500)
+        while (true) {
+            while (SystemClock.uptimeMillis() - begin < PATIENCE) {
+                if (expected.containsMatchIn(pageTexts()) || device.hasObject(By.text("Copy error report"))) break
+                SystemClock.sleep(500)
+            }
+            // Let it finish drawing.
+            SystemClock.sleep(3_000)
+            val texts = pageTexts()
+            val picture = screenshot("load-$host")
+            val report = report()
+            val outcome = judge(report, texts, picture, expected, host)
+            val decided = outcome !is Outcome.Failed || "LoadError: none" !in report
+            if (decided || SystemClock.uptimeMillis() - begin > PATIENCE) {
+                Log.i(TAG, "$typed after ${SystemClock.uptimeMillis() - begin} ms\n$report\nTEXTS ${texts.take(600)}")
+                return outcome
+            }
+            Log.i(TAG, "$typed is not there yet: $outcome")
         }
-        // Let it finish drawing.
-        SystemClock.sleep(3_000)
-        texts = pageTexts()
-        val picture = screenshot("load-" + host)
-        val report = report()
-        Log.i(TAG, "$typed after ${SystemClock.uptimeMillis() - before} ms\n$report\nTEXTS ${texts.take(600)}")
+    }
+
+    private fun judge(report: String, texts: String, picture: Bitmap, expected: Regex, host: String): Outcome {
         fun line(name: String) = report.lineSequence().firstOrNull { it.startsWith("$name: ") }?.substringAfter(": ")
         val sign = ROBOT_CHECK.find(texts)?.value
         return when {
@@ -108,7 +124,7 @@ class App {
             line("HTTP status") != "200" -> Outcome.Failed("The HTTP status is ${line("HTTP status")}")
             line("TLS") != "verified" && line("State") == "shown" -> Outcome.Failed("TLS is ${line("TLS")}")
             line("First paint") == "never" -> Outcome.Failed("Nothing was painted")
-            !found -> Outcome.Failed("Not on the page: $expected. Texts: ${texts.take(500)}")
+            !expected.containsMatchIn(texts) -> Outcome.Failed("Not on the page: $expected. Texts: ${texts.take(500)}")
             isOneColour(picture) -> Outcome.Failed("The page is a single colour")
             else -> Outcome.Loaded
         }
@@ -119,11 +135,18 @@ class App {
         val page = device.findObject(By.pkg(APP).clazz("android.webkit.WebView"))
         page?.let { root ->
             (listOf(root) + root.findObjects(By.pkg(APP)))
-                .mapNotNull { node -> node.text?.ifEmpty { null } ?: node.contentDescription }
+                .mapNotNull(::textOf)
                 .joinToString("\n")
         }.orEmpty()
     } catch (error: StaleObjectException) {
         ""
+    }
+
+    private fun textOf(node: UiObject2): String? = try {
+        node.text?.ifEmpty { null } ?: node.contentDescription
+    } catch (error: NullPointerException) {
+        // UiAutomator asks twice, and the text can be gone the second time.
+        null
     }
 
     /** Opens the technical details, reads them and closes them again. */
@@ -162,7 +185,12 @@ class App {
     }
 
     fun setAirplaneMode(on: Boolean) {
-        shell("cmd connectivity airplane-mode ${if (on) "enable" else "disable"}")
+        if (Build.VERSION.SDK_INT >= 30) {
+            shell("cmd connectivity airplane-mode ${if (on) "enable" else "disable"}")
+        } else {
+            // Only the system may switch airplane mode there. This has the same effect.
+            for (network in listOf("wifi", "data")) shell("svc $network ${if (on) "disable" else "enable"}")
+        }
         val end = SystemClock.uptimeMillis() + 60_000
         while (SystemClock.uptimeMillis() < end) {
             val connected = "Active default network: none" !in shell("dumpsys connectivity")
@@ -177,6 +205,8 @@ class App {
     }
 
     companion object {
+        private const val PATIENCE = 75_000L
+
         val address: BySelector = By.res("address")
 
         val ROBOT_CHECK = Regex(

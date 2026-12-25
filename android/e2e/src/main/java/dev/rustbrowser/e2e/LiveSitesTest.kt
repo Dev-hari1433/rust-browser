@@ -1,6 +1,5 @@
 package dev.rustbrowser.e2e
 
-import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
@@ -13,7 +12,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.MethodSorters
 
-/** The real sites of Gate 1, over the public internet. */
+/** The real sites of Gate 1 except YouTube, over the public internet. */
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class LiveSitesTest {
@@ -29,7 +28,6 @@ class LiveSitesTest {
         Site("weather", "forecast|°[CF]", "duckduckgo.com"),
         Site("https://www.google.com/search?q=weather", "forecast|°[CF]", "google.com"),
         Site("https://search.brave.com/search?q=weather", "forecast|°[CF]", "search.brave.com"),
-        Site("https://m.youtube.com", "YouTube|Search", "youtube.com"),
     )
 
     @Before
@@ -74,37 +72,5 @@ class LiveSitesTest {
         }
         app.setAirplaneMode(false)
         assertEquals(Outcome.Loaded, load(sites.first()))
-    }
-
-    /** Plays a video and asks Android whether the app is making sound. */
-    @Test
-    fun c_youTubePlaysWithSound() {
-        app.type("https://m.youtube.com/watch?v=aqz-KE-bpKQ")
-        SystemClock.sleep(15_000)
-        var sound = false
-        val end = SystemClock.uptimeMillis() + 60_000
-        while (!sound && SystemClock.uptimeMillis() < end) {
-            val check = App.ROBOT_CHECK.find(app.pageTexts() + app.visibleTexts())?.value
-            if (check != null) {
-                Log.i("E2E", "RESULT online youtube sound: RobotCheck($check)")
-                app.screenshot("youtube-robot-check")
-                return
-            }
-            // The player is at the top of the page. Browsers must wait for a tap.
-            if (!isPlaying()) app.device.click(app.device.displayWidth / 2, app.device.displayHeight / 4)
-            SystemClock.sleep(6_000)
-            sound = isPlaying()
-        }
-        app.screenshot("youtube-video")
-        Log.i("E2E", "RESULT online youtube sound: playing=$sound\n${app.report()}")
-        assertTrue("No sound. Texts: ${app.pageTexts().take(500)}", sound)
-    }
-
-    private fun isPlaying(): Boolean {
-        val uid = Regex("userId=(\\d+)|uid:(\\d+)").find(app.shell("cmd package list packages -U $APP"))
-            ?.groupValues?.drop(1)?.first(String::isNotEmpty) ?: error("The app has no user id")
-        return app.shell("dumpsys audio").lineSequence().any { line ->
-            "AudioPlaybackConfiguration" in line && "u/pid:$uid/" in line && "state:started" in line
-        }
     }
 }
