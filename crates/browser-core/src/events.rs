@@ -49,14 +49,6 @@ pub enum BrowserEvent {
         url: Url,
         reason: String,
     },
-    /// A text field gained focus and wants the soft keyboard.
-    KeyboardRequested {
-        tab: TabId,
-        multiline: bool,
-    },
-    KeyboardDismissed {
-        tab: TabId,
-    },
     /// The rendering engine is gone; nothing will load until the app restarts.
     EngineFailed {
         reason: String,

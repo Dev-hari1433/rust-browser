@@ -36,9 +36,9 @@ pub enum ConfigError {
 #[serde(rename_all = "snake_case")]
 pub enum DohMode {
     /// Use the operating system resolver.
+    #[default]
     Off,
     /// Prefer DNS-over-HTTPS and fall back to the system resolver.
-    #[default]
     Opportunistic,
     /// Only ever use DNS-over-HTTPS; fail the lookup otherwise.
     Strict,
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(config.doh_mode, DohMode::Off, "an explicit choice is kept");
         assert!(config.block_ads && config.save_history);
         assert_eq!(config.max_live_tabs, 8);
-        assert_eq!(BrowserConfig::default().doh_mode, DohMode::Opportunistic);
+        assert_eq!(BrowserConfig::default().doh_mode, DohMode::Off, "a network may block the rest");
     }
 
     #[test]
@@ -268,7 +268,7 @@ mod tests {
         let json = serde_json::to_value(&config).unwrap();
         assert_eq!(json["toolbar_position"], "top");
         assert_eq!(json["theme"], "amoled");
-        assert_eq!(json["doh_mode"], "opportunistic");
+        assert_eq!(json["doh_mode"], "off");
         assert_eq!(serde_json::from_value::<BrowserConfig>(json).unwrap(), config);
     }
 

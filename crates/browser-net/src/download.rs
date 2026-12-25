@@ -137,6 +137,11 @@ impl From<io::Error> for DownloadError {
 }
 
 impl Validator {
+    /// Weak tags do not promise that every byte is the same.
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        is_strong(tag).then(|| Self::ETag(tag.to_owned()))
+    }
+
     fn from_headers(headers: &HeaderMap) -> Option<Self> {
         let text = |name| Some(headers.get(name)?.to_str().ok()?.trim().to_owned());
         if let Some(tag) = text(ETAG).filter(|tag| is_strong(tag)) {

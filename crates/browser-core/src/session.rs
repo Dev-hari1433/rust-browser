@@ -251,6 +251,13 @@ impl SessionManager {
         self.closed.clear();
     }
 
+    /// Empties a tab, as if it had just been opened.
+    pub fn reset(&mut self, id: TabId) -> Result<(), SessionError> {
+        self.update(id, Tab::reset)?;
+        self.bus.publish(BrowserEvent::TabChanged(id));
+        Ok(())
+    }
+
     /// Records that the engine created a page for the tab. Loads do this too.
     pub fn mark_live(&mut self, id: TabId) -> Result<(), SessionError> {
         self.update(id, Tab::mark_live)
@@ -306,7 +313,18 @@ impl SessionManager {
 
     /// Covers the tab's page with the start page, or uncovers it.
     pub fn set_home(&mut self, id: TabId, home: bool) -> Result<(), SessionError> {
-        self.update_details(id, |details| details.home = home)
+        self.update_details(id, |details| {
+            details.home = home;
+            details.home_first = false;
+        })
+    }
+
+    /// Covers the tab's first page with the start page, as the step before it.
+    pub fn go_before_first_page(&mut self, id: TabId) -> Result<(), SessionError> {
+        self.update_details(id, |details| {
+            details.home = true;
+            details.home_first = true;
+        })
     }
 
     pub fn set_offline(&mut self, id: TabId, offline: bool) -> Result<(), SessionError> {
@@ -816,6 +834,7 @@ mod tests {
                 security: Security::Secure,
                 reader_active: true,
                 home: false,
+                home_first: false,
                 offline: false,
             }
         );

@@ -36,6 +36,7 @@ pub fn error_report(
     page: &PageView,
     load: &LoadFacts,
     network: &NetworkFacts,
+    dns: &str,
     app: &AppFacts,
 ) -> String {
     let error = page.error.map_or_else(|| "none".to_owned(), |error| format!("{error:?}"));
@@ -83,7 +84,7 @@ pub fn error_report(
         ("VPN", yes(network.vpn)),
         ("Metered", yes(network.metered)),
         ("Android Private DNS", network.private_dns.clone()),
-        ("Browser DNS", "the phone's own".to_owned()),
+        ("Browser DNS", dns.to_owned()),
         ("App", app.version.clone()),
         ("Engine", app.engine.clone()),
         ("APK SHA-256", app.apk_sha256.clone()),
@@ -129,7 +130,7 @@ mod tests {
         let network =
             NetworkFacts { connected: true, kind: "mobile data".into(), ..Default::default() };
         let app = AppFacts { version: "1.0".into(), ..Default::default() };
-        let report = error_report(&view, page.facts(), &network, &app);
+        let report = error_report(&view, page.facts(), &network, "the phone\'s own", &app);
         for line in [
             "Host: bank.example",
             "State: failed",
@@ -156,7 +157,7 @@ mod tests {
         page.handle(EngineEvent::Painted, 250);
         let view = page.handle(EngineEvent::Ended { success: true }, 400);
         let report =
-            error_report(&view, page.facts(), &NetworkFacts::default(), &AppFacts::default());
+            error_report(&view, page.facts(), &NetworkFacts::default(), "", &AppFacts::default());
         for line in [
             "State: shown",
             "LoadError: none",

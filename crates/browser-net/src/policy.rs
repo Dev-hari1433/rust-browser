@@ -3,8 +3,8 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use browser_core::BrowserConfig;
 use url::Url;
@@ -69,6 +69,8 @@ pub trait RequestPolicy: Send + Sync {
 pub struct PolicyEngine {
     policies: Vec<Box<dyn RequestPolicy>>,
     https_only: Arc<AtomicBool>,
+    /// Sites that the user opened without encryption, until the app ends.
+    insecure: Arc<RwLock<HashSet<String>>>,
     tracking: Option<TrackingParamPolicy>,
     counters: Counters,
     log: RequestLog,
@@ -108,7 +110,7 @@ impl PolicyEngine {
             engine.push(AdblockPolicy(blocker));
         }
         engine.set_https_only(config.https_only);
-        engine.push(Switched(engine.https_only.clone(), HttpsUpgrade));
+        engine.push(Switched(engine.https_only.clone(), HttpsUpgrade(engine.insecure.clone())));
         engine
     }
 
@@ -116,6 +118,11 @@ impl PolicyEngine {
     /// from a configuration.
     pub fn set_https_only(&self, enabled: bool) {
         self.https_only.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Loads this host as it is from now on, encrypted or not.
+    pub fn allow_insecure(&self, host: &str) {
+        self.insecure.write().unwrap_or_else(PoisonError::into_inner).insert(host.to_owned());
     }
 
     /// Whether to remove tracking parameters from the addresses of pages. Like
@@ -219,9 +226,10 @@ impl RequestPolicy for HostBlocklist {
 }
 
 /// Upgrades plain-HTTP requests to HTTPS. Local addresses are exempt because
-/// routers and development servers usually have no certificate.
-#[derive(Debug)]
-pub struct HttpsUpgrade;
+/// routers and development servers usually have no certificate, and so are the hosts that
+/// are listed here.
+#[derive(Debug, Default)]
+pub struct HttpsUpgrade(Arc<RwLock<HashSet<String>>>);
 
 impl RequestPolicy for HttpsUpgrade {
     fn name(&self) -> &'static str {
@@ -230,6 +238,10 @@ impl RequestPolicy for HttpsUpgrade {
 
     fn evaluate(&self, request: &RequestInfo) -> Option<Decision> {
         if request.url.scheme() != "http" || is_private_network(&request.url) {
+            return None;
+        }
+        let allowed = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        if request.url.host_str().is_some_and(|host| allowed.contains(host)) {
             return None;
         }
         let mut upgraded = request.url.clone();
@@ -315,13 +327,13 @@ mod tests {
     #[test]
     fn https_upgrade_keeps_everything_but_the_scheme() {
         assert_eq!(
-            HttpsUpgrade.evaluate(&request("http://example.com/a?b=c#d")),
+            HttpsUpgrade::default().evaluate(&request("http://example.com/a?b=c#d")),
             Some(Decision::Upgrade(Url::parse("https://example.com/a?b=c#d").unwrap()))
         );
         for exempt in
             ["https://example.com/", "http://localhost:8080/", "http://192.168.0.1/", "about:blank"]
         {
-            assert_eq!(HttpsUpgrade.evaluate(&request(exempt)), None, "{exempt}");
+            assert_eq!(HttpsUpgrade::default().evaluate(&request(exempt)), None, "{exempt}");
         }
     }
 
@@ -378,6 +390,14 @@ mod tests {
         assert!(matches!(engine.decide(&ad), Decision::Block(BlockReason::Filter(_))));
         let other = subresource("https://news.example/", "http://cdn.example/x");
         assert!(matches!(engine.decide(&other), Decision::Upgrade(_)));
+    }
+
+    #[test]
+    fn a_site_can_be_opened_without_encryption() {
+        let engine = PolicyEngine::from_config(&BrowserConfig::default());
+        engine.allow_insecure("old.example");
+        assert_eq!(engine.evaluate(&request("http://old.example/a")), Decision::Allow);
+        assert!(matches!(engine.evaluate(&request("http://new.example/")), Decision::Upgrade(_)));
     }
 
     #[test]

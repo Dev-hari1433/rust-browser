@@ -132,6 +132,9 @@ pub struct TabDetails {
     pub reader_active: bool,
     /// Whether the start page covers the page, which stays as it is underneath.
     pub home: bool,
+    /// Whether the start page got there by going back from the first page, which is
+    /// then one step forward.
+    pub home_first: bool,
     /// Whether this is a saved copy instead of the page itself. Ends with the next load.
     pub offline: bool,
 }
@@ -146,6 +149,7 @@ impl Default for TabDetails {
             security: Security::None,
             reader_active: false,
             home: false,
+            home_first: false,
             offline: false,
         }
     }
@@ -213,6 +217,7 @@ impl Tab {
         self.hibernate();
         self.details.thumbnail_version = 0;
         self.details.home = false;
+        self.details.home_first = false;
         self.details.offline = false;
         self.opener = None;
         self
@@ -288,6 +293,11 @@ impl Tab {
         self.live = true;
     }
 
+    pub(crate) fn reset(&mut self) {
+        let blank = Self { private: self.private, last_used: self.last_used, ..Self::new(self.id) };
+        *self = blank;
+    }
+
     /// Drops everything that belonged to the page itself.
     pub(crate) fn hibernate(&mut self) {
         self.live = false;
@@ -323,6 +333,7 @@ impl Tab {
                 }
                 self.details.reader_active = false;
                 self.details.home = false;
+                self.details.home_first = false;
                 self.details.offline = false;
                 self.url = Some(url);
                 self.title = None;

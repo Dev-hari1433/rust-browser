@@ -38,6 +38,10 @@ pub enum LoadError {
     Proxy,
     /// On a list of dangerous sites.
     Unsafe,
+    /// The user's own rules do not allow the page.
+    Blocked,
+    /// The page would not be encrypted, and the user only wants pages that are.
+    Insecure,
     Stopped,
     PageCrashed,
     /// Android ended the page to get memory back.
@@ -67,6 +71,18 @@ impl LoadError {
     pub fn is_crash(self) -> bool {
         matches!(self, Self::PageCrashed | Self::PageKilled)
     }
+
+    /// Whether the same site might answer without encryption.
+    pub fn may_be_encryption(self) -> bool {
+        matches!(
+            self,
+            Self::ConnectionRefused
+                | Self::ConnectionLost
+                | Self::Timeout
+                | Self::BadCertificate
+                | Self::Tls
+        )
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,7 +96,6 @@ pub enum EngineEvent {
         url: String,
     },
     Title(Option<String>),
-    CanGoBack(bool),
     /// The first text or picture of the page is on screen.
     Painted,
     Ended {
@@ -103,6 +118,11 @@ pub enum EngineEvent {
     },
     Security {
         secure: bool,
+    },
+    /// The browser itself stopped the request for the page.
+    Refused {
+        url: String,
+        error: LoadError,
     },
     /// The address turned out to be a file, which this version does not keep.
     Download,
@@ -158,18 +178,6 @@ pub struct PageView {
     pub stop_engine: bool,
 }
 
-/// What the Back button does.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackAction {
-    /// The error page is gone, and the page before it should be loaded again.
-    Dismissed,
-    /// The engine should go back in its history.
-    EngineBack,
-    /// The start page is shown, and the engine should forget the page.
-    Home,
-    LeaveApp,
-}
-
 #[derive(Debug)]
 pub struct PageLoad {
     phase: Phase,
@@ -178,7 +186,6 @@ pub struct PageLoad {
     /// The page the engine shows, which stays there if the next one fails.
     committed: Option<String>,
     title: Option<String>,
-    can_go_back: bool,
     online: bool,
     progress: u8,
     requested_at: u64,
@@ -190,6 +197,8 @@ pub struct PageLoad {
     begun: bool,
     painted: bool,
     ended_without_content: Option<u64>,
+    /// What the browser refused to load, which the engine may only mention afterwards.
+    refused: Option<(String, LoadError)>,
     facts: LoadFacts,
     /// The facts about the page in `committed`, for when a later load fails.
     committed_facts: LoadFacts,
@@ -202,7 +211,6 @@ impl Default for PageLoad {
             requested: None,
             committed: None,
             title: None,
-            can_go_back: false,
             online: true,
             progress: 0,
             requested_at: 0,
@@ -211,6 +219,7 @@ impl Default for PageLoad {
             begun: false,
             painted: false,
             ended_without_content: None,
+            refused: None,
             facts: LoadFacts::default(),
             committed_facts: LoadFacts::default(),
         }
@@ -223,16 +232,15 @@ impl PageLoad {
         self.restart(url.to_owned(), now);
         self.waiting_since = now;
         self.begun = false;
+        self.refused = None;
     }
 
-    /// Loads the same address again. Returns it, or `None` on the start page.
-    pub fn retry(&mut self, now: u64) -> Option<String> {
-        if self.phase == Phase::Home {
-            return None;
-        }
-        let url = self.requested.clone().or_else(|| self.committed.clone())?;
-        self.request(&url, now);
-        Some(url)
+    /// The engine shows a document that did not come from the network, such as an article
+    /// in the reader or a new window. `url` is what it stands for.
+    pub fn show(&mut self, url: &str) {
+        self.restart(url.to_owned(), 0);
+        self.committed = Some(url.to_owned());
+        self.phase = Phase::Shown;
     }
 
     /// The user pressed Stop.
@@ -246,22 +254,28 @@ impl PageLoad {
         }
     }
 
-    pub fn back(&mut self) -> BackAction {
-        match self.phase {
-            Phase::Home => BackAction::LeaveApp,
-            Phase::Failed(error) if !error.is_crash() && self.shows_older_page() => {
-                self.show_committed();
-                BackAction::Dismissed
-            }
-            Phase::Loading | Phase::Shown if self.can_go_back => BackAction::EngineBack,
-            _ => {
-                self.go_home();
-                BackAction::Home
-            }
-        }
+    /// Whether there is an error page in front of an older page.
+    pub fn covers_a_page(&self) -> bool {
+        matches!(self.phase, Phase::Failed(error) if !error.is_crash()) && self.shows_older_page()
     }
 
-    pub fn go_home(&mut self) {
+    /// Takes such an error page away and returns the address behind it. The engine may
+    /// have left only a picture of that page, so it should be loaded again.
+    pub fn dismiss_error(&mut self) -> Option<String> {
+        if !self.covers_a_page() {
+            return None;
+        }
+        self.show_committed();
+        self.committed.clone()
+    }
+
+    /// Whether the engine shows the page in the address bar, rather than still the one
+    /// before.
+    pub fn is_committed(&self) -> bool {
+        self.committed.is_some() && self.committed == self.requested
+    }
+
+    fn go_home(&mut self) {
         *self = Self { online: self.online, ..Self::default() };
     }
 
@@ -290,6 +304,14 @@ impl PageLoad {
                 if is_internal(&url) {
                     return false;
                 }
+                if let Some((refused, error)) = &self.refused
+                    && *refused == url
+                {
+                    let error = *error;
+                    self.restart(url, now);
+                    self.phase = Phase::Failed(error);
+                    return false;
+                }
                 let waiting_since = self.waiting_since;
                 let still_waiting = loading && !self.painted;
                 if !loading || self.begun {
@@ -309,16 +331,17 @@ impl PageLoad {
             }
             EngineEvent::Location { url } if !is_internal(&url) => {
                 let failed = matches!(self.phase, Phase::Failed(_));
-                if self.committed.as_ref() != Some(&url) {
+                // Without a load, the page only gave itself another address.
+                if loading && self.committed.as_ref() != Some(&url) {
                     self.title = None;
                 }
                 self.committed = Some(url.clone());
+                self.refused = None;
                 if !failed {
                     self.requested = Some(url);
                 }
             }
             EngineEvent::Title(title) => self.title = title.filter(|title| !title.is_empty()),
-            EngineEvent::CanGoBack(possible) => self.can_go_back = possible,
             // Slow phones may draw a page only after all of it has arrived.
             EngineEvent::Painted if self.begun && (loading || self.phase == Phase::Shown) => {
                 self.painted = true;
@@ -333,6 +356,11 @@ impl PageLoad {
             }
             EngineEvent::RequestFailed { reason } => self.facts.reason = Some(reason),
             EngineEvent::Security { secure } => self.facts.secure = secure,
+            EngineEvent::Refused { url, error } => {
+                self.requested = Some(url.clone());
+                self.phase = Phase::Failed(error);
+                self.refused = Some((url, error));
+            }
             EngineEvent::Download => {
                 if self.committed.is_some() {
                     self.show_committed();
@@ -459,9 +487,12 @@ impl PageLoad {
     }
 }
 
-/// Pages that the engine loads for its own purposes.
+/// Pages that the engine loads for its own purposes, or that the app wrote for it.
 fn is_internal(url: &str) -> bool {
-    url.is_empty() || url == "about:blank" || url.starts_with("about:neterror")
+    url.is_empty()
+        || url == "about:blank"
+        || url.starts_with("file:")
+        || url.starts_with("about:neterror")
 }
 
 fn is_error_status(status: u16) -> bool {
@@ -564,7 +595,7 @@ mod tests {
             page.handle(failed(B, LoadError::UnknownHost), 300);
         }
         assert_eq!(page.facts().status, None);
-        assert_eq!(page.back(), BackAction::Dismissed);
+        assert_eq!(page.dismiss_error().as_deref(), Some(A));
         let view = page.view(400);
         assert!(view.secure, "the page is as safe as it was");
         assert_eq!((view.url.as_str(), page.facts().status), (A, Some(200)));
@@ -715,7 +746,6 @@ mod tests {
     #[test]
     fn stop_and_retry() {
         let mut page = PageLoad::default();
-        assert_eq!(page.retry(0), None);
         page.request(A, 0);
         page.handle(started(A), 0);
         page.stop();
@@ -724,7 +754,7 @@ mod tests {
         page.handle(failed(A, LoadError::ConnectionLost), 20);
         assert_eq!(page.view(20).error, Some(LoadError::Stopped));
 
-        assert_eq!(page.retry(1000).as_deref(), Some(A));
+        page.request(A, 1000);
         assert!(page.view(1000).loading);
         page.handle(started(A), 1000);
         page.handle(EngineEvent::Painted, 1100);
@@ -733,29 +763,45 @@ mod tests {
     }
 
     #[test]
-    fn back_goes_step_by_step() {
+    fn an_error_can_be_taken_away_from_the_page_behind_it() {
         let mut page = showing_a();
-        page.handle(EngineEvent::CanGoBack(true), 100);
-        assert_eq!(page.back(), BackAction::EngineBack);
-
+        assert!(!page.covers_a_page());
         page.request(B, 200);
         page.handle(failed(B, LoadError::UnknownHost), 300);
         assert_eq!(page.view(300).url, B);
-        assert_eq!(page.back(), BackAction::Dismissed);
+        assert!(page.covers_a_page());
+        assert_eq!(page.dismiss_error().as_deref(), Some(A));
         assert_eq!((page.view(300).url.as_str(), page.view(300).error), (A, None));
 
-        page.handle(EngineEvent::CanGoBack(false), 400);
-        assert_eq!(page.back(), BackAction::Home);
-        assert!(page.view(400).home);
-        assert_eq!(page.back(), BackAction::LeaveApp);
-    }
-
-    #[test]
-    fn a_first_page_that_fails_leads_home() {
         let mut page = PageLoad::default();
         page.request(A, 0);
         page.handle(failed(A, LoadError::UnknownHost), 10);
-        assert_eq!(page.back(), BackAction::Home);
+        assert_eq!(page.dismiss_error(), None, "there was no page before");
+    }
+
+    #[test]
+    fn refused_pages_say_so_whatever_the_engine_reports_later() {
+        let mut page = showing_a();
+        let refused = EngineEvent::Refused { url: B.into(), error: LoadError::Blocked };
+        assert_eq!(page.handle(refused, 200).error, Some(LoadError::Blocked));
+        page.handle(started(B), 210);
+        page.handle(EngineEvent::Ended { success: false }, 220);
+        let view = page.handle(EngineEvent::Tick, 5000);
+        assert_eq!((view.error, view.url.as_str()), (Some(LoadError::Blocked), B));
+        page.request(B, 6000);
+        page.handle(started(B), 6000);
+        assert!(page.view(6000).loading, "the rules may have changed");
+    }
+
+    #[test]
+    fn documents_of_the_app_stand_for_a_page() {
+        let mut page = PageLoad::default();
+        page.show(A);
+        page.handle(started("file:///data/reader.html"), 10);
+        page.handle(location("file:///data/reader.html"), 10);
+        let view = page.handle(EngineEvent::Ended { success: true }, 20);
+        assert_eq!((view.url.as_str(), view.loading, view.home), (A, false, false));
+        assert!(page.handle(started(B), 30).loading);
     }
 
     #[test]
@@ -765,13 +811,12 @@ mod tests {
             (EngineEvent::Killed, LoadError::PageKilled),
         ] {
             let mut page = showing_a();
-            page.handle(EngineEvent::CanGoBack(true), 100);
             assert_eq!(page.handle(event, 200).error, Some(error));
             assert!(error.is_crash());
-            assert_eq!(page.retry(300).as_deref(), Some(A));
+            page.request(A, 300);
             assert!(page.view(300).loading);
             page.handle(EngineEvent::Crashed, 400);
-            assert_eq!(page.back(), BackAction::Home, "there is no page to go back to");
+            assert!(!page.covers_a_page(), "there is no page to go back to");
         }
     }
 

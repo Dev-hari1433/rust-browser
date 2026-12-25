@@ -29,7 +29,7 @@ pub use downloads::{
 pub use events::{BrowserEvent, EventBus};
 pub use external::{ExternalLink, Navigation, classify};
 pub use history::{HistoryEntry, NavigationHistory};
-pub use load::{BackAction, EngineEvent, LoadError, LoadFacts, PageLoad, PageView};
+pub use load::{EngineEvent, LoadError, LoadFacts, PageLoad, PageView};
 pub use omnibox::{OmniboxError, resolve_input};
 pub use persist::write_atomically;
 pub use report::{AppFacts, NetworkFacts, error_report};
