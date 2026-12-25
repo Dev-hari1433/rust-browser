@@ -6,10 +6,12 @@ import android.system.Os
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import dev.rustbrowser.device.Crashes
 import dev.rustbrowser.device.DeviceServices
 import dev.rustbrowser.device.Downloads
 import dev.rustbrowser.device.Uploads
 import dev.rustbrowser.engine.BrowserEngine
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +26,8 @@ class BrowserApplication : Application() {
         private set
     lateinit var downloads: Downloads
         private set
+    lateinit var crashes: Crashes
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -31,9 +35,12 @@ class BrowserApplication : Application() {
         // happen before the native library starts any threads.
         Os.setenv("TMPDIR", cacheDir.path, true)
 
-        engine = BrowserEngine(filesDir)
+        val directory = File(filesDir, "browser")
+        crashes = Crashes(this, directory).apply { watch() }
+        engine = BrowserEngine(directory)
         device = DeviceServices(this, engine).apply { start(scope) }
         downloads = Downloads(this, engine, scope).apply { start() }
+        scope.launch(Dispatchers.IO) { crashes.collect() }
         scope.launch(Dispatchers.IO) { Uploads.clear(this@BrowserApplication) }
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {

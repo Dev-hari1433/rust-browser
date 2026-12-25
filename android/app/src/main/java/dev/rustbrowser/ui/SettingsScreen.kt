@@ -1,17 +1,23 @@
 package dev.rustbrowser.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -24,36 +30,31 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.clickable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.rustbrowser.R
+import dev.rustbrowser.device.ExternalApps
 import dev.rustbrowser.engine.BrowserEngine
-import dev.rustbrowser.ffi.BrowserState
+import dev.rustbrowser.ffi.ClearOptions
 import dev.rustbrowser.ffi.DohMode
-import dev.rustbrowser.ffi.Performance
+import dev.rustbrowser.ffi.SearchEngine
 import dev.rustbrowser.ffi.Settings
 import dev.rustbrowser.ffi.SitePermission
 import dev.rustbrowser.ffi.Theme
 import dev.rustbrowser.ffi.ToolbarPosition
-import kotlinx.coroutines.delay
 
-private val SEARCH_ENGINES = listOf(
-    "DuckDuckGo" to "https://duckduckgo.com/html/?q={query}",
-    "Startpage" to "https://www.startpage.com/do/search?q={query}",
-    "Mojeek" to "https://www.mojeek.com/search?q={query}",
-    "Brave" to "https://search.brave.com/search?q={query}",
-    "Google" to "https://www.google.com/search?q={query}",
-)
+/** The address of the start page. Rust knows it by this name. */
+private const val START = "about:home"
 
 /** Shows and changes `config.json`. */
 @Composable
-fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onStatus: () -> Unit) {
+fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onShow: (Screen) -> Unit, onClearData: () -> Unit) {
+    val context = LocalContext.current
     val current by engine.settings.collectOnMainThread()
-    var clearing by remember { mutableStateOf(false) }
     val updating = stringResource(R.string.updating_filters)
     val updated = stringResource(R.string.filters_updated)
     // Reads the settings again, so that two quick changes cannot undo each other.
@@ -79,22 +80,39 @@ fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onStatus: () -> Un
                     Theme.AMOLED to stringResource(R.string.theme_amoled),
                 ),
             ) { change { copy(theme = it) } }
-            TextItem(R.string.homepage, settings.homepage) { change { copy(homepage = it) } }
-            val engines = SEARCH_ENGINES +
-                listOf(settings.searchName to settings.searchTemplate).filter { it !in SEARCH_ENGINES }
-            ChoiceItem(
-                R.string.search_engine, settings.searchName to settings.searchTemplate,
-                engines.map { it to it.first },
-            ) { (name, template) -> change { copy(searchName = name, searchTemplate = template) } }
+            SwitchItem(
+                stringResource(R.string.force_dark), settings.forceDark, { change { copy(forceDark = it) } },
+                details = stringResource(R.string.force_dark_details),
+            )
+            val ownHome = settings.homepage != START
+            SwitchItem(
+                stringResource(R.string.own_homepage), ownHome,
+                { change { copy(homepage = if (it) DEFAULT_OWN_HOMEPAGE else START) } },
+                details = stringResource(R.string.own_homepage_details),
+            )
+            if (ownHome) TextItem(R.string.homepage, settings.homepage) { change { copy(homepage = it) } }
+            SheetItem(stringResource(R.string.default_browser)) { ExternalApps.chooseDefaultBrowser(context) }
+
+            Section(R.string.search)
+            LinkItem(R.string.search_engine, settings.searchName) { onShow(Screen.SEARCH_ENGINES) }
+            SwitchItem(
+                stringResource(R.string.search_suggestions), settings.searchSuggestions,
+                { change { copy(searchSuggestions = it) } },
+                details = stringResource(R.string.search_suggestions_details),
+            )
 
             Section(R.string.privacy)
             SwitchItem(stringResource(R.string.block_ads), settings.blockAds, { change { copy(blockAds = it) } })
+            SwitchItem(
+                stringResource(R.string.block_annoyances), settings.blockAnnoyances,
+                { change { copy(blockAnnoyances = it) } }, enabled = settings.blockAds,
+            )
+            SwitchItem(
+                stringResource(R.string.strip_tracking), settings.stripTracking, { change { copy(stripTracking = it) } },
+                details = stringResource(R.string.strip_tracking_details),
+            )
             SheetItem(stringResource(R.string.update_filters)) {
-                engine.showMessage(updating)
-                engine.change {
-                    updateFilters()
-                    engine.showMessage(updated)
-                }
+                engine.updateBlockLists(updating, updated)
             }
             SwitchItem(
                 stringResource(R.string.https_only), settings.httpsOnly, { change { copy(httpsOnly = it) } },
@@ -117,7 +135,7 @@ fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onStatus: () -> Un
                 TextItem(R.string.dns_server, settings.dohEndpoint) { change { copy(dohEndpoint = it) } }
             }
             SwitchItem(stringResource(R.string.save_history), settings.saveHistory, { change { copy(saveHistory = it) } })
-            SheetItem(stringResource(R.string.clear_browsing_data)) { clearing = true }
+            SheetItem(stringResource(R.string.clear_browsing_data), onClearData)
 
             Section(R.string.tabs)
             SwitchItem(
@@ -130,15 +148,162 @@ fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onStatus: () -> Un
             ) { change { copy(maxLiveTabs = it) } }
 
             SitePermissions(engine)
+            Section(R.string.advanced)
+            LinkItem(R.string.user_content, stringResource(R.string.user_content_details)) { onShow(Screen.USER_CONTENT) }
+            SwitchItem(
+                stringResource(R.string.developer_tools), settings.developerTools,
+                { change { copy(developerTools = it, diagnosticServer = it && diagnosticServer) } },
+                details = stringResource(R.string.developer_tools_details),
+            )
+            if (settings.developerTools) {
+                LinkItem(R.string.inspector, null) { onShow(Screen.INSPECTOR) }
+                val address = stored(engine, null as String?) { diagnosticsAddress() }
+                SwitchItem(
+                    stringResource(R.string.diagnostic_server), settings.diagnosticServer,
+                    { on -> address.change { updateSettings(settings().copy(diagnosticServer = on)) } },
+                    details = address.value ?: stringResource(R.string.diagnostic_server_details),
+                )
+            }
+
             Section(R.string.about)
-            SheetItem(stringResource(R.string.status), onStatus)
+            LinkItem(R.string.performance, "about:perf") { onShow(Screen.PERFORMANCE) }
+            LinkItem(R.string.adblock, "about:adblock") { onShow(Screen.ADBLOCK) }
+            LinkItem(R.string.crash_reports, null) { onShow(Screen.CRASH_REPORTS) }
+            LinkItem(R.string.version, "about:version") { onShow(Screen.ABOUT) }
         }
     }
-    if (clearing) {
-        ConfirmDialog(stringResource(R.string.clear_question), R.string.clear, { clearing = false }) {
-            engine.send { clearBrowsingData() }
+}
+
+/** Downloads the lists, and says how that went. */
+fun BrowserEngine.updateBlockLists(updating: String, updated: String) {
+    showMessage(updating)
+    change {
+        updateFilters()
+        showMessage(updated)
+    }
+}
+
+/** Offered first when the user wants an own page, and then changed to it. */
+private const val DEFAULT_OWN_HOMEPAGE = "https://servo.org/"
+
+@Composable
+fun LinkItem(@StringRes title: Int, details: String?, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(stringResource(title)) },
+        supportingContent = details?.let { { Text(it) } },
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
+    )
+}
+
+// --- Search engines ---
+
+@Composable
+fun SearchEnginesScreen(engine: BrowserEngine, onBack: () -> Unit) {
+    val settings by engine.settings.collectOnMainThread()
+    val engines = stored(engine, emptyList<SearchEngine>()) { searchEngines() }
+    var adding by remember { mutableStateOf(false) }
+    FullScreen(stringResource(R.string.search_engine), onBack, actions = {
+        ActionButton(Icons.Default.Add, R.string.add_search_engine, { adding = true })
+    }) {
+        LazyColumn {
+            items(engines.value, key = { it.name }) { known ->
+                val isDefault = known.name == settings?.searchName
+                ListItem(
+                    headlineContent = { Text(known.name) },
+                    supportingContent = if (known.builtIn) null else ({ Text(known.template) }),
+                    leadingContent = { LetterIcon(known.name, 32.dp) },
+                    trailingContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!known.builtIn) {
+                                ActionButton(Icons.Default.Delete, R.string.delete, {
+                                    engines.change { removeSearchEngine(known.name) }
+                                })
+                            }
+                            RadioButton(isDefault, null)
+                        }
+                    },
+                    modifier = Modifier.selectable(isDefault, role = Role.RadioButton) {
+                        engines.change {
+                            updateSettings(settings().copy(searchName = known.name, searchTemplate = known.template))
+                        }
+                    },
+                )
+            }
         }
     }
+    if (adding) {
+        SearchEngineDialog(onDismiss = { adding = false }) { name, template, onFailure ->
+            engines.change(onFailure, onDone = { adding = false }) { addSearchEngine(name, template) }
+        }
+    }
+}
+
+@Composable
+private fun SearchEngineDialog(onDismiss: () -> Unit, onSave: (String, String, onFailure: (String) -> Unit) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var template by remember { mutableStateOf("") }
+    var problem by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.add_search_engine)) },
+        text = {
+            Column {
+                NameField(name) { name = it }
+                AddressTextField(template, problem, R.string.search_template) { template = it }
+                Text(stringResource(R.string.search_template_help), style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                { onSave(name.trim(), template.trim()) { problem = it } },
+                enabled = name.isNotBlank() && template.isNotBlank(),
+            ) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+// --- Deleting data ---
+
+/** The engine says when everything is gone. */
+@Composable
+fun ClearDataDialog(engine: BrowserEngine, onDismiss: () -> Unit) {
+    var options by remember {
+        mutableStateOf(ClearOptions(history = true, siteData = true, cache = true, downloads = false, savedPages = false))
+    }
+
+    @Composable
+    fun Choice(@StringRes label: Int, checked: Boolean, change: ClearOptions.(Boolean) -> ClearOptions) = Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(checked, role = Role.Checkbox) { options = options.change(it) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked, null)
+        Text(stringResource(label), Modifier.padding(start = 12.dp))
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.clear_browsing_data)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Choice(R.string.clear_history_choice, options.history) { copy(history = it) }
+                Choice(R.string.clear_sites_choice, options.siteData) { copy(siteData = it) }
+                Choice(R.string.clear_cache_choice, options.cache) { copy(cache = it) }
+                Choice(R.string.clear_downloads_choice, options.downloads) { copy(downloads = it) }
+                Choice(R.string.clear_saved_choice, options.savedPages) { copy(savedPages = it) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                {
+                    onDismiss()
+                    engine.send { clearData(options) }
+                },
+                enabled = options.run { history || siteData || cache || downloads || savedPages },
+            ) { Text(stringResource(R.string.clear)) }
+        },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
 }
 
 @Composable
@@ -165,7 +330,7 @@ private fun SitePermissions(engine: BrowserEngine) {
 }
 
 @Composable
-private fun Section(@StringRes title: Int) {
+fun Section(@StringRes title: Int) {
     Text(
         stringResource(title),
         Modifier.padding(start = 16.dp, top = 20.dp, bottom = 4.dp),
@@ -229,39 +394,4 @@ private fun TextItem(@StringRes title: Int, value: String, onChange: (String) ->
             dismissButton = { TextButton({ draft = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
-}
-
-// --- Status ---
-
-/** Live figures, to judge speed and memory on a real phone. Also logged as `RustBrowser`. */
-@Composable
-fun StatusScreen(engine: BrowserEngine, state: BrowserState, onBack: () -> Unit) {
-    var figures by remember { mutableStateOf<Performance?>(null) }
-    LaunchedEffect(engine) {
-        while (true) {
-            figures = engine.query { performance() }
-            delay(1_000)
-        }
-    }
-    FullScreen(stringResource(R.string.status), onBack) {
-        val performance = figures ?: return@FullScreen
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            Figure(R.string.status_startup, performance.startupMillis?.let { "$it ms" } ?: "–")
-            Figure(R.string.status_frames, "${performance.frames}")
-            Figure(R.string.status_slow_frames, "${performance.slowFrames}")
-            Figure(R.string.status_median_frame, millis(performance.medianFrameMicros))
-            Figure(R.string.status_p95_frame, millis(performance.p95FrameMicros))
-            Figure(R.string.status_refresh, millis(performance.refreshPeriodMicros))
-            Figure(R.string.status_memory, "${performance.residentMegabytes} MB")
-            Figure(R.string.status_live_tabs, "${state.tabs.count { !it.hibernated }} / ${state.tabs.size}")
-            Figure(R.string.status_blocked, "${state.blockedRequests}")
-        }
-    }
-}
-
-private fun millis(micros: UInt) = "%.1f ms".format(micros.toInt() / 1000f)
-
-@Composable
-private fun Figure(@StringRes label: Int, value: String) {
-    ListItem(headlineContent = { Text(stringResource(label)) }, trailingContent = { Text(value) })
 }

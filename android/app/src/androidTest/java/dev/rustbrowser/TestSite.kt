@@ -37,10 +37,10 @@ class TestSite(
 
         hits.getOrPut(path) { AtomicInteger() }.incrementAndGet()
         val file = files[path]
-        val page = pages[path]
+        val page = pages[path] ?: pages[path.substringBefore('?')]
         val body = file ?: (page ?: "not found").toByteArray()
         val type = if (file == null) {
-            "text/html; charset=utf-8"
+            if (path.endsWith(".css")) "text/css" else "text/html; charset=utf-8"
         } else {
             "application/octet-stream\r\nContent-Disposition: attachment; filename=\"${path.substringAfterLast('/')}\""
         }

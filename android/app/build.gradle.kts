@@ -19,6 +19,13 @@ require(rustAbis.isNotEmpty() && rustTargets.keys.containsAll(rustAbis)) {
     "rustAbis must be a comma-separated subset of ${rustTargets.keys}"
 }
 
+/**
+ * How to sign a release. Never in a file of this repository: pass them as Gradle
+ * properties (`~/.gradle/gradle.properties`) or environment variables of the same name.
+ */
+fun secret(name: String): String? =
+    providers.gradleProperty(name).orElse(providers.environmentVariable(name)).orNull?.takeIf(String::isNotBlank)
+
 android {
     namespace = "dev.rustbrowser"
     compileSdk = 35
@@ -28,15 +35,29 @@ android {
         applicationId = "dev.rustbrowser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += rustAbis }
+    }
+
+    signingConfigs {
+        secret("RELEASE_STORE_FILE")?.let { store ->
+            create("release") {
+                storeFile = file(store)
+                storePassword = secret("RELEASE_STORE_PASSWORD")
+                keyAlias = secret("RELEASE_KEY_ALIAS")
+                keyPassword = secret("RELEASE_KEY_PASSWORD") ?: storePassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
+            // Without a key, the build still works, and its files end in "-unsigned".
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -71,6 +92,7 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.customview)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.lifecycle.runtime.compose)

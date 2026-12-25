@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +57,7 @@ import dev.rustbrowser.ffi.BrowserException
 import dev.rustbrowser.ffi.DownloadInfo
 import dev.rustbrowser.ffi.DownloadState
 import dev.rustbrowser.ffi.HistoryItem
+import dev.rustbrowser.ffi.SavedPage
 import kotlinx.coroutines.launch
 
 // --- Bookmarks ---
@@ -145,7 +147,12 @@ fun BookmarksScreen(engine: BrowserEngine, onBack: () -> Unit, onOpen: (String) 
 }
 
 @Composable
-private fun BookmarkDialog(bookmark: Bookmark, onDismiss: () -> Unit, onSave: (Bookmark) -> Unit) {
+fun BookmarkDialog(
+    bookmark: Bookmark,
+    onDismiss: () -> Unit,
+    onDelete: (() -> Unit)? = null,
+    onSave: (Bookmark) -> Unit,
+) {
     var title by remember { mutableStateOf(bookmark.title) }
     var url by remember { mutableStateOf(bookmark.url) }
     var tags by remember { mutableStateOf(bookmark.tags.joinToString()) }
@@ -170,7 +177,15 @@ private fun BookmarkDialog(bookmark: Bookmark, onDismiss: () -> Unit, onSave: (B
                 enabled = title.isNotBlank() && url?.isBlank() != true,
             ) { Text(stringResource(R.string.save)) }
         },
-        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = {
+            if (onDelete != null) {
+                TextButton({
+                    onDismiss()
+                    onDelete()
+                }) { Text(stringResource(R.string.delete)) }
+            }
+            TextButton(onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
     )
 }
 
@@ -228,6 +243,54 @@ fun HistoryScreen(engine: BrowserEngine, onBack: () -> Unit, onOpen: (String) ->
 }
 
 private const val PAGE = 100u
+
+// --- Pages saved for reading offline ---
+
+@Composable
+fun SavedPagesScreen(engine: BrowserEngine, onBack: () -> Unit, onOpened: () -> Unit) {
+    val context = LocalContext.current
+    val pages = stored(engine, emptyList<SavedPage>()) { savedPages() }
+    var confirming by remember { mutableStateOf(false) }
+    fun size(bytes: ULong) = Formatter.formatShortFileSize(context, bytes.toLong())
+    FullScreen(stringResource(R.string.saved_pages), onBack, actions = {
+        if (pages.value.isNotEmpty()) ActionButton(Icons.Default.Delete, R.string.delete_all, { confirming = true })
+    }) {
+        if (pages.value.isEmpty()) {
+            EmptyNotice(stringResource(R.string.no_saved_pages))
+        } else {
+            val total = pages.value.sumOf { it.bytes }
+            Text(
+                pluralStringResource(R.plurals.saved_pages_size, pages.value.size, pages.value.size, size(total)),
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+        LazyColumn {
+            items(pages.value, key = { it.id }) { page ->
+                ListItem(
+                    headlineContent = { Text(page.title.ifBlank { page.url }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = {
+                        val time = DateUtils.getRelativeTimeSpanString(page.savedAtMillis)
+                        Text("${size(page.bytes)} · $time · ${page.url}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    leadingContent = { Icon(painterResource(R.drawable.ic_save), null) },
+                    trailingContent = {
+                        ActionButton(Icons.Default.Delete, R.string.delete, { pages.change { deleteSavedPage(page.id) } })
+                    },
+                    modifier = Modifier.clickable {
+                        engine.send { openSavedPage(page.id) }
+                        onOpened()
+                    },
+                )
+            }
+        }
+    }
+    if (confirming) {
+        ConfirmDialog(stringResource(R.string.delete_saved_pages_question), R.string.delete_all, { confirming = false }) {
+            val all = pages.value
+            pages.change { all.forEach { deleteSavedPage(it.id) } }
+        }
+    }
+}
 
 // --- Downloads ---
 

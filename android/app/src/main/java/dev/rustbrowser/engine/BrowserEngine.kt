@@ -12,6 +12,7 @@ import dev.rustbrowser.ffi.BrowserListener
 import dev.rustbrowser.ffi.BrowserOptions
 import dev.rustbrowser.ffi.BrowserState
 import dev.rustbrowser.ffi.DownloadInfo
+import dev.rustbrowser.ffi.InternalPage
 import dev.rustbrowser.ffi.Key
 import dev.rustbrowser.ffi.Prompt
 import dev.rustbrowser.ffi.PromptAnswer
@@ -60,14 +61,17 @@ sealed interface DeviceRequest {
  * After that, such a call only puts a message in a queue.
  */
 @MainThread
-class BrowserEngine(private val dataDir: File) {
+class BrowserEngine(private val directory: File) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val waiting = ArrayDeque<(Browser) -> Unit>()
     private var browser: Browser? = null
     private val started = CompletableDeferred<Browser>()
 
     private val _state = MutableStateFlow(
-        BrowserState(activeTab = null, tabs = emptyList(), canUndoClose = false, blockedRequests = 0uL, find = null),
+        BrowserState(
+            activeTab = null, tabs = emptyList(), canUndoClose = false,
+            blockedRequests = 0uL, blockedTotal = 0uL, savedBytes = 0uL, find = null,
+        ),
     )
     val state: StateFlow<BrowserState> = _state.asStateFlow()
 
@@ -99,6 +103,10 @@ class BrowserEngine(private val dataDir: File) {
     private val _pageAtTop = MutableSharedFlow<Boolean>(extraBufferCapacity = 8)
     /** For every finger put down: whether it can pull to refresh. */
     val pageAtTop: SharedFlow<Boolean> = _pageAtTop.asSharedFlow()
+
+    private val _internalPages = Channel<InternalPage>(Channel.UNLIMITED)
+    /** Pages of the app itself that were asked for by address, such as `about:perf`. */
+    val internalPages: Flow<InternalPage> = _internalPages.receiveAsFlow()
 
     private val _deviceRequests = Channel<DeviceRequest>(Channel.UNLIMITED)
     val deviceRequests: Flow<DeviceRequest> = _deviceRequests.receiveAsFlow()
@@ -152,6 +160,10 @@ class BrowserEngine(private val dataDir: File) {
             _accessibleNodes.value = nodes
         }
 
+        override fun onInternalPage(page: InternalPage) {
+            _internalPages.trySend(page)
+        }
+
         private fun request(request: DeviceRequest) {
             _deviceRequests.trySend(request)
         }
@@ -162,7 +174,7 @@ class BrowserEngine(private val dataDir: File) {
             val browser = try {
                 withContext(Dispatchers.IO) {
                     val sinceLaunch = SystemClock.uptimeMillis() - Process.getStartUptimeMillis()
-                    val options = BrowserOptions(File(dataDir, "browser").path, sinceLaunch.toUInt())
+                    val options = BrowserOptions(directory.path, sinceLaunch.toUInt())
                     Browser(options, listener).also { _settings.value = it.settings() }
                 }
             } catch (error: BrowserException) {

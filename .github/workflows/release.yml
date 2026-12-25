@@ -1,0 +1,41 @@
+# Runs everything android.yml checks, signs the result if the repository has a key, and
+# drafts a release for a tag. See RELEASE_CHECKLIST.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      native_run:
+        description: ID of a run whose native libraries to use, when no Rust code changed since
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/android.yml
+    with:
+      sign: true
+      native_run: ${{ inputs.native_run }}
+    secrets: inherit
+
+  draft:
+    name: Draft the release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release
+          path: release
+      # A person reads it, tries the APK on a phone, and publishes it.
+      - run: gh release create "$GITHUB_REF_NAME" release/* --draft --title "$GITHUB_REF_NAME" --notes-file release/sizes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

@@ -17,6 +17,28 @@ on:
         description: How often to run the emulator tests, to find failures that depend on luck
         default: "1"
 
+  # From release.yml, which also signs.
+  workflow_call:
+    inputs:
+      native_run:
+        type: string
+      print_screenshots:
+        type: boolean
+      rounds:
+        type: string
+        default: "1"
+      sign:
+        type: boolean
+    secrets:
+      RELEASE_KEYSTORE:
+        required: false
+      RELEASE_STORE_PASSWORD:
+        required: false
+      RELEASE_KEY_ALIAS:
+        required: false
+      RELEASE_KEY_PASSWORD:
+        required: false
+
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
@@ -35,12 +57,33 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      # The other crates need a full Servo build; see README.md for running them.
-      - run: cargo clippy -p browser-core -p browser-net -p browser-storage -p browser-reader --all-targets --locked -- -D warnings
-      - run: cargo test -p browser-core -p browser-net -p browser-storage -p browser-reader --locked
+      # The crates without Servo first, because they take a minute instead of an hour.
+      - run: cargo clippy $LIGHT --all-targets --locked -- -D warnings
+      - run: cargo test $LIGHT --locked
+    env:
+      LIGHT: -p browser-core -p browser-net -p browser-storage -p browser-reader -p browser-ext
+
+  workspace:
+    name: Rust checks with Servo
+    if: ${{ !inputs.native_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+      - name: Install what Servo draws with
+        run: |
+          sudo apt-get update > /dev/null
+          sudo apt-get install -y libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libegl-dev libclang-dev > /dev/null
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
 
   native:
     name: Native library (${{ matrix.abi }})
@@ -52,20 +95,23 @@ jobs:
       matrix:
         abi: [x86_64, arm64-v8a]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
+          # Optimising Servo's largest crate as a whole takes more memory than small runners have.
+          sudo fallocate -l 8G /mnt/more-swap && sudo chmod 600 /mnt/more-swap
+          sudo mkswap /mnt/more-swap && sudo swapon /mnt/more-swap
+          df -h / && free -h
       - name: Install the NDK
         run: |
           set +o pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.abi }}
@@ -77,7 +123,7 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon -PrustAbis=${{ matrix.abi }} :app:cargoNdkBuild
       - run: ls -lhR android/app/build/rust/jniLibs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: jniLibs-${{ matrix.abi }}
           path: android/app/build/rust/jniLibs
@@ -86,21 +132,21 @@ jobs:
 
   apk:
     name: APK
-    needs: native
-    if: ${{ !cancelled() && needs.native.result != 'failure' }}
+    needs: [rust, native]
+    if: ${{ !cancelled() && needs.rust.result == 'success' && needs.native.result != 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - uses: Swatinem/rust-cache@v2
         with:
           key: bindings
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           pattern: jniLibs-*
           path: jniLibs
@@ -112,27 +158,62 @@ jobs:
         run: >
           ./gradlew --no-daemon -PprebuiltJniLibs="$GITHUB_WORKSPACE/jniLibs"
           assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
-      - name: Build the APK for a phone
+      - name: Unpack the key
+        if: ${{ inputs.sign }}
+        env:
+          KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.jks"
+            echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "There is no key in the repository's secrets, so the release stays unsigned."
+          fi
+      - name: Build the release
         working-directory: android
+        env:
+          RELEASE_STORE_PASSWORD: ${{ inputs.sign && secrets.RELEASE_STORE_PASSWORD || '' }}
+          RELEASE_KEY_ALIAS: ${{ inputs.sign && secrets.RELEASE_KEY_ALIAS || '' }}
+          RELEASE_KEY_PASSWORD: ${{ inputs.sign && secrets.RELEASE_KEY_PASSWORD || '' }}
         run: >
           ./gradlew --no-daemon -PprebuiltJniLibs="$GITHUB_WORKSPACE/jniLibs"
-          -PrustAbis=arm64-v8a assemblePhone
-      - run: ls -lh android/app/build/outputs/apk/debug android/app/build/outputs/apk/phone
-      - uses: actions/upload-artifact@v4
+          assembleRelease bundleRelease
+      - name: Remove the key
+        if: ${{ always() && inputs.sign }}
+        run: rm -f "$RUNNER_TEMP/release.jks"
+      # The same code as the release, but signed with a debug key so that it can be
+      # installed: for a phone, and for the smoke test on the emulator.
+      - name: Build the APKs for a phone and for the smoke test
+        working-directory: android
+        run: |
+          for abi in x86_64 arm64-v8a; do
+            ./gradlew --no-daemon -PprebuiltJniLibs="$GITHUB_WORKSPACE/jniLibs" -PrustAbis=$abi assemblePhone
+            cp app/build/outputs/apk/phone/app-phone.apk "app/build/outputs/apk/app-phone-$abi.apk"
+          done
+      - name: Check and measure the release
+        run: bash .github/check-release.sh android/app/build/outputs release
+      - uses: actions/upload-artifact@v6
         with:
-          name: phone-apk
-          path: android/app/build/outputs/apk/phone/app-phone.apk
+          name: release
+          path: release
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
+        with:
+          name: phone-apk
+          path: android/app/build/outputs/apk/app-phone-arm64-v8a.apk
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
         with:
           name: apk
           path: |
             android/app/build/outputs/apk/debug/app-debug.apk
             android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            android/app/build/outputs/apk/app-phone-x86_64.apk
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: gradle-reports
@@ -144,17 +225,17 @@ jobs:
     needs: apk
     if: ${{ !cancelled() && needs.apk.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         # The oldest supported version and a recent one.
         api: [26, 34]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           sparse-checkout: .github
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: apk
           path: apk
@@ -181,7 +262,7 @@ jobs:
           for file in results/screenshots/*.png; do
             echo "SHOT $(basename "$file") $(convert "$file" -resize 360x -quality 60 jpg:- | base64 -w0)"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: emulator-${{ matrix.api }}

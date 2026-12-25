@@ -1,5 +1,7 @@
 package dev.rustbrowser
 
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Handler
@@ -7,12 +9,14 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -26,7 +30,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.rustbrowser.engine.BrowserSurfaceView
 import dev.rustbrowser.ffi.Browser
 import dev.rustbrowser.ffi.LoadState
+import dev.rustbrowser.ffi.Settings
 import dev.rustbrowser.ui.ADDRESS_BAR
+import dev.rustbrowser.ui.MENU
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -57,6 +63,9 @@ abstract class AppTest {
             shell("pm grant ${compose.activity.packageName} android.permission.$permission")
         }
         waitUntil("the engine runs") { engine.settings.value != null && tab != null }
+        // The tests begin with a new installation, so the first one finds the defaults.
+        val settings = defaults ?: checkNotNull(engine.settings.value).also { defaults = it }
+        query { updateSettings(settings) }
         query { newTab(false) }
         waitUntil("there is a new tab") { tab?.url == null && tab?.private == false }
         val current = tab?.id
@@ -102,9 +111,48 @@ abstract class AppTest {
     /** Opens the menu and chooses something in it. */
     protected fun menu(label: Int) {
         button(R.string.menu).performClick()
-        waitUntil("the menu is open") { isShown(string(R.string.settings)) }
-        node(hasText(string(label))).performScrollTo().performClick()
+        node(hasText(string(label)) and hasAnyAncestor(hasTestTag(MENU))).performScrollTo().performClick()
         compose.waitForIdle()
+    }
+
+    /** For things that may be further down on the screen. */
+    protected fun find(text: String) = node(hasText(text)).performScrollTo().performClick()
+
+    protected fun find(label: Int) = find(string(label))
+
+    protected fun showSettings() {
+        menu(R.string.settings)
+        waitUntil("the settings are shown") { isShown(string(R.string.appearance)) }
+    }
+
+    protected fun openPath(path: String) = open(site.url(path))
+
+    protected fun visit(path: String, title: String) {
+        openPath(path)
+        waitForPage(title)
+    }
+
+    protected fun pressBack() {
+        // The real key, because it also has to reach menus, which are windows of their own.
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitForIdle()
+    }
+
+    protected fun cornerColor() = capture()?.getPixel(5, 5) ?: Color.BLACK
+
+    protected fun press(millis: Long) = gesture(listOf(0.5f, 0.5f), stepMs = millis)
+
+    /** Counts the requests to other apps while [action] runs, without leaving this one. */
+    protected fun countChoosers(action: () -> Unit): Int {
+        val monitor = instrumentation.addMonitor(IntentFilter(Intent.ACTION_CHOOSER), null, true)
+        try {
+            action()
+            val deadline = SystemClock.elapsedRealtime() + 5_000
+            while (monitor.hits == 0 && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50)
+            return monitor.hits
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
     }
 
     protected fun <T> query(block: Browser.() -> T): T = runBlocking { engine.query(block) }
@@ -229,6 +277,7 @@ abstract class AppTest {
     }
 
     protected companion object {
+        private var defaults: Settings? = null
         const val TIMEOUT_MS = 60_000L
     }
 }

@@ -45,6 +45,28 @@ fun BrowserTheme(theme: Theme, content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = if (theme == Theme.AMOLED) colors.onBlack() else colors, content = content)
 }
 
+/** Makes private tabs look different at first sight, whatever the theme. */
+@Composable
+fun PrivateColors(private: Boolean, content: @Composable () -> Unit) =
+    MaterialTheme(if (private) PRIVATE_COLORS else MaterialTheme.colorScheme, content = content)
+
+private val PRIVATE_COLORS = darkColorScheme(
+    primary = Color(0xFFD0BCFF),
+    onPrimary = Color(0xFF381E72),
+    background = Color(0xFF1B1429),
+    onBackground = Color(0xFFEAE0F5),
+    surface = Color(0xFF1B1429),
+    onSurface = Color(0xFFEAE0F5),
+    surfaceContainer = Color(0xFF2A2040),
+    surfaceContainerHigh = Color(0xFF35294F),
+    surfaceContainerHighest = Color(0xFF40325E),
+    secondaryContainer = Color(0xFF4F3F75),
+    onSecondaryContainer = Color(0xFFEAE0F5),
+    onSurfaceVariant = Color(0xFFCDC2DC),
+    outline = Color(0xFF9A8DB0),
+    outlineVariant = Color(0xFF4F4466),
+)
+
 /** Black pixels are switched off on an OLED screen. */
 private fun ColorScheme.onBlack() = copy(
     background = Color.Black,

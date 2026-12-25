@@ -24,5 +24,7 @@ for ((round = 1; round <= rounds; round++)); do
 done
 
 adb logcat -d > results/logcat.txt
+echo "The minified app"
+python3 .github/smoke-test.py "$(find apk -name 'app-phone-x86_64.apk')" 2>&1 | tee results/smoke.txt || failed=1
 grep -E 'RustBrowser|libc  |DEBUG  |AndroidRuntime' results/logcat.txt | tail -n 200 || true
 exit "$failed"

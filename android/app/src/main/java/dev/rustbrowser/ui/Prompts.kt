@@ -304,16 +304,18 @@ private fun ContextMenu(engine: BrowserEngine, prompt: Prompt, kind: PromptKind.
         kind.link?.let { link ->
             val isWeb = link.startsWith("http:") || link.startsWith("https:")
             if (isWeb) {
-                Item(R.string.open_in_new_tab) { engine.send { openInTab(link, prompt.private, true) } }
+                Item(R.string.open_in_new_tab) { engine.send { openLink(link, background = true) } }
                 if (!prompt.private) Item(R.string.open_in_private_tab) { engine.send { openInTab(link, true, false) } }
             }
             Item(R.string.copy_link) { device.copy(link) }
             Item(R.string.share_link) { ExternalApps.share(context, link) }
+            // For videos in particular, which Servo cannot play on Android.
+            if (isWeb) Item(R.string.open_in_other_app) { ExternalApps.openPage(context, link) }
             if (isWeb) Item(R.string.download_link) { engine.send { startDownload(link) } }
         }
         kind.image?.let { image ->
             if (image.startsWith("http:") || image.startsWith("https:")) {
-                Item(R.string.open_image) { engine.send { openInTab(image, prompt.private, true) } }
+                Item(R.string.open_image) { engine.send { openLink(image, background = true) } }
                 Item(R.string.download_image) { engine.send { startDownload(image) } }
             }
         }

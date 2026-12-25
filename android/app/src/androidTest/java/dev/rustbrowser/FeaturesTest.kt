@@ -3,7 +3,6 @@ package dev.rustbrowser
 import android.graphics.Color
 import android.net.Uri
 import android.os.SystemClock
-import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
@@ -21,6 +20,7 @@ import dev.rustbrowser.ffi.Theme
 import dev.rustbrowser.ffi.ToolbarPosition
 import dev.rustbrowser.ui.ADDRESS_BAR
 import dev.rustbrowser.ui.FIND_FIELD
+import dev.rustbrowser.ui.NAME_FIELD
 import dev.rustbrowser.ui.PROMPT_FIELD
 import dev.rustbrowser.ui.TABS_BUTTON
 import dev.rustbrowser.ui.tabTag
@@ -184,12 +184,18 @@ class FeaturesTest : AppTest() {
         click("Lighthouses of the north")
         waitForPage("Lighthouses of the north")
 
-        button(R.string.menu).performClick()
-        button(R.string.add_bookmark).performClick()
+        menu(R.string.add_bookmark)
         waitUntil("the page is bookmarked") { tab?.bookmarked == true }
         menu(R.string.bookmarks)
         waitUntil("the bookmark is listed") { isShown("Lighthouses of the north") }
         screenshot("bookmarks")
+        pressBack()
+        menu(R.string.edit_bookmark)
+        tagged(NAME_FIELD).performTextReplacement("Lights")
+        click(R.string.save)
+        waitUntil("the name changed") { query { bookmarkOf(site.url("/lighthouse")) }?.title == "Lights" }
+        menu(R.string.bookmarks)
+        waitUntil("the new name is listed") { isShown("Lights") }
         button(R.string.delete).performClick()
         waitUntil("the bookmark is gone") { isShown(string(R.string.no_bookmarks)) }
         pressBack()
@@ -346,10 +352,8 @@ class FeaturesTest : AppTest() {
 
     /** A test that fails halfway must not change the outcome of the next one. */
     @After
-    fun restoreChoices() {
-        query { updateSettings(settings().copy(toolbarPosition = ToolbarPosition.BOTTOM, theme = Theme.SYSTEM)) }
-        waitUntil("the settings are as before") { engine.settings.value?.theme == Theme.SYSTEM }
-        if (tab?.shieldEnabled == false) {
+    fun raiseShield() {
+        if (tab?.shieldEnabled == false && tab?.url != null) {
             query { setShield(true) }
             waitUntil("the shield is up again") { tab?.shieldEnabled == true }
         }
@@ -357,24 +361,7 @@ class FeaturesTest : AppTest() {
 
     // --- Helpers ---
 
-    private fun openPath(path: String) = open(site.url(path))
-
-    private fun visit(path: String, title: String) {
-        openPath(path)
-        waitForPage(title)
-    }
-
-    private fun pressBack() {
-        // The real key, because it also has to reach menus, which are windows of their own.
-        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        compose.waitForIdle()
-    }
-
-    private fun cornerColor() = capture()?.getPixel(5, 5) ?: Color.BLACK
-
     private fun loading() = tab?.state != LoadState.COMPLETE
-
-    private fun press(millis: Long) = gesture(listOf(0.5f, 0.5f), stepMs = millis)
 
     private fun findSpoken(text: String): AccessibilityNodeInfo? {
         fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {

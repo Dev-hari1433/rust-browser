@@ -1,9 +1,12 @@
 package dev.rustbrowser.device
 
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
+import dev.rustbrowser.MainActivity
 import dev.rustbrowser.R
 
 /** Everything that hands something to another app. Functions return whether one took it. */
@@ -38,6 +41,17 @@ object ExternalApps {
         context,
         Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null),
     )
+
+    /** Lets the user pick another browser or player for a page, but not this app again. */
+    fun openPage(context: Context, url: String): Boolean {
+        val view = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+        val own = arrayOf(ComponentName(context, MainActivity::class.java))
+        return start(context, Intent.createChooser(view, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, own))
+    }
+
+    /** Where Android lets the user choose the default browser. */
+    fun chooseDefaultBrowser(context: Context): Boolean =
+        start(context, Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
 
     fun openFile(context: Context, uri: String, mime: String?): Boolean = start(
         context,

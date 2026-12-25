@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["third_party"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88.0"
 license = "MIT"
@@ -39,11 +39,19 @@ debug = "line-tables-only"
 opt-level = 1
 debug = false
 
+# Slower to build, but smaller and faster. Panics keep unwinding, because browser-ffi
+# catches them: aborting would turn any bug in a page's code into a crash of the app.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
+
 # What the APK ships, including debug APKs. Symbols stay in the library so that
 # UniFFI can read its metadata; the Android Gradle Plugin strips the packaged copy.
 [profile.mobile]
 inherits = "release"
-debug = false
 strip = "debuginfo"
 
 [patch.crates-io]

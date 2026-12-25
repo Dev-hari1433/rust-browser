@@ -65,14 +65,12 @@ class BrowserTest : AppTest() {
         waitForPage("green")
         waitForColor(Color.GREEN)
         waitUntil("there is a way back") { tab?.canGoBack == true }
-        button(R.string.menu).performClick()
         button(R.string.forward).assertIsNotEnabled()
         button(R.string.back).assertIsEnabled().performClick()
         waitForPage("red")
         waitForColor(Color.RED)
 
         waitUntil("there is a way forward") { tab?.canGoForward == true }
-        button(R.string.menu).performClick()
         button(R.string.forward).assertIsEnabled().performClick()
         waitForPage("green")
         waitForColor(Color.GREEN)

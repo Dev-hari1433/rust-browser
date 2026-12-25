@@ -51,6 +51,10 @@ class DeviceServices(private val context: Context, private val engine: BrowserEn
 
     fun copy(text: String) = clipboard.setPrimaryClip(ClipData.newPlainText(null, text))
 
+    /** Unlike reading it, this does not make Android tell the user about it. */
+    fun hasClipboardText(): Boolean =
+        clipboard.hasPrimaryClip() && clipboard.primaryClipDescription?.hasMimeType("text/*") == true
+
     fun clipboardText(): String? =
         clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
 
