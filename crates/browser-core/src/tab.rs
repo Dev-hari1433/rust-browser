@@ -173,6 +173,9 @@ pub struct Tab {
     progress: u8,
     crash_reason: Option<String>,
     history: NavigationHistory,
+    /// What the engine needs to bring the page back with its history, forms and scroll
+    /// position. Only the engine understands it.
+    pub(crate) engine_state: Option<String>,
     /// The title that the current entry of the history had before its last one.
     renamed: Option<Option<String>>,
 }
@@ -193,6 +196,7 @@ impl Tab {
             progress: 0,
             crash_reason: None,
             history: NavigationHistory::default(),
+            engine_state: None,
             renamed: None,
         }
     }
@@ -203,11 +207,16 @@ impl Tab {
     }
 
     /// Recreates a tab from a saved session. It is hibernated until loaded.
-    pub(crate) fn restored(id: TabId, history: NavigationHistory) -> Self {
+    pub(crate) fn restored(
+        id: TabId,
+        history: NavigationHistory,
+        engine_state: Option<String>,
+    ) -> Self {
         let mut tab = Self::new(id);
         tab.url = history.current().map(|entry| entry.url.clone());
         tab.title = history.current().and_then(|entry| entry.title.clone());
         tab.history = history;
+        tab.engine_state = engine_state;
         tab
     }
 
@@ -279,6 +288,10 @@ impl Tab {
 
     pub fn crash_reason(&self) -> Option<&str> {
         self.crash_reason.as_deref()
+    }
+
+    pub fn engine_state(&self) -> Option<&str> {
+        self.engine_state.as_deref()
     }
 
     pub fn history(&self) -> &NavigationHistory {

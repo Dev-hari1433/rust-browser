@@ -37,6 +37,7 @@ class PageEvents(
         // Nothing of a private page stays in a file for longer than necessary.
         if (page.private) page.document?.let(File::delete)
         report(PageEvent.Ended(success))
+        session.flushSessionState()
     }
 
     override fun onSecurityChange(session: GeckoSession, securityInfo: ProgressDelegate.SecurityInformation) =
@@ -57,6 +58,9 @@ class PageEvents(
         if (host != page.host) prompts.left(page)
         page.host = host
         report(PageEvent.Location(url))
+        // Otherwise Gecko tells the new history only after ten seconds, and going back
+        // would lead somewhere else until then.
+        session.flushSessionState()
     }
 
     override fun onLoadRequest(session: GeckoSession, request: NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
@@ -137,11 +141,19 @@ class PageEvents(
     override fun onHistoryStateChange(session: GeckoSession, historyList: HistoryDelegate.HistoryList) {
         val current = historyList.currentIndex
         if (current !in historyList.indices) return
-        news(EngineNews.HistoryChanged(page.tab, historyList.map { it.uri }, current.toUInt(), historyList[current].title))
+        val urls = historyList.map { it.uri }
+        // Documents of the app are gone by the time the state is needed.
+        val state = page.state?.toString()?.takeUnless { state ->
+            state.length > MAX_STATE || urls.any { it.startsWith("file:") }
+        }
+        news(EngineNews.HistoryChanged(page.tab, urls, current.toUInt(), historyList[current].title, state))
     }
 
     private companion object {
         /** Everything else belongs to other apps or to the engine itself. */
         val SCHEMES = setOf("http", "https", "about", "data", "blob", "javascript")
+
+        /** Pages can put a lot into their history. */
+        const val MAX_STATE = 1 shl 20
     }
 }

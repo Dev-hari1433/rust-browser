@@ -176,7 +176,7 @@ jobs:
       matrix:
         api: ${{ fromJSON(inputs.apis || '[26, 34, 36]') }}
         # Side by side, so that nobody waits two hours for the results.
-        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["PagesTest TabsTest PrivacyTest", "PromptsTest LibraryTest SettingsTest", "FaultsTest LiveSitesTest YouTubeTest"]') }}
+        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["PagesTest TabsTest PrivacyTest", "PromptsTest LibraryTest SettingsTest MicrophoneTest", "FaultsTest LiveSitesTest YouTubeTest"]') }}
     steps:
       - uses: actions/checkout@v6
         with:

@@ -203,7 +203,8 @@ private fun Network(engine: BrowserEngine, clears: Int) {
     val requests by live(engine, emptyList<LoggedRequest>(), clears) { requestLog(MAX_REQUESTS) }
     if (requests.isEmpty()) return EmptyNotice(stringResource(R.string.no_requests))
     LazyColumn {
-        items(requests, key = { it.id.toLong() }) { request ->
+        // Without a key, the list stays at its top when a new request comes in there.
+        items(requests) { request ->
             val bad = request.outcome == RequestOutcome.BLOCKED || request.outcome == RequestOutcome.PRIVATE_NETWORK
             ListItem(
                 headlineContent = {

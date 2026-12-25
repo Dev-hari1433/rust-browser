@@ -2,7 +2,6 @@ package dev.rustbrowser.e2e
 
 import android.os.SystemClock
 import android.util.Log
-import android.view.KeyEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
@@ -49,9 +48,12 @@ class FaultsTest {
         // What is on the clipboard can only be seen by pasting it.
         app.tap(App.address)
         SystemClock.sleep(500)
-        app.device.pressKeyCode(KeyEvent.KEYCODE_PASTE)
-        SystemClock.sleep(1_000)
-        val pasted = app.find(By.res("address-bar").clazz("android.widget.EditText"))?.text.orEmpty()
+        app.paste()
+        var pasted = ""
+        app.waitUntil("the report is pasted") {
+            pasted = app.find(By.res("address-bar").clazz("android.widget.EditText"), 1_000)?.text.orEmpty()
+            "error report" in pasted
+        }
         Log.i("E2E", "RESULT copied report:\n$pasted")
         for (part in listOf(
             "Host: no-such-site.invalid", "LoadError: UnknownHost", "Engine error: ERROR_UNKNOWN_HOST",

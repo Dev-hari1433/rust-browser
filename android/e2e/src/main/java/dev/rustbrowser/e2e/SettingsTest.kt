@@ -63,7 +63,8 @@ class SettingsTest : FeatureTest() {
         app.waitUntil("the engine is offered") {
             app.find(By.text("Harbor"), 0) != null || run {
                 val row = app.see(By.res("search-chips")).visibleBounds
-                app.device.swipe(row.right - 60, row.centerY(), row.left + 60, row.centerY(), 20)
+                // Not from the edge, which is how Android goes back.
+                app.device.swipe(row.width() * 3 / 4, row.centerY(), row.width() / 4, row.centerY(), 20)
                 false
             }
         }
@@ -120,18 +121,20 @@ class SettingsTest : FeatureTest() {
         open("/size", "Size")
         val (normal, kind) = measure()
         assertEquals("phone", kind)
+        fun textHeight() = app.seeInPage("Measure").height()
+        val before = textHeight()
         app.menu("Zoom on this site")
         repeat(4) { app.tap(By.desc("Larger")) }
         app.see("175%")
         app.back()
-        SystemClock.sleep(1_500)
-        val (zoomed, _) = measure()
+        app.waitUntil("the text is larger") { textHeight() > before * 1.5 }
         app.screenshot("zoomed")
-        assertTrue("$zoomed is not much less than $normal", zoomed < normal * 0.7)
+        measure()
         app.menu("Zoom on this site")
         app.tap("175%")
         app.see("100%")
         app.back()
+        app.waitUntil("the text is as before") { textHeight() < before * 1.1 }
         site.forget()
         app.menu("Desktop site")
         site.waitForWords(Regex("computer$"))
@@ -168,8 +171,9 @@ class SettingsTest : FeatureTest() {
         leaveSettings()
         app.tap(By.desc("Home page"))
         app.seeInPage("My own home")
+        // New tabs still offer everything that the start page has.
         app.menu("New tab")
-        app.seeInPage("My own home")
+        app.see(By.res("start-page"))
     }
 
     @Test

@@ -55,7 +55,7 @@ class PagesTest : FeatureTest() {
         )
         site.on("/sent") { Answer(site.html("Sent", "#fff", "<h1>Got ${it.method} ${it.body}</h1>")) }
         open("/form", "Form")
-        app.tapInPage("Your word")
+        app.tap(By.pkg(APP).clazz("android.widget.EditText"))
         site.waitForWords("focused")
         app.waitUntil("the keyboard is open") { "mInputShown=true" in app.shell("dumpsys input_method") }
         app.shell("input text lighthouse")
@@ -139,6 +139,7 @@ class PagesTest : FeatureTest() {
         app.seeNoMore(App.address)
         SystemClock.sleep(1_500)
         app.screenshot("full-screen")
+        app.closeFullScreenHint()
         app.back()
         site.waitForWords("normal")
         app.see(App.address)

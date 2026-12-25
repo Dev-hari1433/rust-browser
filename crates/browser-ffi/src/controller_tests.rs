@@ -15,7 +15,7 @@ struct Recorder(Mutex<Sender<String>>);
 impl Recorder {
     fn execute(&self, command: EngineCommand) -> Result<(), EngineError> {
         let line = match command {
-            EngineCommand::Load { tab, url, options } => {
+            EngineCommand::Load { tab, url, options, state } => {
                 let mut line = format!("load {tab} {url}");
                 if options.private {
                     line += " private";
@@ -28,6 +28,9 @@ impl Recorder {
                 }
                 if options.zoom != 1.0 {
                     line += &format!(" zoom {}", options.zoom);
+                }
+                if let Some(state) = state {
+                    line += &format!(" from {state}");
                 }
                 line
             }
@@ -227,7 +230,13 @@ impl Fixture {
 
     fn history(&self, tab: u64, addresses: &[&str], current: usize) {
         let urls = addresses.iter().map(|address| url(address)).collect();
-        self.engine(EngineEvent::HistoryChanged { tab: TabId(tab), urls, current, title: None });
+        self.engine(EngineEvent::HistoryChanged {
+            tab: TabId(tab),
+            urls,
+            current,
+            title: None,
+            state: None,
+        });
     }
 
     /// What the engine reports when a page arrives.
@@ -830,7 +839,13 @@ fn going_back_names_the_pages_correctly() {
     fixture.page(1, PageEvent::Started { url: north.into() });
     fixture.page(1, PageEvent::Location { url: north.into() });
     let (urls, title) = (vec![url(north), url(south)], Some("North".to_owned()));
-    fixture.engine(EngineEvent::HistoryChanged { tab: TabId(1), urls, current: 0, title });
+    fixture.engine(EngineEvent::HistoryChanged {
+        tab: TabId(1),
+        urls,
+        current: 0,
+        title,
+        state: None,
+    });
     let tab = fixture.wait_for_tab(|tab| tab.can_go_forward && tab.title.is_some());
     assert_eq!((tab.url.as_deref(), tab.title.as_deref()), (Some(north), Some("North")));
     let found = fixture.services.storage.suggestions("a.test", 5).unwrap();
@@ -999,4 +1014,42 @@ fn pages_that_the_rules_refuse_say_so() {
     fixture.page(1, PageEvent::Ended { success: false });
     let tab = fixture.wait_for_tab(|tab| tab.error == Some(LoadError::Blocked));
     assert_eq!((tab.host.as_str(), tab.can_go_back), ("bad.test", true));
+}
+
+/// Going back has to work after that as well.
+#[test]
+fn a_page_comes_back_with_its_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let session_path = directory.path().join("session.json");
+    let fixture = Fixture::start_in(directory, |_| {});
+    fixture.expect_commands(&["activate tab-1", "load tab-1 https://home.test/"]);
+    fixture.arrive_titled(1, &["https://a.test/", "https://b.test/"], 1, "B");
+    let changed = |state: &str| EngineEvent::HistoryChanged {
+        tab: TabId(1),
+        urls: vec![url("https://a.test/"), url("https://b.test/")],
+        current: 1,
+        title: None,
+        state: Some(state.to_owned()),
+    };
+    fixture.engine(changed("STATE"));
+    fixture.send(Input::TrimMemory(MemoryPressure::Critical));
+    fixture.send(Input::OpenInTab { text: "c.test".into(), private: false, background: false });
+    fixture.expect_commands(&["activate tab-2", "load tab-2 https://c.test/"]);
+    fixture.send(Input::TrimMemory(MemoryPressure::Critical));
+    fixture.expect_commands(&["close tab-1"]);
+    fixture.send(Input::Switch { forward: false });
+    fixture.expect_commands(&["activate tab-1", "load tab-1 https://b.test/ from STATE"]);
+    fixture.wait_for_tab(|tab| tab.id == 1 && tab.can_go_back);
+    // While the page is there, the engine knows better.
+    fixture.send(Input::Open("https://b.test/".into()));
+    fixture.expect_commands(&["activate tab-1", "load tab-1 https://b.test/"]);
+    fixture.engine(changed("LATER"));
+    fixture.page(1, PageEvent::Crashed);
+    fixture.expect_commands(&["load tab-1 https://b.test/ from LATER"]);
+    fixture.send(Input::SetVisible(false));
+    fixture.expect_commands(&["SetVisible"]);
+    fixture.send(Input::Home);
+    fixture.expect_commands(&["activate tab-1"]);
+    let saved = SessionSnapshot::load(&session_path).unwrap().unwrap();
+    assert_eq!(saved.tabs[0].engine_state.as_deref(), Some("LATER"));
 }

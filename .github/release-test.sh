@@ -55,7 +55,7 @@ for class in $CLASSES; do
   echo "=== What $class saw"
   grep ' E2E ' "results/logcat-$class.txt" | cut -c1-700 || true
   echo "=== Faults during $class"
-  grep -E 'RustBrowser|FATAL EXCEPTION|DEBUG  |ActivityManager: (ANR|Process dev.rust)|Fatal signal|Watchdog|lowmemorykiller: Kill' \
+  grep -E 'RustBrowser|FATAL EXCEPTION|DEBUG  |ActivityManager: (ANR|Process dev.rust)|Fatal signal|WATCHDOG|lowmemorykiller: Kill' \
     "results/logcat-$class.txt" | tail -n 80 || true
   timeout 60 adb pull "/sdcard/Android/data/$app.e2e/files/screenshots" results/ > /dev/null || true
 done

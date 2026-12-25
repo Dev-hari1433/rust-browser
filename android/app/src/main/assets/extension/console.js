@@ -16,7 +16,9 @@
     const original = page.console[level];
     page.console[level] = exportFunction((...values) => {
       report(level, values.map(text).join(" "));
-      original.apply(page.console, values);
+      // Not `original.apply`: the page may not look into an array of this script, and its
+      // own script would end there.
+      Reflect.apply(original, page.console, values);
     }, page);
   }
   window.addEventListener("error", (event) => report("error", `${event.message} (${event.filename}:${event.lineno})`));

@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
@@ -206,8 +207,35 @@ class App {
 
     /** Answers Android's own question, if this version asks one. */
     fun allowInAndroid(timeout: Long = 8_000) {
-        find(By.res(Pattern.compile(".*:id/permission_allow.*button")), timeout)?.click()
+        val allow = By.res(Pattern.compile(".*:id/permission_allow.*button"))
+        if (find(allow, timeout) == null) return
+        // It ignores touches while it opens.
+        waitUntil("Android has its answer") {
+            SystemClock.sleep(1_000)
+            try {
+                find(allow, 0)?.click()
+            } catch (error: StaleObjectException) {
+                Log.i(TAG, "The question just went away")
+            }
+            find(allow, 1_000) == null
+        }
     }
+
+    /** Android explains once how to leave the full screen, and Back is for that at first. */
+    fun closeFullScreenHint() {
+        find(By.text("Got it"), 4_000)?.click()
+        SystemClock.sleep(1_000)
+    }
+
+    /** Pastes into the field with the cursor, like the menu for that does. */
+    fun paste() = waitUntil("something can be pasted") {
+        instrumentation.uiAutomation.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?.performAction(AccessibilityNodeInfo.ACTION_PASTE) == true
+    }
+
+    /** What the app and the engine wrote to Android's log lately. */
+    fun log(): String = shell("logcat -d -t 1500 -v brief *:I").lineSequence()
+        .filter { line -> LOG_TAGS.any { it in line } }.toList().takeLast(60).joinToString("\n")
 
     /** The app on top, by its package name. */
     fun appOnTop(): String = device.currentPackageName.orEmpty()
@@ -261,6 +289,8 @@ class App {
         type(typed)
         while (true) {
             while (SystemClock.uptimeMillis() - begin < PATIENCE) {
+                // Some sites ask for the location at once.
+                if (find(By.textStartsWith("This site wants to use"), 0) != null) tap("Block")
                 if (expected.containsMatchIn(pageTexts()) || find(By.text("Copy error report"), 0) != null) break
                 SystemClock.sleep(500)
             }
@@ -333,6 +363,9 @@ class App {
             }
         }
         tap("Close")
+        // Until then, the dialog gets what is typed.
+        seeNoMore(By.text("Close"))
+        SystemClock.sleep(500)
         check("Time:" in text) { "The technical details stay empty: $text" }
         return text
     }
@@ -394,6 +427,8 @@ class App {
 
     companion object {
         private const val PATIENCE = 75_000L
+
+        private val LOG_TAGS = listOf("Gecko", "RustBrowser", "AndroidRuntime", "JavaScript")
 
         val address: BySelector = By.res("address-bar")
         private val PAGE: BySelector = By.pkg(APP).clazz("android.webkit.WebView")

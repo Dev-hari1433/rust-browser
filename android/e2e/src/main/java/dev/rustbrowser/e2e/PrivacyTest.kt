@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
+import java.util.regex.Pattern
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -105,7 +106,8 @@ class PrivacyTest : FeatureTest() {
         val report = app.report()
         assertTrue(report, "TLS: verified" in report)
         app.type("http://neverssl.com")
-        app.see("No secure version of this site", 60_000)
+        // It either refuses encryption or answers with a wrong one.
+        app.see(By.text(Pattern.compile("No secure (version of this site|connection)")), 60_000)
         app.screenshot("no-secure-version")
         app.tap("Continue without encryption")
         app.waitUntil("the site is there") { "NeverSSL" in app.pageTexts() }

@@ -151,7 +151,12 @@ fun BrowserScreen(engine: BrowserEngine) {
     val toolbar = @Composable {
         val typed = draft
         when {
-            typed != null -> AddressField(typed, { draft = it }, ::open, ::stopEditing)
+            typed != null -> AddressField(
+                typed, { draft = it },
+                // Not `typed`: Go can come before the last letters are drawn.
+                onGo = { draft?.takeIf { it.text.text.isNotBlank() }?.let(::open) ?: stopEditing() },
+                ::stopEditing,
+            )
             finding -> FindBar(engine, state.find, ::stopFinding)
             else -> Toolbar(
                 tab,

@@ -65,6 +65,9 @@ pub enum EngineCommand {
         tab: TabId,
         url: Url,
         options: PageOptions,
+        /// The latest one that [`EngineEvent::HistoryChanged`] brought for this tab, to
+        /// continue from there. The engine ignores it if it is about another page.
+        state: Option<String>,
     },
     Reload(TabId),
     Stop(TabId),
@@ -200,6 +203,8 @@ pub enum EngineEvent {
         current: usize,
         /// Of the current page, if it has one.
         title: Option<String>,
+        /// For a later [`EngineCommand::Load`] of the same tab.
+        state: Option<String>,
     },
     /// A page was opened that belongs in the history.
     Visited {

@@ -186,29 +186,6 @@ class PromptsTest : FeatureTest() {
     }
 
     @Test
-    fun theMicrophoneIsOnlyGivenAwayIfAllowed() {
-        site.page(
-            "/record", "Record", "#fff",
-            """<h1>Record</h1><button onclick="navigator.mediaDevices.getUserMedia({audio: true}).then(
-                 s => { say('recording ' + s.getAudioTracks().length); s.getTracks().forEach(t => t.stop()) },
-                 e => say('refused ' + e.name))">Record me</button>""",
-        )
-        open("/record", "Record")
-        app.tapInPage("Record me")
-        app.see("This site wants to use: your microphone")
-        app.tap("Block")
-        site.waitForWords("refused NotAllowedError")
-        site.forget()
-        app.tapInPage("Record me")
-        app.see("This site wants to use: your microphone")
-        app.tap("Allow")
-        app.allowInAndroid()
-        val answer = site.waitForWords(Regex("^(recording|refused)"), 60_000)
-        Log.i("E2E", "RESULT microphone: $answer")
-        assertNotEquals("refused NotAllowedError", answer)
-    }
-
-    @Test
     fun signingIn() {
         val right = "Basic " + Base64.encodeToString("asha:tide".toByteArray(), Base64.NO_WRAP)
         site.on("/members") {

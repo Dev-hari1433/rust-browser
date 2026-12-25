@@ -336,7 +336,7 @@ fun LoadProgress(tab: TabInfo?) {
 data class Draft(val text: TextFieldValue, val searchEngine: String? = null)
 
 @Composable
-fun AddressField(draft: Draft, onChange: (Draft) -> Unit, onSubmit: (Draft) -> Unit, onCancel: () -> Unit) {
+fun AddressField(draft: Draft, onChange: (Draft) -> Unit, onGo: () -> Unit, onCancel: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val text = draft.text.text
@@ -359,7 +359,7 @@ fun AddressField(draft: Draft, onChange: (Draft) -> Unit, onSubmit: (Draft) -> U
             unfocusedIndicatorColor = Color.Transparent,
         ),
         keyboardOptions = ADDRESS_KEYBOARD.copy(imeAction = ImeAction.Go),
-        keyboardActions = KeyboardActions(onGo = { if (text.isBlank()) onCancel() else onSubmit(draft) }),
+        keyboardActions = KeyboardActions(onGo = { onGo() }),
     )
 }
 

@@ -24,7 +24,7 @@ class Page(val tab: ULong, val private: Boolean, val session: GeckoSession) {
     /** The way to the extension's script in the page. */
     var port: WebExtension.Port? = null
 
-    /** Where the page was before it crashed. */
+    /** The latest history of the tab, with what was typed into the pages and where they stood. */
     var state: GeckoSession.SessionState? = null
 
     /** A document that the app wrote for this tab. */

@@ -575,7 +575,8 @@ impl Running {
         match event {
             EngineEvent::Page { tab, event } => self.page_event(tab, event),
             EngineEvent::Visited { tab, url } => self.remember_visit(tab, &url),
-            EngineEvent::HistoryChanged { tab, urls, current, title } => {
+            EngineEvent::HistoryChanged { tab, urls, current, title, state } => {
+                let _ = self.session.set_engine_state(tab, state);
                 let Some(known) = self.tab(tab) else { return };
                 let left = known.history().current_index().zip(known.history().current().cloned());
                 // A document of the app stands for the page in the tab.
@@ -1063,6 +1064,9 @@ impl Running {
         let same = known.url() == Some(&url);
         // A document of the app only stood in for the page.
         let replace = known.details().reader_active || known.details().offline;
+        // Otherwise the engine has its own history.
+        let lost = !known.is_live() || known.state() == TabState::Crashed;
+        let state = known.engine_state().filter(|_| same && lost).map(str::to_owned);
         let now = self.now();
         self.page(tab).request(url.as_str(), now);
         self.apply(tab, if same { TabInput::Reload } else { TabInput::Navigate(url.clone()) });
@@ -1071,7 +1075,7 @@ impl Running {
         let _ = self.session.set_desktop_mode(tab, desktop);
         let _ = self.session.set_reader_active(tab, false);
         let options = PageOptions { replace, ..self.options(tab) };
-        self.send(EngineCommand::Load { tab, url, options });
+        self.send(EngineCommand::Load { tab, url, options, state });
         self.follow_page(tab);
     }
 

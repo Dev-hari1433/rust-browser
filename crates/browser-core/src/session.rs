@@ -34,6 +34,9 @@ pub enum SessionError {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct TabSnapshot {
     pub history: NavigationHistory,
+    /// See [`Tab::engine_state`].
+    #[serde(default)]
+    pub engine_state: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -327,6 +330,16 @@ impl SessionManager {
         })
     }
 
+    /// Keeps what the engine needs to bring the page of a tab back.
+    pub fn set_engine_state(
+        &mut self,
+        id: TabId,
+        state: Option<String>,
+    ) -> Result<(), SessionError> {
+        self.tab_mut(id)?.engine_state = state;
+        Ok(())
+    }
+
     pub fn set_offline(&mut self, id: TabId, offline: bool) -> Result<(), SessionError> {
         self.update_details(id, |details| details.offline = offline)
     }
@@ -401,7 +414,10 @@ impl SessionManager {
             active,
             tabs: saved
                 .into_iter()
-                .map(|tab| TabSnapshot { history: tab.history().clone() })
+                .map(|tab| TabSnapshot {
+                    history: tab.history().clone(),
+                    engine_state: tab.engine_state.clone(),
+                })
                 .collect(),
         }
     }
@@ -417,7 +433,7 @@ impl SessionManager {
                 continue;
             };
             let id = self.ids.next_id();
-            self.insert(self.tabs.len(), Tab::restored(id, history));
+            self.insert(self.tabs.len(), Tab::restored(id, history, saved.engine_state));
             if snapshot.active == Some(index) {
                 active = Some(id);
             }

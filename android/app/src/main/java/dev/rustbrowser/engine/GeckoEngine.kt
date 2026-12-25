@@ -179,15 +179,15 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
                 visible = call.visible
                 show(active)
             }
-            is EngineCall.Load -> load(call.tab, call.url, call.options)
+            is EngineCall.Load -> load(call.tab, call.url, call.options, call.state)
             is EngineCall.Reload -> pages[call.tab]?.session?.reload()
             is EngineCall.Stop -> pages[call.tab]?.let { page ->
                 // It may not even have begun.
                 page.expected = null
                 page.session.stop()
             }
-            is EngineCall.GoBack -> pages[call.tab]?.session?.goBack()
-            is EngineCall.GoForward -> pages[call.tab]?.session?.goForward()
+            is EngineCall.GoBack -> pages[call.tab]?.session?.goBack(ANY_PAGE)
+            is EngineCall.GoForward -> pages[call.tab]?.session?.goForward(ANY_PAGE)
             is EngineCall.GoTo -> pages[call.tab]?.session?.gotoHistoryIndex(call.index.toInt())
             is EngineCall.ActivateTab -> show(call.tab)
             is EngineCall.CloseTab -> close(call.tab)
@@ -239,22 +239,21 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
 
     // --- Pages ---
 
-    private fun load(tab: ULong, url: String, options: PageOptions) {
+    private fun load(tab: ULong, url: String, options: PageOptions, saved: String?) {
         val page = prepare(tab, options)
         page.expected = url
-        val state = page.state
+        val state = saved?.let { runCatching { GeckoSession.SessionState.fromString(it) }.getOrNull() }
         val load = {
             // The user may have closed the tab, or asked for something else meanwhile.
             if (pages[tab] === page && page.expected == url) {
                 if (state != null && state.getOrNull(state.currentIndex)?.uri == url) {
-                    // The page crashed. This also brings back the pages before it.
+                    // Also brings back the pages before and after it.
                     page.session.restoreState(state)
                 } else {
                     val flags =
                         if (options.replace) GeckoSession.LOAD_FLAGS_REPLACE_HISTORY else GeckoSession.LOAD_FLAGS_NONE
                     page.session.load(GeckoSession.Loader().uri(url).flags(flags))
                 }
-                page.state = null
             }
         }
         held?.add(load) ?: load()
@@ -300,8 +299,17 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         val popup = adopt(tab, opener.private)
         val address = url.takeUnless { it.isEmpty() || it == "about:blank" }
         popup.expected = address
-        news(EngineNews.PopupOpened(tab, opener.tab, address))
+        announce(popup, opener.tab, address, POPUP_PATIENCE)
         return popup.session
+    }
+
+    /** Only once Gecko has opened it: before that, nothing may be done with the session. */
+    private fun announce(popup: Page, opener: ULong, address: String?, patience: Int) {
+        when {
+            popup.session.isOpen -> news(EngineNews.PopupOpened(popup.tab, opener, address))
+            patience > 0 -> main.postDelayed({ announce(popup, opener, address, patience - 1) }, 10)
+            else -> close(popup.tab)
+        }
     }
 
     private fun setDesktop(page: Page, enabled: Boolean) {
@@ -479,5 +487,11 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         // In milliseconds.
         const val EXTENSION_PATIENCE = 3_000L
         const val CAPTURE_PATIENCE = 250L
+
+        /** How often to look whether a new window is open. */
+        const val POPUP_PATIENCE = 500
+
+        /** Gecko could skip pages that nobody touched, but the user may well mean them. */
+        const val ANY_PAGE = false
     }
 }

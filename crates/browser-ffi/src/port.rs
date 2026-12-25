@@ -46,7 +46,7 @@ pub struct EngineSettings {
 pub enum EngineCall {
     Configure { settings: EngineSettings },
     SetVisible { visible: bool },
-    Load { tab: u64, url: String, options: PageOptions },
+    Load { tab: u64, url: String, options: PageOptions, state: Option<String> },
     Reload { tab: u64 },
     Stop { tab: u64 },
     GoBack { tab: u64 },
@@ -168,6 +168,7 @@ pub enum EngineNews {
         urls: Vec<String>,
         current: u32,
         title: Option<String>,
+        state: Option<String>,
     },
     Visited {
         tab: u64,
@@ -227,12 +228,12 @@ impl EngineNews {
     pub(crate) fn into_event(self) -> Option<EngineEvent> {
         Some(match self {
             Self::Page { tab, event } => EngineEvent::Page { tab: TabId(tab), event },
-            Self::HistoryChanged { tab, urls, current, title } => {
+            Self::HistoryChanged { tab, urls, current, title, state } => {
                 // The position only fits a complete list.
                 let urls = urls.iter().map(|url| Url::parse(url).ok()).collect::<Option<_>>()?;
                 let current = usize::try_from(current).ok()?;
                 let title = title.filter(|title| !title.is_empty());
-                EngineEvent::HistoryChanged { tab: TabId(tab), urls, current, title }
+                EngineEvent::HistoryChanged { tab: TabId(tab), urls, current, title, state }
             }
             Self::Visited { tab, url } => {
                 EngineEvent::Visited { tab: TabId(tab), url: Url::parse(&url).ok()? }
@@ -350,8 +351,8 @@ fn to_call(command: EngineCommand, pending: &Pending) -> EngineCall {
             },
         },
         Command::SetVisible(visible) => EngineCall::SetVisible { visible },
-        Command::Load { tab, url, options } => {
-            EngineCall::Load { tab: tab.0, url: url.into(), options: options.into() }
+        Command::Load { tab, url, options, state } => {
+            EngineCall::Load { tab: tab.0, url: url.into(), options: options.into(), state }
         }
         Command::Reload(tab) => EngineCall::Reload { tab: tab.0 },
         Command::Stop(tab) => EngineCall::Stop { tab: tab.0 },
