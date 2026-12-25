@@ -1,6 +1,6 @@
 # Production plan
 
-Status: **approved by Hari on 25 December 2026. Path A (GeckoView with our Rust core) is locked in. Milestone 1 is under way; Milestone 2 starts only after Gate 1 has passed on Hari's phone.**
+Status: **approved by Hari on 25 December 2026, Path A (GeckoView with our Rust core). Later that day Hari asked for all milestones to be built and tested end to end first, and will then try them on the phone together. So Gates 1 to 4 are all still open on the phone.**
 
 The audit below describes commit `66af48d` (PR 3), Servo 0.9.0 and surfman 0.14.0. PR 3 stays open and unmerged. Path A is a fresh branch from `main` that takes over the engine-free Rust crates of PR 3.
 
@@ -223,7 +223,7 @@ Milestone 1 would have been: patch surfman to request `WINDOW_BIT` and to return
 
 ## 3. Build plan
 
-Each milestone is a working app on a real phone. The next one starts only after the gate is passed and Hari has said so.
+Each milestone is a working app on a real phone. At first, the next one was to start only after the gate had passed. Since Hari's decision of 25 December 2026 all four are built first, each with its release tests, and the gates are then checked on the phone together.
 
 ### Milestone 1. Real pages on a real phone (Gate 1)
 
@@ -261,7 +261,7 @@ All 7 search engines and custom ones; default engine; speed dial; Back, Forward,
 
 | Feature | How |
 |---|---|
-| Ad and tracker blocking | Built-in extension with `webRequest`; the Rust filter compiled to WebAssembly inside it. **To be proven in a spike.** Fallback: Gecko's own tracking protection, plus asking Rust through native messaging with a cache |
+| Ad and tracker blocking | Built-in extension with `webRequest`; which asks Rust through native messaging. WebAssembly was not needed |
 | Fail open | Every exception, missing list or answer over 50 ms means allow; repeated faults turn filtering off with a visible notice |
 | Encrypted DNS | Gecko's own settings (`trustedRecursiveResolverMode`): off or `TRR_MODE_FIRST`, never `TRR_MODE_ONLY` by default |
 | HTTPS only | Gecko's setting, with a "continue anyway" page |
@@ -317,6 +317,8 @@ All 7 search engines and custom ones; default engine; speed dial; Back, Forward,
 | Path A or B | Path A | Hari, 25 December 2026 |
 | Anti-fake-test contract (section 4) | Approved, binding | Hari, 25 December 2026 |
 | Milestone 1 | Approved, then stop for the phone test | Hari, 25 December 2026 |
+| Order of work | Build Milestones 2 to 4 before the phone test, with the best possible end-to-end tests. Replaces the stop after Milestone 1 | Hari, 25 December 2026 |
+| Deadline of the ad blocker | 2 s instead of 50 ms, see ARCHITECTURE.md | Claude, open to change |
 | PR 3 | Stays open and unmerged | Hari, 25 December 2026 |
 
 Sources: [GeckoView settings](https://mozilla.github.io/geckoview/javadoc/mozilla-central/org/mozilla/geckoview/GeckoRuntimeSettings.Builder.html), [GeckoView extensions](https://source.firefox.dev/docs/mobile/android/geckoview/consumer/web-extensions.html), [GeckoView architecture](https://source.firefox.dev/docs/mobile/android/geckoview/contributor/geckoview-architecture.html).

@@ -6,6 +6,12 @@ on:
     paths-ignore: ["**.md"]
   pull_request:
     paths-ignore: ["**.md"]
+  # Used by release.yml.
+  workflow_call:
+    inputs:
+      sign:
+        description: Sign with the key in the repository's secrets, and build a bundle for Google Play
+        type: boolean
   workflow_dispatch:
     inputs:
       print_screenshots:
@@ -89,15 +95,33 @@ jobs:
         if: ${{ !inputs.apk_run }}
         working-directory: android
         run: ./gradlew --no-daemon -Pcommit=${GITHUB_SHA::7} :app:testDebugUnitTest :app:lintRelease :e2e:assembleDebug
+      - name: Unpack the key
+        if: ${{ inputs.sign }}
+        env:
+          KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
+        run: |
+          [ -n "$KEYSTORE" ] || { echo "::error::There is no key. RELEASE.md says how to make one."; exit 1; }
+          umask 077
+          base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.keystore"
+          echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
       - name: Build the release for phones and for emulators
         if: ${{ !inputs.apk_run }}
         working-directory: android
+        env:
+          RELEASE_STORE_PASSWORD: ${{ inputs.sign && secrets.RELEASE_STORE_PASSWORD || '' }}
+          RELEASE_KEY_ALIAS: ${{ inputs.sign && secrets.RELEASE_KEY_ALIAS || '' }}
+          RELEASE_KEY_PASSWORD: ${{ inputs.sign && secrets.RELEASE_KEY_PASSWORD || '' }}
+          SIGN: ${{ inputs.sign }}
         run: |
           mkdir -p "$RUNNER_TEMP/apk"
           for abi in x86_64 arm64-v8a; do
             ./gradlew --no-daemon -Pabi=$abi -Pcommit=${GITHUB_SHA::7} :app:assembleRelease
             cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/apk/rust-browser-$abi.apk"
           done
+          if [ "$SIGN" = true ]; then
+            ./gradlew --no-daemon -Pabi=arm64-v8a -Pcommit=${GITHUB_SHA::7} :app:bundleRelease
+            cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/apk/rust-browser.aab"
+          fi
           cp e2e/build/outputs/apk/debug/e2e-debug.apk "$RUNNER_TEMP/apk/e2e.apk"
       - name: Check it
         if: ${{ !inputs.apk_run }}
@@ -111,7 +135,8 @@ jobs:
           done
           # And R8 must really have run.
           grep -qE "^dev\.rustbrowser\.engine\.BrowserEngine -> [a-zA-Z0-9.]{1,12}:" "$mapping" || { echo "::error::The release is not minified"; exit 1; }
-          cd "$RUNNER_TEMP/apk" && ls -l && sha256sum *.apk | tee sha256.txt
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner" verify --print-certs "$apk" | grep 'certificate SHA-256'
+          cd "$RUNNER_TEMP/apk" && ls -l && sha256sum -- * | tee /tmp/sha256.txt && mv /tmp/sha256.txt .
           { echo '### SHA-256'; echo '```'; cat sha256.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
@@ -129,7 +154,9 @@ jobs:
         if: ${{ always() && !inputs.apk_run }}
         with:
           name: gradle-reports
+          # The library has the names that a native crash report needs.
           path: |
+            android/app/build/rust/jniLibs
             android/app/build/reports
             android/app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: ignore
