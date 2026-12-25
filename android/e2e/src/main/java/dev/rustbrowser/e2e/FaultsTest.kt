@@ -22,7 +22,7 @@ class FaultsTest {
     private val app = App()
 
     @Before
-    fun start() = app.start()
+    fun start() = app.startFresh()
 
     private fun assertShown(text: String, timeout: Long = 40_000) = assertShown(By.text(text), timeout)
 
@@ -51,7 +51,7 @@ class FaultsTest {
         SystemClock.sleep(500)
         app.device.pressKeyCode(KeyEvent.KEYCODE_PASTE)
         SystemClock.sleep(1_000)
-        val pasted = app.find(App.address)?.text.orEmpty()
+        val pasted = app.find(By.res("address-bar").clazz("android.widget.EditText"))?.text.orEmpty()
         Log.i("E2E", "RESULT copied report:\n$pasted")
         for (part in listOf(
             "Host: no-such-site.invalid", "LoadError: UnknownHost", "Engine error: ERROR_UNKNOWN_HOST",
@@ -110,7 +110,7 @@ class FaultsTest {
         app.tap(By.desc("Reload"))
         assertTrue(waitFor { "HTTP status: 200" in app.report() })
         app.device.pressBack()
-        assertShown("Phone test")
+        assertShown(By.res("start-page"))
     }
 
     @Test
@@ -133,8 +133,8 @@ class FaultsTest {
         assertShown(By.textContains("It keeps running"))
         assertExampleLoads()
         assertEquals(pid, app.pid())
-        app.tap(By.desc("Menu"))
-        app.tap("Crash reports")
+        app.openSettings()
+        app.tapInList("Crash reports")
         assertShown(By.textContains("the user asked for a panic"))
     }
 
@@ -150,7 +150,7 @@ class FaultsTest {
         assertShown("The browser stopped")
         app.screenshot("browser-stopped")
         app.tap("Restart the browser")
-        assertShown("Phone test")
+        assertShown(By.res("start-page"))
         assertTrue(app.pid().isNotEmpty())
         assertNotEquals("a new process", pid, app.pid())
         assertExampleLoads()

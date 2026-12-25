@@ -1,6 +1,7 @@
 package dev.rustbrowser.e2e
 
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -13,6 +14,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import java.io.File
+import java.util.regex.Pattern
 
 const val APP = "dev.rustbrowser"
 private const val TAG = "E2E"
@@ -32,6 +34,12 @@ sealed interface Outcome {
 class App {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     val device: UiDevice = UiDevice.getInstance(instrumentation)
+
+    /** As if it had just been installed. */
+    fun startFresh() {
+        shell("pm clear $APP")
+        start()
+    }
 
     fun start() {
         shell("am force-stop $APP")
@@ -65,6 +73,153 @@ class App {
         }
     }
 
+    fun see(text: String, timeout: Long = 40_000) = see(By.text(text), timeout)
+
+    /** Fails if it does not come up in time. */
+    fun see(what: BySelector, timeout: Long = 40_000): UiObject2 =
+        find(what, timeout) ?: error("Not on screen: $what\nBut: ${visibleTexts()}")
+
+    /** Fails if it stays. */
+    fun seeNoMore(what: BySelector, timeout: Long = 20_000) =
+        waitUntil("$what is gone", timeout) { find(what, 0) == null }
+
+    fun waitUntil(what: String, timeout: Long = 40_000, condition: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + timeout
+        while (!condition()) {
+            check(SystemClock.uptimeMillis() < end) { "Waited in vain until $what\nOn screen: ${visibleTexts()}" }
+            SystemClock.sleep(300)
+        }
+    }
+
+    /** Scrolls down in a list or sheet until it is there. */
+    fun reach(what: BySelector): UiObject2 {
+        find(what, 3_000)
+        repeat(20) {
+            val found = find(what, 0)
+            // Not at the very edge, where a tap could miss it.
+            if (found != null && middleOf(found) < device.displayHeight * 0.93) return found
+            swipeUp()
+        }
+        error("Not in the list: $what\nBut: ${visibleTexts()}")
+    }
+
+    private fun middleOf(item: UiObject2): Int = try {
+        item.visibleCenter.y
+    } catch (error: StaleObjectException) {
+        Int.MAX_VALUE
+    }
+
+    fun swipeUp() {
+        val middle = device.displayWidth / 2
+        device.swipe(middle, device.displayHeight * 7 / 10, middle, device.displayHeight * 35 / 100, 25)
+        SystemClock.sleep(500)
+    }
+
+    fun tapInList(text: String) {
+        reach(By.text(text))
+        tap(text)
+    }
+
+    /** Opens the menu and picks something in it. */
+    fun menu(item: String) {
+        tap(By.desc("Menu"))
+        see("New private tab")
+        tapInList(item)
+    }
+
+    fun openSettings() {
+        menu("Settings")
+        see("Address bar")
+    }
+
+    fun back() {
+        device.pressBack()
+        SystemClock.sleep(500)
+    }
+
+    /** The one text field on screen that is `index`th from the top. */
+    fun fill(text: String, index: Int = 0) {
+        val fields = By.pkg(APP).clazz("android.widget.EditText")
+        see(fields)
+        var field: UiObject2? = null
+        waitUntil("there are ${index + 1} text fields") {
+            field = device.findObjects(fields).getOrNull(index)
+            field != null
+        }
+        checkNotNull(field).text = text
+        SystemClock.sleep(300)
+    }
+
+    /** The color in the middle of the page, or somewhere else on the screen. */
+    fun color(x: Float = 0.5f, y: Float = 0.6f): Int {
+        val picture = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "There is no screenshot" }
+            .copy(Bitmap.Config.ARGB_8888, false)
+        return picture.getPixel((picture.width * x).toInt(), (picture.height * y).toInt())
+    }
+
+    fun waitForColor(color: Int, x: Float = 0.5f, y: Float = 0.6f) {
+        var last = 0
+        waitUntil("the screen shows ${Integer.toHexString(color)}") {
+            last = color(x, y)
+            isNear(last, color)
+        }
+    }
+
+    fun isNear(a: Int, b: Int) = listOf(0, 8, 16).all { Math.abs((a shr it and 0xff) - (b shr it and 0xff)) < 24 }
+
+    /** The place of a text in the page. */
+    private fun placeInPage(text: String): Rect? = try {
+        instrumentation.uiAutomation.run { serviceInfo = serviceInfo }
+        device.findObject(PAGE)?.findObjects(By.pkg(APP))
+            ?.lastOrNull { textOf(it)?.trim() == text }
+            ?.visibleBounds?.takeUnless { it.isEmpty }
+    } catch (error: StaleObjectException) {
+        null
+    } catch (error: NullPointerException) {
+        null
+    }
+
+    fun seeInPage(text: String): Rect {
+        var place: Rect? = null
+        waitUntil("the page shows \"$text\", not ${pageTexts().take(300)}") {
+            place = placeInPage(text)
+            place != null
+        }
+        return checkNotNull(place)
+    }
+
+    /** Touches it like a finger does. */
+    fun tapInPage(text: String) {
+        // The page may still move while it loads.
+        seeInPage(text)
+        SystemClock.sleep(700)
+        val place = seeInPage(text)
+        device.click(place.centerX(), place.centerY())
+    }
+
+    fun holdInPage(text: String) {
+        seeInPage(text)
+        SystemClock.sleep(700)
+        val place = seeInPage(text)
+        device.swipe(place.centerX(), place.centerY(), place.centerX(), place.centerY(), 200)
+    }
+
+    /** Answers Android's own question, if this version asks one. */
+    fun allowInAndroid(timeout: Long = 8_000) {
+        find(By.res(Pattern.compile(".*:id/permission_allow.*button")), timeout)?.click()
+    }
+
+    /** The app on top, by its package name. */
+    fun appOnTop(): String = device.currentPackageName.orEmpty()
+
+    fun isPlayingSound(): Boolean {
+        val uid = Regex("userId=(\\d+)|uid:(\\d+)").find(shell("cmd package list packages -U $APP"))
+            ?.groupValues?.drop(1)?.first(String::isNotEmpty) ?: error("The app has no user id")
+        return shell("dumpsys audio").lineSequence().any { line ->
+            "AudioPlaybackConfiguration" in line && "u/pid:$uid/" in line && "state:started" in line
+        }
+    }
+
     fun tap(text: String) = tap(By.text(text))
 
     fun tap(what: BySelector) {
@@ -84,7 +239,7 @@ class App {
     fun type(text: String) {
         tap(address)
         SystemClock.sleep(500)
-        val field = checkNotNull(find(address)) { "The address bar is gone" }
+        val field = see(By.res("address-bar").clazz("android.widget.EditText"))
         field.text = text
         SystemClock.sleep(300)
         device.pressKeyCode(KeyEvent.KEYCODE_ENTER)
@@ -145,7 +300,7 @@ class App {
     fun pageTexts(): String = try {
         // Setting this empties a cache, which otherwise misses changes behind an overlay.
         instrumentation.uiAutomation.run { serviceInfo = serviceInfo }
-        val page = device.findObject(By.pkg(APP).clazz("android.webkit.WebView"))
+        val page = device.findObject(PAGE)
         page?.let { root ->
             (listOf(root) + root.findObjects(By.pkg(APP)))
                 .mapNotNull(::textOf)
@@ -167,8 +322,7 @@ class App {
 
     /** Opens the technical details, reads them and closes them again. */
     fun report(): String {
-        tap(By.desc("Menu"))
-        tap("Technical details of this page")
+        menu("Technical details of this page")
         val end = SystemClock.uptimeMillis() + 15_000
         var text = ""
         while (SystemClock.uptimeMillis() < end && "Time:" !in text) {
@@ -241,7 +395,8 @@ class App {
     companion object {
         private const val PATIENCE = 75_000L
 
-        val address: BySelector = By.res("address")
+        val address: BySelector = By.res("address-bar")
+        private val PAGE: BySelector = By.pkg(APP).clazz("android.webkit.WebView")
 
         val ROBOT_CHECK = Regex(
             "unusual traffic|not a robot|you're human|you’re human|are human|confirm you’re not a bot|" +

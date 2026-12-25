@@ -42,20 +42,12 @@ class YouTubeTest {
                 return
             }
             // The player is at the top of the page. Browsers must wait for a tap.
-            if (!isPlaying()) app.device.click(app.device.displayWidth / 2, app.device.displayHeight / 4)
+            if (!app.isPlayingSound()) app.device.click(app.device.displayWidth / 2, app.device.displayHeight / 4)
             SystemClock.sleep(6_000)
-            sound = isPlaying()
+            sound = app.isPlayingSound()
         }
         app.screenshot("youtube-video")
         Log.i("E2E", "RESULT online youtube sound: playing=$sound\n${app.report()}")
         assertTrue("No sound. Texts: ${app.pageTexts().take(500)}", sound)
-    }
-
-    private fun isPlaying(): Boolean {
-        val uid = Regex("userId=(\\d+)|uid:(\\d+)").find(app.shell("cmd package list packages -U $APP"))
-            ?.groupValues?.drop(1)?.first(String::isNotEmpty) ?: error("The app has no user id")
-        return app.shell("dumpsys audio").lineSequence().any { line ->
-            "AudioPlaybackConfiguration" in line && "u/pid:$uid/" in line && "state:started" in line
-        }
     }
 }

@@ -1,0 +1,244 @@
+package dev.rustbrowser.e2e
+
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.uiautomator.By
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Using websites: links, forms, windows, video and moving around. */
+@RunWith(AndroidJUnit4::class)
+class PagesTest : FeatureTest() {
+    @Test
+    fun linksAndHistory() {
+        site.page("/one", "Page one", "#f00", "<h1>Page one</h1><a class=big href='/two'>To page two</a>")
+        site.page("/two", "Page two", "#0f0", "<h1>Page two</h1><a class=big href='/three'>To page three</a>")
+        site.page("/three", "Page three", "#00f")
+        open("/one", "Page one")
+        app.waitForColor(RED, y = 0.8f)
+        app.tapInPage("To page two")
+        app.seeInPage("Page two")
+        app.waitForColor(GREEN, y = 0.8f)
+        app.tapInPage("To page three")
+        app.seeInPage("Page three")
+        app.waitForColor(BLUE, y = 0.8f)
+
+        app.tap(By.desc("Back"))
+        app.seeInPage("Page two")
+        // Android's own Back does the same.
+        app.back()
+        app.seeInPage("Page one")
+        app.tap(By.desc("Forward"))
+        app.seeInPage("Page two")
+
+        // Holding a button lists where the tab has been.
+        app.see(By.desc("Forward")).longClick()
+        app.see("Page three")
+        app.screenshot("tab-history")
+        app.tap("Page three")
+        app.seeInPage("Page three")
+
+        app.tap(By.desc("Home page"))
+        app.see(By.res("start-page"))
+    }
+
+    @Test
+    fun formsAndTheKeyboard() {
+        site.page(
+            "/form", "Form", "#fff",
+            """<h1>Form</h1><form method=post action='/sent'><input id=word name=word aria-label='Your word'>
+               <button>Send it</button></form>
+               <script>word.onfocus = () => say('focused')</script>""",
+        )
+        site.on("/sent") { Answer(site.html("Sent", "#fff", "<h1>Got ${it.method} ${it.body}</h1>")) }
+        open("/form", "Form")
+        app.tapInPage("Your word")
+        site.waitForWords("focused")
+        app.waitUntil("the keyboard is open") { "mInputShown=true" in app.shell("dumpsys input_method") }
+        app.shell("input text lighthouse")
+        app.screenshot("keyboard")
+        app.device.pressEnter()
+        app.seeInPage("Got POST word=lighthouse")
+
+        // Sending an order twice must not happen by accident.
+        app.tap(By.desc("Reload"))
+        app.see(By.textContains("send your entries once more"))
+        app.tap("Cancel")
+        SystemClock.sleep(1_000)
+        assertEquals(1, site.hits("/sent"))
+        app.tap(By.desc("Reload"))
+        app.see(By.textContains("send your entries once more"))
+        app.tap("OK")
+        app.waitUntil("it is sent again") { site.hits("/sent") == 2 }
+    }
+
+    @Test
+    fun windowsOpenAndClose() {
+        site.page(
+            "/opener", "Opener", "#fff",
+            """<h1>Opener</h1><a class=big href='/other' target=_blank>In a new tab</a>
+               <button onclick="open('/child')">Open a window</button>
+               <script>say('without a tap: ' + open('/pushy')); onmessage = e => say('heard ' + e.data)</script>""",
+        )
+        site.page("/other", "Other")
+        site.page("/pushy", "Pushy")
+        site.page(
+            "/child", "Child", "#0f0",
+            "<h1>Child</h1><script>opener.postMessage('hello', '*')</script><button onclick='close()'>Close me</button>",
+        )
+        open("/opener", "Opener")
+        site.waitForWords("without a tap: null")
+        app.tapInPage("In a new tab")
+        app.seeInPage("Other")
+        tabCount(2)
+        // Back at the beginning of a tab that a page opened leads to that page.
+        app.back()
+        app.seeInPage("Opener")
+        tabCount(1)
+
+        app.tapInPage("Open a window")
+        app.seeInPage("Child")
+        site.waitForWords("heard hello")
+        app.tapInPage("Close me")
+        app.seeInPage("Opener")
+        tabCount(1)
+        assertEquals("the page may not open windows by itself", 0, site.hits("/pushy"))
+    }
+
+    @Test
+    fun videoWithSoundAndFullScreen() {
+        site.on("/film.mp4") { Answer(asset("film.mp4"), "video/mp4") }
+        site.on("/film.webm") { Answer(asset("film.webm"), "video/webm") }
+        site.page(
+            "/video", "Video", "#fff",
+            """<h1>Video</h1><video id=film loop playsinline style='width:100%;background:#000'>
+                 <source src='/film.webm' type='video/webm'><source src='/film.mp4' type='video/mp4'></video>
+               <button onclick="film.play().then(() => say('playing'), e => say('' + e))">Play it</button>
+               <button onclick="film.requestFullscreen().catch(e => say('' + e))">Fill the screen</button>
+               <script>
+                 film.ontimeupdate = () => { if (film.currentTime > 3 && !film.told) { film.told = 1; say('three seconds, ' + film.videoWidth) } };
+                 film.onerror = () => say('error ' + film.error?.message);
+                 say('mp4: ' + film.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'));
+                 document.onfullscreenchange = () => say(document.fullscreenElement ? 'full' : 'normal');
+               </script>""",
+        )
+        open("/video", "Video")
+        site.waitForWords("mp4: probably")
+        assertFalse("there is sound before", app.isPlayingSound())
+        app.tapInPage("Play it")
+        site.waitForWords("playing")
+        site.waitForWords("three seconds, 320")
+        app.waitUntil("Android plays sound of the app") { app.isPlayingSound() }
+        app.screenshot("video")
+
+        app.tapInPage("Fill the screen")
+        site.waitForWords("full")
+        app.seeNoMore(App.address)
+        SystemClock.sleep(1_500)
+        app.screenshot("full-screen")
+        app.back()
+        site.waitForWords("normal")
+        app.see(App.address)
+    }
+
+    @Test
+    fun errorsOfTheSiteAreNamed() {
+        site.on("/gone") { Answer(site.html("Gone", "#fff", "<h1>Not here any more</h1>"), "404 Not Found") }
+        open("/gone", "Not here any more")
+        app.see("127.0.0.1 answered with error 404")
+        site.on("/empty") { Answer("", "503 Service Unavailable") }
+        app.type(site.url("/empty"))
+        app.see("The site has a problem")
+        site.page("/empty", "Repaired")
+        app.tap("Try again")
+        app.seeInPage("Repaired")
+    }
+
+    @Test
+    fun aPageCanAskToStay() {
+        site.page(
+            "/draft", "Draft", "#fff",
+            """<h1>Draft</h1><button onclick="say('typed')">Write</button>
+               <script>onbeforeunload = e => e.preventDefault()</script>""",
+        )
+        site.page("/next", "Next page")
+        open("/draft", "Draft")
+        app.tapInPage("Write")
+        site.waitForWords("typed")
+        app.type(site.url("/next"))
+        app.see("Leave this page?")
+        app.tap("Stay")
+        app.seeInPage("Draft")
+        assertEquals(0, site.hits("/next"))
+        app.type(site.url("/next"))
+        app.see("Leave this page?")
+        app.tap("Leave")
+        app.seeInPage("Next page")
+    }
+
+    @Test
+    fun turningThePhoneAndLeavingKeepsThePage() {
+        site.page(
+            "/count", "Counter", "#fff",
+            """<h1>Counter</h1><button onclick="say('taps: ' + ++taps)">Tap here</button>
+               <script>taps = 0; onresize = () => say(innerWidth > innerHeight ? 'wide' : 'tall')</script>""",
+        )
+        open("/count", "Counter")
+        app.tapInPage("Tap here")
+        site.waitForWords("taps: 1")
+        app.device.setOrientationLeft()
+        site.waitForWords("wide")
+        SystemClock.sleep(1_500)
+        app.screenshot("landscape")
+        app.tapInPage("Tap here")
+        site.waitForWords("taps: 2")
+        app.device.setOrientationNatural()
+
+        app.device.pressHome()
+        SystemClock.sleep(3_000)
+        app.shell("am start -W -n $APP/.MainActivity")
+        app.tapInPage("Tap here")
+        site.waitForWords("taps: 3")
+        assertEquals("never loaded again", 1, site.hits("/count"))
+    }
+
+    @Test
+    fun otherAppsOpenLinks() {
+        site.page("/from-outside", "From outside")
+        site.page("/shared", "Shared")
+        app.shell("am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d ${site.url("/from-outside")} $APP")
+        app.seeInPage("From outside")
+        app.shell("am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT ${site.url("/shared")} -n $APP/.MainActivity")
+        app.seeInPage("Shared")
+        assertTrue(site.hits("/from-outside") == 1)
+    }
+
+    /** Long pages scroll under a finger, and the page stays usable for screen readers. */
+    @Test
+    fun scrolling() {
+        site.page(
+            "/long", "Long page", "linear-gradient(#f00 0 50%, #00f 50%)",
+            "<h1>Long page</h1><div style='height:4000px'></div><a class=big href='/end'>The end</a>",
+        )
+        site.page("/end", "Arrived")
+        open("/long", "Long page")
+        app.waitForColor(RED)
+        app.waitUntil("the lower half is there") {
+            app.swipeUp()
+            app.isNear(app.color(), BLUE)
+        }
+        repeat(8) { app.swipeUp() }
+        app.tapInPage("The end")
+        app.seeInPage("Arrived")
+    }
+
+    companion object {
+        const val RED = 0xffff0000.toInt()
+        const val GREEN = 0xff00ff00.toInt()
+        const val BLUE = 0xff0000ff.toInt()
+        const val WHITE = 0xffffffff.toInt()
+    }
+}

@@ -79,7 +79,7 @@ fun SwitchItem(
         headlineContent = { Text(text) },
         supportingContent = details?.let { { Text(it) } },
         trailingContent = { Switch(checked, onCheckedChange = null, enabled = enabled) },
-        modifier = Modifier.toggleable(checked, enabled, Role.Switch, onChange),
+        modifier = Modifier.toggleable(checked, enabled, Role.Switch, onValueChange = onChange),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }

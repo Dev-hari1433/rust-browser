@@ -11,6 +11,16 @@ on:
       print_screenshots:
         description: Print the emulator's screenshots into its log, as base64
         type: boolean
+      tests:
+        description: Only these release test classes, such as "TabsTest FaultsTest"
+        type: string
+      apis:
+        description: Only these Android API levels, as a JSON list
+        type: string
+        default: "[26, 34, 36]"
+      apk_run:
+        description: Test the APKs of this earlier run instead of building them again (only for changed tests)
+        type: string
 
 concurrency:
   group: android-${{ github.ref }}
@@ -18,6 +28,8 @@ concurrency:
 
 permissions:
   contents: read
+  # For the APKs of an earlier run.
+  actions: read
 
 env:
   CARGO_TERM_COLOR: never
@@ -48,7 +60,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: apk
+        if: ${{ !inputs.apk_run }}
       - uses: taiki-e/install-action@v2
+        if: ${{ !inputs.apk_run }}
         with:
           tool: cargo-ndk@4.1.2
       # Without it, every build would be signed with a new key, and Android would not
@@ -57,10 +71,26 @@ jobs:
         with:
           path: ~/.android/debug.keystore
           key: debug-keystore-1
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.apk_run }}
+        with:
+          name: apks
+          path: ${{ runner.temp }}/apk
+          run-id: ${{ inputs.apk_run }}
+          github-token: ${{ github.token }}
+      - name: Build only the release tests
+        if: ${{ inputs.apk_run }}
+        working-directory: android
+        run: |
+          (cd "$RUNNER_TEMP/apk" && grep rust-browser sha256.txt | sha256sum -c)
+          ./gradlew --no-daemon :e2e:assembleDebug
+          cp e2e/build/outputs/apk/debug/e2e-debug.apk "$RUNNER_TEMP/apk/e2e.apk"
       - name: Unit tests, lint and release tests
+        if: ${{ !inputs.apk_run }}
         working-directory: android
         run: ./gradlew --no-daemon -Pcommit=${GITHUB_SHA::7} :app:testDebugUnitTest :app:lintRelease :e2e:assembleDebug
       - name: Build the release for phones and for emulators
+        if: ${{ !inputs.apk_run }}
         working-directory: android
         run: |
           mkdir -p "$RUNNER_TEMP/apk"
@@ -70,6 +100,7 @@ jobs:
           done
           cp e2e/build/outputs/apk/debug/e2e-debug.apk "$RUNNER_TEMP/apk/e2e.apk"
       - name: Check it
+        if: ${{ !inputs.apk_run }}
         run: |
           apk=$RUNNER_TEMP/apk/rust-browser-arm64-v8a.apk
           bash .github/check-alignment.sh "$apk"
@@ -95,7 +126,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: ${{ always() && !inputs.apk_run }}
         with:
           name: gradle-reports
           path: |
@@ -104,19 +135,19 @@ jobs:
           if-no-files-found: ignore
 
   emulator:
-    name: Release test (Android API ${{ matrix.api }}, ${{ matrix.abi }})
+    name: Release test (Android API ${{ matrix.api }}, ${{ matrix.api == 34 && 'arm64-v8a' || 'x86_64' }})
     needs: apk
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 130
+    env:
+      CLASSES: ${{ inputs.tests }}
+      # Android 14 translates ARM64 code, so it runs the very file that phones get. That
+      # is still no phone: neither its processor nor its graphics driver.
+      ABI: ${{ matrix.api == 34 && 'arm64-v8a' || 'x86_64' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Android's translation of ARM64 code runs the very file that phones get. That
-          # is still no phone: neither its processor nor its graphics driver.
-          - { api: 34, image: google_apis, abi: arm64-v8a }
-          - { api: 26, image: google_apis, abi: x86_64 }
-          - { api: 36, image: google_apis, abi: x86_64 }
+        api: ${{ fromJSON(inputs.apis || '[26, 34, 36]') }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -133,7 +164,7 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: ${{ matrix.image }}
+          target: google_apis
           arch: x86_64
           profile: pixel_5
           cores: 4
@@ -141,7 +172,7 @@ jobs:
           disk-size: 6000M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash .github/release-test.sh ${{ matrix.abi }}
+          script: bash .github/release-test.sh $ABI
       - name: Print the screenshots
         if: ${{ !cancelled() && inputs.print_screenshots }}
         run: |
