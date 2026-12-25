@@ -339,7 +339,7 @@ private fun ExternalLinkPrompt(
             if (fallback != null) {
                 engine.send { this.open(fallback) }
             } else {
-                engine.showMessage(context.getString(R.string.no_app_for_link, kind.scheme))
+                engine.show(Message.Resource(R.string.no_app_for_link, kind.scheme))
             }
         }
     }, confirm = R.string.open)

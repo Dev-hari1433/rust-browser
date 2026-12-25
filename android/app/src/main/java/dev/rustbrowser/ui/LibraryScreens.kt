@@ -52,6 +52,7 @@ import dev.rustbrowser.device.Downloads
 import dev.rustbrowser.device.ExternalApps
 import dev.rustbrowser.device.isActive
 import dev.rustbrowser.engine.BrowserEngine
+import dev.rustbrowser.engine.Message
 import dev.rustbrowser.ffi.Bookmark
 import dev.rustbrowser.ffi.BrowserInterface
 import dev.rustbrowser.ffi.DownloadInfo
@@ -363,7 +364,7 @@ private fun DownloadItem(engine: BrowserEngine, download: DownloadInfo) {
         },
         modifier = Modifier.clickable(enabled = uri != null) {
             if (uri != null && !ExternalApps.openFile(context, uri, download.mime)) {
-                engine.showMessage(context.getString(R.string.no_app_for_file))
+                engine.show(Message.Resource(R.string.no_app_for_file))
             }
         },
     )

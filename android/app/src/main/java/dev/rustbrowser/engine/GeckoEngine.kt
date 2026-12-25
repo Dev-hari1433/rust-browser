@@ -9,7 +9,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
+import androidx.annotation.AnyThread
 import androidx.annotation.MainThread
+import androidx.annotation.WorkerThread
 import dev.rustbrowser.R
 import dev.rustbrowser.ffi.BrowserInterface
 import dev.rustbrowser.ffi.DohMode
@@ -58,6 +60,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
             .consoleOutput(false)
             .build(),
     )
+    @Volatile
     private var core: BrowserInterface? = null
     private var extension: PageExtension? = null
     private val bodies = Bodies()
@@ -404,6 +407,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         )
     }
 
+    @WorkerThread
     private fun encode(bitmap: Bitmap, maxWidth: Int): EngineReply = try {
         val width = minOf(maxWidth, bitmap.width)
         val small = Bitmap.createScaledBitmap(bitmap, width, (bitmap.height * width / bitmap.width).coerceAtLeast(1), true)
@@ -452,18 +456,19 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
 
     // --- Reports to Rust ---
 
-    /** From any thread. */
+    @AnyThread
     private fun reply(request: ULong, reply: EngineReply) = contained { core?.engineReplied(request, reply) }
 
-    /** From any thread. */
+    @AnyThread
     private fun news(news: EngineNews) = contained { core?.engineNews(news) }
 
+    @AnyThread
     private fun contained(action: () -> Unit) {
         try {
             action()
         } catch (error: Exception) {
             Log.e(TAG, "Rust did not take in what the engine reported", error)
-            host.onMessage(Message.Resource(R.string.contained_fault))
+            main.post { host.onMessage(Message.Resource(R.string.contained_fault)) }
         }
     }
 
