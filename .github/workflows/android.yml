@@ -17,20 +17,13 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v5
-      - name: What Mozilla publishes
+      - name: Current versions
         run: |
-          m=https://maven.mozilla.org/maven2/org/mozilla/geckoview
-          curl -fsS $m/geckoview-arm64-v8a/maven-metadata.xml | grep -E '<(latest|release|version)>(16[2-4])' || true
-          v=$(sed -n 's/^geckoview = "\(.*\)"/\1/p' android/gradle/libs.versions.toml)
-          curl -fsS $m/geckoview-arm64-v8a/$v/geckoview-arm64-v8a-$v.pom
-          curl -fsS -o /tmp/g.aar $m/geckoview-arm64-v8a/$v/geckoview-arm64-v8a-$v.aar
-          mkdir /tmp/g && cd /tmp/g && unzip -q ../g.aar && ls -lR . | head -80
-          echo "=== proguard"; cat proguard.txt
-          echo "=== manifest"; cat AndroidManifest.xml
-          echo "=== api"
-          for c in GeckoRuntime 'GeckoRuntime$Delegate' 'GeckoSession' 'GeckoSession$ContentDelegate' 'GeckoSession$NavigationDelegate' 'GeckoSession$NavigationDelegate$LoadRequest' 'GeckoSession$ProgressDelegate' 'GeckoSession$ProgressDelegate$SecurityInformation' 'GeckoSession$PromptDelegate' 'GeckoSession$PromptDelegate$FilePrompt' 'GeckoSession$HistoryDelegate' 'GeckoSession$HistoryDelegate$HistoryList' 'GeckoSession$Loader' GeckoView WebExtensionController WebExtension 'WebExtension$MessageDelegate' 'WebExtension$MessageSender' WebResponse WebRequestError 'GeckoRuntimeSettings$Builder' GeckoResult; do
-            javap -public -constants -cp classes.jar "org.mozilla.geckoview.$c" | sed 's/org\.mozilla\.geckoview\.//g; s/java\.lang\.//g; s/public //; s/abstract //'
+          g=https://dl.google.com/dl/android/maven2/androidx
+          for a in compose/compose-bom activity/activity-compose core/core-ktx core/core-splashscreen lifecycle/lifecycle-runtime-compose test/runner test/ext/junit-ktx test/uiautomator/uiautomator; do
+            echo "$a $(curl -fsS $g/$a/maven-metadata.xml | grep -oE '<version>[^<]+' | cut -c10- | grep -vE 'alpha|beta|rc' | tail -2 | tr '\n' ' ')"
           done
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" "$ANDROID_HOME/ndk"
       - name: Build
         working-directory: android
         run: |

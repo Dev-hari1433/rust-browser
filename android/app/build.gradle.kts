@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
 }
 
 /** The one processor type of this build. GeckoView has a library of its own for each. */
@@ -9,7 +8,7 @@ require(abi in listOf("arm64-v8a", "x86_64")) { "abi must be arm64-v8a or x86_64
 
 android {
     namespace = "dev.rustbrowser"
-    compileSdk = 36
+    compileSdk = 37
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
@@ -32,10 +31,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-}
-
-kotlin {
-    jvmToolchain(17)
 }
 
 dependencies {
