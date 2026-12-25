@@ -161,7 +161,7 @@ pub struct PageView {
 /// What the Back button does.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackAction {
-    /// The error page is gone, and the page before it is visible again.
+    /// The error page is gone, and the page before it should be loaded again.
     Dismissed,
     /// The engine should go back in its history.
     EngineBack,

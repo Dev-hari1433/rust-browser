@@ -20,6 +20,12 @@ adb install apk/e2e.apk
 adb shell dumpsys package "$app" | grep primaryCpuAbi
 echo "Runner: $(nproc) processors, $(free -m | awk '/Mem/ {print $2}') MB"
 
+# Old Android versions let only root switch airplane mode.
+if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -lt 30 ]; then
+  adb root
+  timeout 60 adb wait-for-device
+fi
+
 failed=0
 # One class at a time, so that a fault of the emulator in one hides nothing about the others.
 for class in FaultsTest LiveSitesTest YouTubeTest; do

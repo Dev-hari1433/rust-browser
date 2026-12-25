@@ -52,7 +52,18 @@ class App {
 
     fun pid(): String = shell("pidof $APP").trim()
 
-    fun find(what: BySelector, timeout: Long = 10_000): UiObject2? = device.wait(Until.findObject(what), timeout)
+    fun find(what: BySelector, timeout: Long = 10_000): UiObject2? {
+        val end = SystemClock.uptimeMillis() + timeout
+        while (true) {
+            try {
+                return device.wait(Until.findObject(what), maxOf(0, end - SystemClock.uptimeMillis()))
+            } catch (error: NullPointerException) {
+                // Android 8 has a fault of its own when a page changes while it is being read.
+                if (SystemClock.uptimeMillis() > end) throw error
+                SystemClock.sleep(200)
+            }
+        }
+    }
 
     fun tap(text: String) = tap(By.text(text))
 
@@ -95,7 +106,7 @@ class App {
         type(typed)
         while (true) {
             while (SystemClock.uptimeMillis() - begin < PATIENCE) {
-                if (expected.containsMatchIn(pageTexts()) || device.hasObject(By.text("Copy error report"))) break
+                if (expected.containsMatchIn(pageTexts()) || find(By.text("Copy error report"), 0) != null) break
                 SystemClock.sleep(500)
             }
             // Let it finish drawing.
@@ -141,6 +152,9 @@ class App {
                 .joinToString("\n")
         }.orEmpty()
     } catch (error: StaleObjectException) {
+        ""
+    } catch (error: NullPointerException) {
+        // The fault of Android 8, see `find`.
         ""
     }
 
@@ -196,8 +210,9 @@ class App {
         if (Build.VERSION.SDK_INT >= 30) {
             shell("cmd connectivity airplane-mode ${if (on) "enable" else "disable"}")
         } else {
-            // Only the system may switch airplane mode there. This has the same effect.
-            for (network in listOf("wifi", "data")) shell("svc $network ${if (on) "disable" else "enable"}")
+            // Only root may do this there, see release-test.sh.
+            shell("settings put global airplane_mode_on ${if (on) 1 else 0}")
+            shell("am broadcast -a android.intent.action.AIRPLANE_MODE --ez state $on")
         }
         val end = SystemClock.uptimeMillis() + 60_000
         while (SystemClock.uptimeMillis() < end) {
@@ -209,7 +224,10 @@ class App {
             }
             SystemClock.sleep(1_000)
         }
-        error("Airplane mode does not change the connection")
+        error(
+            "Airplane mode does not change the connection:\n" +
+                shell("dumpsys connectivity").lineSequence().take(25).joinToString("\n"),
+        )
     }
 
     companion object {

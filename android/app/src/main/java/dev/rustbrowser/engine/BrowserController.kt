@@ -150,7 +150,8 @@ class BrowserController(
             return true
         }
         when (ask { back() }) {
-            BackAction.DISMISSED -> Unit
+            // The engine may have left only a picture of the page before, so load it afresh.
+            BackAction.DISMISSED -> reload()
             BackAction.ENGINE_BACK -> engine { goBack() }
             BackAction.HOME -> engine { reset() }
             BackAction.LEAVE_APP, null -> return false

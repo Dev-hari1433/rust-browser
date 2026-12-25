@@ -49,6 +49,7 @@ class BrowserControllerTest {
     private class FakeCore : BrowserInterface {
         var panics = false
         var ticks = 0
+        var backAction = BackAction.HOME
         var view = page(home = true)
 
         private fun <T> answer(value: T): T = if (panics) throw InternalException("a panic") else value
@@ -60,7 +61,7 @@ class BrowserControllerTest {
         }
         override fun retry(now: ULong): String? = answer("https://again/")
         override fun stop() = answer(Unit)
-        override fun back(): BackAction = answer(BackAction.HOME)
+        override fun back(): BackAction = answer(backAction)
         override fun goHome() = answer(Unit)
         override fun handle(event: EngineEvent, now: ULong): PageView {
             if (event == EngineEvent.Tick) ticks++
@@ -114,6 +115,14 @@ class BrowserControllerTest {
         browser.back()
         browser.setVisible(true)
         assertNull(browser.failure.value)
+    }
+
+    @Test
+    fun backFromAnErrorLoadsThePageBeforeAfresh() = runTest {
+        val browser = browser()
+        core.backAction = BackAction.DISMISSED
+        assertTrue(browser.back())
+        assertEquals("load https://again/", engine.calls.last())
     }
 
     @Test
