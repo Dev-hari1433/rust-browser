@@ -7,24 +7,20 @@
 const pages = { urls: ["<all_urls>"], types: ["main_frame"] };
 
 let unsent = null;
-let triesLeft = 0;
 
-// A phone can load its first page before the app listens to this, so keep trying.
-async function send() {
-  const message = unsent;
-  if (!message) return;
-  try {
-    await browser.runtime.sendNativeMessage("browser", message);
-    if (unsent === message) unsent = null;
-  } catch {
-    if (unsent === message && triesLeft-- > 0) setTimeout(send, 250);
-  }
+// A phone can load its first page before the app listens to this. Such a message fails or
+// is never answered, so it is sent again until the app confirms it.
+function send(message, triesLeft) {
+  if (unsent !== message || triesLeft === 0) return;
+  browser.runtime.sendNativeMessage("browser", message).then((answer) => {
+    if (answer === "received" && unsent === message) unsent = null;
+  }, () => {});
+  setTimeout(send, 500, message, triesLeft - 1);
 }
 
 function tell(message) {
   unsent = message;
-  triesLeft = 40;
-  send();
+  send(message, 40);
 }
 
 function answered(details) {
@@ -50,7 +46,9 @@ browser.webRequest.onErrorOccurred.addListener((details) => {
 }, pages);
 
 // The first page may even have been answered before this script ran. The page knows.
-async function catchUp() {
+async function catchUp(triesLeft) {
+  if (sawRequest || unsent || triesLeft === 0) return;
+  setTimeout(() => catchUp(triesLeft - 1).catch(() => {}), 1000);
   for (const tab of await browser.tabs.query({})) {
     const [status] = await browser.tabs.executeScript(tab.id, {
       code: 'performance.getEntriesByType("navigation")[0]?.responseStatus',
@@ -59,4 +57,4 @@ async function catchUp() {
     if (status > 0 && !sawRequest) tell({ status, server: null });
   }
 }
-catchUp().catch(() => {});
+catchUp(10).catch(() => {});

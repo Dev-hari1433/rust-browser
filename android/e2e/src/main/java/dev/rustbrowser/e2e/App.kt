@@ -136,7 +136,7 @@ class App {
             line("TLS") != "verified" && line("State") == "shown" -> Outcome.Failed("TLS is ${line("TLS")}")
             line("First paint") == "never" -> Outcome.Failed("Nothing was painted")
             !expected.containsMatchIn(texts) -> Outcome.Failed("Not on the page: $expected. Texts: ${texts.take(500)}")
-            isOneColour(picture) -> Outcome.Failed("The page is a single colour")
+            isMostlyEmpty(picture) -> Outcome.Failed("Most of the page is empty")
             else -> Outcome.Loaded
         }
     }
@@ -197,13 +197,21 @@ class App {
         return picture
     }
 
-    /** Looks at the middle of the screen, away from the bars of the app and of Android. */
-    private fun isOneColour(picture: Bitmap): Boolean {
-        val colours = HashSet<Int>()
-        for (y in picture.height / 5 until picture.height * 9 / 10 step 5) {
-            for (x in 0 until picture.width step 5) colours += picture.getPixel(x, y)
+    /**
+     * Looks at the middle of the screen, away from the bars of the app and of Android:
+     * content has to reach into most of eight strips.
+     */
+    private fun isMostlyEmpty(picture: Bitmap): Boolean {
+        val top = picture.height / 5
+        val strip = picture.height * 7 / 10 / 8
+        val filled = (0 until 8).count { number ->
+            val colours = HashSet<Int>()
+            for (y in top + number * strip until top + (number + 1) * strip step 5) {
+                for (x in 0 until picture.width step 5) colours += picture.getPixel(x, y)
+            }
+            colours.size >= 8
         }
-        return colours.size < 8
+        return filled < 5
     }
 
     fun setAirplaneMode(on: Boolean) {

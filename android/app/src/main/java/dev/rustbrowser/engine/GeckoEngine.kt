@@ -105,7 +105,7 @@ class GeckoEngine(private val context: Context, private val listener: EngineList
         val messages = object : WebExtension.MessageDelegate {
             override fun onMessage(app: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
                 if (message is JSONObject) report(message)
-                return null
+                return GeckoResult.fromValue("received")
             }
         }
         runtime.webExtensionController.ensureBuiltIn("resource://android/assets/observer/", "observer@rustbrowser.dev")

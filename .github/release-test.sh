@@ -37,7 +37,7 @@ for class in FaultsTest LiveSitesTest YouTubeTest; do
   log=$!
   while sleep 15; do
     date -u +%T
-    timeout 10 adb shell "grep -E 'MemAvail|SwapFree' /proc/meminfo; top -b -n 1 -m 5 -o %CPU,RES,ARGS | tail -n 5" < /dev/null
+    timeout 10 adb shell "grep -E 'MemAvail|SwapFree' /proc/meminfo; top -b -n 1 -m 5 -s 1 -o %CPU,RES,ARGS | tail -n 5" < /dev/null
   done > "results/load-$class.txt" 2>&1 &
   watch=$!
   # `am instrument` exits with 0 even when tests fail, so read its report.
@@ -49,6 +49,7 @@ for class in FaultsTest LiveSitesTest YouTubeTest; do
     echo "=== Load of the emulator during $class"
     tail -n 60 "results/load-$class.txt" | cut -c1-120
     echo "=== What Android said when it died"
+    tail -n 60 "results/logcat-$class.txt" | cut -c1-200
     grep -m1 -B60 -E 'DeadSystemException|FATAL EXCEPTION IN SYSTEM|WATCHDOG KILLING' "results/logcat-$class.txt" | cut -c1-220 || true
   fi
   echo "=== What $class saw"

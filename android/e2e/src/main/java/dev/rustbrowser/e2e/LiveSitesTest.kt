@@ -27,7 +27,9 @@ class LiveSitesTest {
         // links, the search box alone does not count.
         Site("weather", "forecast|°[CF]", "duckduckgo.com"),
         Site("https://www.google.com/search?q=weather", "forecast|°[CF]", "google.com"),
-        Site("https://search.brave.com/search?q=weather", "forecast|°[CF]", "search.brave.com"),
+        // Brave's page gives screen readers its title only, although it shows everything.
+        // So the picture has to be full of content, see `App.isMostlyEmpty`.
+        Site("https://search.brave.com/search?q=weather", "weather - Brave Search", "search.brave.com"),
     )
 
     @Before
@@ -65,7 +67,13 @@ class LiveSitesTest {
     fun b_nothingLoadsInAirplaneMode() {
         app.setAirplaneMode(true)
         for (site in sites) {
-            val outcome = load(site)
+            // Pages that were kept from the test above may be shown without a network.
+            val fresh = site.typed + when {
+                "." !in site.typed -> ""
+                "?" in site.typed -> "&fresh=${System.nanoTime()}"
+                else -> "/?fresh=${System.nanoTime()}"
+            }
+            val outcome = load(Site(fresh, site.expected, site.host))
             Log.i("E2E", "RESULT offline ${site.host}: $outcome")
             assertEquals(site.host, Outcome.Failed("LoadError Offline"), outcome)
             assertTrue(app.device.hasObject(By.text("You are offline")))
