@@ -21,8 +21,13 @@ class PrivacyTest : FeatureTest() {
            const wanted = { ad: 'https://ad.doubleclick.net/ad.js', tracker: 'https://www.google-analytics.com/analytics.js' };
            for (const [name, url] of Object.entries(wanted)) {
              const script = document.createElement('script');
-             script.onload = () => say('loaded ' + name); script.onerror = () => say('failed ' + name);
+             script.onload = () => say((name == 'tracker' && isStandIn() ? 'replaced ' : 'loaded ') + name); script.onerror = () => say('failed ' + name);
              script.src = url; document.head.append(script);
+           }
+           // The lists have the app answer in place of this tracker, because pages wait for it.
+           // The real one remembers what it is told.
+           function isStandIn() {
+             return ga.create('UA-1-1', 'none').get('trackingId') !== 'UA-1-1';
            }</script>""",
     )
 
@@ -31,7 +36,7 @@ class PrivacyTest : FeatureTest() {
         onAds()
         open("/ads", "Ads")
         site.waitForWords("failed ad")
-        site.waitForWords("failed tracker")
+        site.waitForWords("replaced tracker")
         app.see(By.desc("2 requests blocked on this page"))
         site.forget()
         app.tap(By.descStartsWith("About this site"))
@@ -54,7 +59,7 @@ class PrivacyTest : FeatureTest() {
         app.see(By.desc("Ads and trackers are allowed on this site"))
         site.forget()
         app.turnShield()
-        site.waitForWords("failed tracker")
+        site.waitForWords("replaced tracker")
     }
 
     /** What is chosen in the panel counts for this site, also after a restart. */
@@ -83,6 +88,15 @@ class PrivacyTest : FeatureTest() {
         app.openShields()
         app.tapInList("Block scripts")
         site.waitForWords("a script ran")
+
+        // One tap forgets all of it.
+        site.forget()
+        app.tapInList("Block scripts")
+        app.waitUntil("the page loads without scripts") { site.hits("/scripts") == 1 }
+        SystemClock.sleep(1_000)
+        assertFalse(site.heard("a script ran"))
+        app.tapInList("Clear blocked items and reset")
+        site.waitForWords("a script ran")
     }
 
     /** The numbers on the start page are what was really blocked, and they stay. */
@@ -99,23 +113,23 @@ class PrivacyTest : FeatureTest() {
         onAds()
         open("/ads", "Ads")
         app.see(By.desc("2 requests blocked on this page"))
-        app.menu("Home page")
+        app.goHome()
         app.see(By.res("start-page"))
         app.waitUntil("both are counted") { "2" in counted() }
         app.screenshot("start-page-counts")
         // Written a little later.
         SystemClock.sleep(3_000)
         app.start()
-        app.menu("Home page")
+        app.goHome()
         app.waitUntil("they are still counted") { "2" in counted() }
     }
 
     @Test
     fun theBlockListsCanBeUpdated() {
         app.openSettings()
-        app.tapInList("Update the block lists now")
+        app.setting("Update the block lists now")
         app.see("The block lists are up to date.", 120_000)
-        app.back()
+        app.leaveSettings()
         app.type("about:adblock")
         app.see("Block lists")
         app.see(By.textContains("updated "))
@@ -123,7 +137,7 @@ class PrivacyTest : FeatureTest() {
         app.back()
         onAds()
         open("/ads", "Ads")
-        site.waitForWords("failed tracker")
+        site.waitForWords("replaced tracker")
     }
 
     @Test
@@ -138,8 +152,8 @@ class PrivacyTest : FeatureTest() {
         app.seeInPage("Item")
         assertEquals(listOf("/item?id=7"), site.requests.filter { it.path == "/item" }.map { it.target })
         app.openSettings()
-        app.tapInList("Clean links")
-        app.back()
+        app.setting("Clean links")
+        app.leaveSettings()
         open("/shop", "Shop")
         app.tapInPage("Buy")
         app.waitUntil("the whole address arrives") {
@@ -154,9 +168,8 @@ class PrivacyTest : FeatureTest() {
         site.waitForWords("gpc true")
         assertEquals("1", site.requests.first { it.path == "/gpc" }.headers["sec-gpc"])
         app.openSettings()
-        app.tapInList("Ask sites not to sell my data")
-        SystemClock.sleep(1_000)
-        app.back()
+        app.setting("Ask sites not to sell my data")
+        app.leaveSettings()
         site.forget()
         app.type(site.url("/gpc"))
         app.waitUntil("the page is asked for") { site.hits("/gpc") > 0 }
@@ -201,7 +214,7 @@ class PrivacyTest : FeatureTest() {
         )
         open("/keep", "Keep")
         site.waitForWords("was::undefined")
-        app.tap(By.desc("Reload"))
+        app.menu("Reload")
         site.waitForWords("was:kept=1:1")
         site.forget()
         app.menu("Clear browsing data")

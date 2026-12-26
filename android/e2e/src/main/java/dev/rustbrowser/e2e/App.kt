@@ -206,8 +206,13 @@ class App {
         tap(text)
     }
 
-    /** Opens the menu and picks something in it. */
+    /** Opens the menu and picks something in it, in its row of icons or below. */
     fun menu(item: String) {
+        openMenu()
+        if (item in STRIP) tap(By.desc(item)) else tapInList(item)
+    }
+
+    fun openMenu() {
         tap(By.desc("Menu"))
         // A busy phone can lose a touch, and people tap again.
         if (find(By.text("New private tab"), 15_000) == null) {
@@ -215,8 +220,17 @@ class App {
             tap(By.desc("Menu"))
             see("New private tab")
         }
-        tapInList(item)
     }
+
+    /** The page has everything, and nothing loads any more. */
+    fun loaded(timeout: Long = 40_000) {
+        see(address, timeout)
+        seeNoMore(By.res("progress"), timeout)
+    }
+
+    fun goHome() = tap(By.desc("Home page"))
+
+    fun openTabs() = tap(By.res("tabs-button"))
 
     /** Opens what the shield in the address bar is for, and turns its large switch. */
     fun turnShield() {
@@ -231,7 +245,49 @@ class App {
 
     fun openSettings() {
         menu("Settings")
-        see("Address bar")
+        see(SETTINGS_SEARCH)
+    }
+
+    /** Lets the search of the settings lead to where a setting is. */
+    fun findSetting(name: String) {
+        waitUntil("the settings can be searched") {
+            find(SETTINGS_SEARCH, 1_000) != null || run {
+                back()
+                false
+            }
+        }
+        fill(name)
+        var opened = false
+        waitUntil("\"$name\" is found") {
+            try {
+                // The field has the same text.
+                val found = device.findObjects(By.text(name)).firstOrNull { it.className != "android.widget.EditText" }
+                found?.click()
+                opened = opened || found != null
+            } catch (error: StaleObjectException) {
+                Log.i(TAG, "The list of settings just changed")
+            }
+            opened && find(SETTINGS_SEARCH, 1_000) == null
+        }
+        SystemClock.sleep(500)
+    }
+
+    /** Finds a setting and taps it. */
+    fun setting(name: String) {
+        findSetting(name)
+        tapInList(name)
+    }
+
+    /** Back to the page, from wherever in the settings. */
+    fun leaveSettings() {
+        // Written before the screen goes.
+        SystemClock.sleep(1_000)
+        waitUntil("the settings are closed") {
+            find(address, 1_000) != null || run {
+                back()
+                false
+            }
+        }
     }
 
     fun back() {
@@ -258,7 +314,7 @@ class App {
 
     /** The color in the middle of the page, or somewhere else on the screen. */
     fun color(x: Float = 0.5f, y: Float = 0.6f): Int {
-        val picture = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "There is no screenshot" }
+        val picture = takeScreenshot()
             .copy(Bitmap.Config.ARGB_8888, false)
         return picture.getPixel((picture.width * x).toInt(), (picture.height * y).toInt())
     }
@@ -311,9 +367,14 @@ class App {
     }
 
     /** Answers Android's own question, if this version asks one. */
-    fun allowInAndroid(timeout: Long = 8_000) = answerAndroid(ALLOW, timeout)
+    fun allowInAndroid(timeout: Long = 20_000) = answerAndroid(ALLOW, timeout)
 
-    fun refuseInAndroid(timeout: Long = 8_000) = answerAndroid(REFUSE, timeout)
+    /** Android 13 asks once whether notifications may be shown, such as the controls of what plays. A busy phone needs a while for that. */
+    fun allowControls() {
+        if (Build.VERSION.SDK_INT >= 33) allowInAndroid(30_000)
+    }
+
+    fun refuseInAndroid(timeout: Long = 20_000) = answerAndroid(REFUSE, timeout)
 
     private fun answerAndroid(answer: BySelector, timeout: Long) {
         if (find(answer, timeout) == null) return
@@ -336,6 +397,19 @@ class App {
             val hint = By.text(Pattern.compile("(?i)got it"))
             if (find(hint, 0) != null) tap(hint)
             shell("dumpsys window").lineSequence().any { "mCurrentFocus=" in it && "$APP.MainActivity" in it }
+        }
+    }
+
+    /** The row moves with the keyboard and the suggestions, and a busy phone can lose a tap meanwhile. */
+    fun pasteAndGo() {
+        val button = By.text("Paste and go")
+        tap(button)
+        waitUntil("the copied address is opened") {
+            device.wait(Until.gone(button), 5_000) || run {
+                Log.i(TAG, "The tap on \"Paste and go\" was lost")
+                tap(button)
+                false
+            }
         }
     }
 
@@ -379,7 +453,12 @@ class App {
         while (true) {
             // Compose may replace the object between finding and tapping it.
             try {
-                (find(what) ?: error("Not on screen: $what\n${visibleTexts()}")).click()
+                val found = find(what) ?: error("Not on screen: $what\n${visibleTexts()}")
+                // While the keyboard comes or a sheet opens, it is somewhere else a moment later.
+                val place = found.visibleBounds
+                SystemClock.sleep(150)
+                if (find(what, 0)?.visibleBounds != place && SystemClock.uptimeMillis() < end) continue
+                found.click()
                 return
             } catch (error: StaleObjectException) {
                 if (SystemClock.uptimeMillis() > end) throw error
@@ -461,7 +540,7 @@ class App {
             null
         }
         // The size with all bars, which `device.displayHeight` leaves out on old versions.
-        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "There is no screenshot" }
+        val screen = takeScreenshot()
         val x = found?.x ?: (screen.width * place.first).toInt()
         val y = found?.y ?: (screen.height * place.second).toInt()
         Log.i(TAG, "Key at $x, $y, ${if (found == null) "by its usual place" else "found"}")
@@ -595,16 +674,18 @@ class App {
         return text
     }
 
+    /** A busy emulator sometimes needs more than one request. */
+    private fun takeScreenshot(): Bitmap {
+        repeat(6) {
+            instrumentation.uiAutomation.takeScreenshot()?.let { return it }
+            SystemClock.sleep(2_000)
+        }
+        error("There is no screenshot")
+    }
+
     fun screenshot(name: String): Bitmap {
         val directory = checkNotNull(instrumentation.targetContext.getExternalFilesDir("screenshots"))
-        // A busy emulator sometimes needs more than one request.
-        var shot = instrumentation.uiAutomation.takeScreenshot()
-        for (attempt in 1..5) {
-            if (shot != null) break
-            SystemClock.sleep(2_000)
-            shot = instrumentation.uiAutomation.takeScreenshot()
-        }
-        val picture = checkNotNull(shot) { "There is no screenshot" }
+        val picture = takeScreenshot()
             .copy(Bitmap.Config.ARGB_8888, false)
         File(directory, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return picture
@@ -662,6 +743,12 @@ class App {
 
         private val ADDRESS_FIELD: BySelector = By.res("address-bar").clazz("android.widget.EditText")
         val address: BySelector = By.res("address-bar")
+        private val SETTINGS_SEARCH: BySelector = By.res("settings-search")
+
+        /** What the menu shows as icons, whose names only screen readers say. */
+        private val STRIP = setOf(
+            "Forward", "Add bookmark", "Edit bookmark", "Save page offline", "About this site", "Reload", "Stop loading",
+        )
         private val PAGE: BySelector = By.pkg(APP).clazz("android.webkit.WebView")
 
         private const val KEYBOARD = "com.google.android.inputmethod.latin"
@@ -674,3 +761,9 @@ class App {
         )
     }
 }
+
+/**
+ * Holds a finger on it. `longClick` lifts it after 600 ms, and a phone that is just drawing for 200 ms
+ * then sees finger down and up at once: a tap.
+ */
+fun UiObject2.hold() = click(1_500)

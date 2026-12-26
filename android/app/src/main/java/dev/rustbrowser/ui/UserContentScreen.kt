@@ -58,7 +58,7 @@ fun UserContentScreen(engine: BrowserEngine, onBack: () -> Unit) {
             TextButton({ new(UserContentKind.STYLE, "") }) { Text(stringResource(R.string.new_style)) }
         }
         if (contents.value.isEmpty()) return@FullScreen EmptyNotice(stringResource(R.string.no_user_content))
-        LazyColumn {
+        LazyColumn(contentPadding = screenEnd()) {
             items(contents.value, key = { it.id }) { content ->
                 val isStyle = content.kind == UserContentKind.STYLE
                 ListItem(
@@ -99,7 +99,7 @@ private fun UserContentEditor(
     FullScreen(stringResource(if (isStyle) R.string.style else R.string.script), onBack, actions = {
         TextButton({ onSave(draft) { problem = it } }) { Text(stringResource(R.string.save)) }
     }) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(screenEnd()).padding(16.dp)) {
             if (isStyle) {
                 NameField(draft.name) { draft = draft.copy(name = it) }
                 AddressTextField(draft.site, null, R.string.style_site) { draft = draft.copy(site = it) }

@@ -161,11 +161,17 @@ ALTER TABLE site_settings ADD COLUMN allow_fingerprinting INTEGER NOT NULL DEFAU
 ALTER TABLE site_settings ADD COLUMN block_notices INTEGER;
 ";
 
+const FOLDERS_AND_SCRIPTS: &str = "
+ALTER TABLE site_settings ADD COLUMN allow_scripts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE downloads ADD COLUMN folder TEXT;
+";
+
 const STEPS: &[&[&str]] = &[
     &[BOOKMARKS_AND_HISTORY, HISTORY_REMOVED_TRIGGER],
     &[SITES_AND_DOWNLOADS],
     &[START_PAGE_AND_EXTRAS],
     &[SHIELDS_PER_SITE],
+    &[FOLDERS_AND_SCRIPTS],
 ];
 
 pub(crate) const LATEST: i64 = STEPS.len() as i64;

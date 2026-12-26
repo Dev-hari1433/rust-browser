@@ -1,6 +1,7 @@
 package dev.rustbrowser.engine
 
 import android.content.Context
+import android.content.Intent
 import android.util.Log
 import android.view.View
 import androidx.annotation.MainThread
@@ -23,6 +24,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -63,7 +65,13 @@ interface Engine : EnginePort {
 
     /** Connects to a site that is likely to be opened next. Nothing is sent to it yet. */
     fun preconnect(url: String)
+
+    /** Returns whether it was about something that the engine showed outside of the app. */
+    fun onIntent(intent: Intent): Boolean
 }
+
+/** A page with a long text to read. */
+data class Article(val tab: ULong, val url: String)
 
 /** What the engine tells the app rather than Rust. */
 @MainThread
@@ -80,6 +88,9 @@ interface EngineHost {
 
     /** The icon of a site, as a PNG file. */
     fun onIcon(host: String, picture: ByteArray)
+
+    /** The page of a tab has a text that the reader mode could show. */
+    fun onArticle(tab: ULong, url: String)
 
     /** Stored data of sites is about to go, and what the app keeps about them has to go too. */
     fun onForget()
@@ -117,7 +128,7 @@ class BrowserEngine(
     private val _state = MutableStateFlow(
         BrowserState(
             activeTab = null, tabs = emptyList(), canUndoClose = false,
-            blockedRequests = 0uL, blockedTotal = 0uL, savedBytes = 0uL, savedMillis = 0uL, find = null,
+            groups = emptyList(), blockedRequests = 0uL, blockedTotal = 0uL, savedBytes = 0uL, savedMillis = 0uL, find = null,
         ),
     )
     val state: StateFlow<BrowserState> = _state.asStateFlow()
@@ -128,6 +139,10 @@ class BrowserEngine(
 
     private val _downloads = MutableStateFlow<List<DownloadInfo>>(emptyList())
     val downloads: StateFlow<List<DownloadInfo>> = _downloads.asStateFlow()
+
+    private val _knownDownloads = MutableStateFlow<List<DownloadInfo>?>(null)
+    /** The same, but null until the core has said what there is. */
+    val knownDownloads: StateFlow<List<DownloadInfo>?> = _knownDownloads.asStateFlow()
 
     private val _prompts = MutableStateFlow<List<Prompt>>(emptyList())
     /** What pages wait for the user to answer, oldest first. */
@@ -157,6 +172,10 @@ class BrowserEngine(
     /** Arrive on the main thread. */
     val messages: SharedFlow<Message> = _messages.asSharedFlow()
 
+    private val _articles = MutableSharedFlow<Article>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    /** Pages with a long text, as they finish loading. */
+    val articles: SharedFlow<Article> = _articles.asSharedFlow()
+
     private val _internalPages = Channel<InternalPage>(Channel.UNLIMITED)
     /** Pages of the app itself that were asked for by address, such as `about:perf`. */
     val internalPages: Flow<InternalPage> = _internalPages.receiveAsFlow()
@@ -169,6 +188,7 @@ class BrowserEngine(
 
         override fun onDownloadsChanged(downloads: List<DownloadInfo>) {
             _downloads.value = downloads
+            _knownDownloads.value = downloads
         }
 
         override fun onSettingsChanged(settings: Settings) {
@@ -205,6 +225,10 @@ class BrowserEngine(
         override fun onAndroidPermissions(request: PermissionRequest) = _permissions.update { it + request }
 
         override fun onIcon(host: String, picture: ByteArray) = icons.store(host, picture)
+
+        override fun onArticle(tab: ULong, url: String) {
+            _articles.tryEmit(Article(tab, url))
+        }
 
         override fun onForget() = icons.clear()
 
@@ -319,6 +343,8 @@ class BrowserEngine(
     fun preconnect(url: String) {
         if (url.startsWith("https://")) onEngine { preconnect(url) }
     }
+
+    fun onIntent(intent: Intent): Boolean = _engine.value?.onIntent(intent) == true
 
     fun createView(context: Context, engine: Engine): View = engine.createView(context)
 

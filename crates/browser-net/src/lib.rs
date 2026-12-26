@@ -21,6 +21,7 @@ pub mod policy;
 pub mod probe;
 pub mod request;
 pub mod resolver;
+mod scriptlets;
 pub mod shields;
 mod stats;
 pub mod suggest;
@@ -29,7 +30,7 @@ mod testing;
 pub mod tracking;
 
 pub use archive::{Archive, ArchiveError, archive};
-pub use blocker::{AdblockPolicy, ContentBlocker};
+pub use blocker::{AdblockPolicy, ContentBlocker, Tap};
 pub use cache::{CacheControl, CacheKey, Freshness, MemoryCache, StoredResponse, freshness};
 pub use certificate::{CertificateError, CertificateInfo};
 pub use client::{HttpClient, HttpError, tls_config};

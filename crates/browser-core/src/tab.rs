@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::{Position, Url};
 
+use crate::groups::GroupId;
 use crate::history::NavigationHistory;
 
 const PROGRESS_STARTED: u8 = 10;
@@ -165,6 +166,9 @@ pub struct Tab {
     live: bool,
     /// Value of the session's activation counter when this tab was last in use.
     pub(crate) last_used: u64,
+    /// The same as a time, in milliseconds since 1970, which outlives the session.
+    pub(crate) used_at: i64,
+    pub(crate) group: Option<GroupId>,
     /// The tab whose page opened this one.
     pub(crate) opener: Option<TabId>,
     /// How often the page crashed since the tab last moved to another one.
@@ -192,6 +196,8 @@ impl Tab {
             private: false,
             live: false,
             last_used: 0,
+            used_at: 0,
+            group: None,
             opener: None,
             crashes: 0,
             details: TabDetails::default(),
@@ -262,6 +268,10 @@ impl Tab {
         self.details.home || (self.url.is_none() && !self.live)
     }
 
+    pub fn group(&self) -> Option<GroupId> {
+        self.group
+    }
+
     /// Where the blocked requests of the current page wanted to go, most often first.
     pub fn blocked_hosts(&self) -> Vec<(String, u32)> {
         let mut hosts = self.blocked_hosts.clone();
@@ -329,7 +339,13 @@ impl Tab {
     }
 
     pub(crate) fn reset(&mut self) {
-        let blank = Self { private: self.private, last_used: self.last_used, ..Self::new(self.id) };
+        let blank = Self {
+            private: self.private,
+            last_used: self.last_used,
+            used_at: self.used_at,
+            group: self.group,
+            ..Self::new(self.id)
+        };
         *self = blank;
     }
 

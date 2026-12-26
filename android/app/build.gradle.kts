@@ -24,6 +24,10 @@ val rustTarget = when (abi) {
 fun secret(name: String): String? =
     providers.gradleProperty(name).orElse(providers.environmentVariable(name)).orNull?.takeIf(String::isNotBlank)
 
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+}
+
 android {
     namespace = "dev.rustbrowser"
     compileSdk {
@@ -106,6 +110,7 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(if (abi == "arm64-v8a") libs.geckoview.arm64 else libs.geckoview.x64)
     implementation(libs.jna) { artifact { type = "aar" } }
+    implementation(libs.zxing.core)
 
     testImplementation(libs.coroutines.test)
     testImplementation(libs.junit)

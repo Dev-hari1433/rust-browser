@@ -1,11 +1,14 @@
 package dev.rustbrowser.e2e
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.StaleObjectException
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.regex.Pattern
 import org.junit.Assert.assertEquals
@@ -73,8 +76,10 @@ class LibraryTest : FeatureTest() {
         val small = ByteArray(300_000) { (it * 7).toByte() }
         val large = ByteArray(3_000_000) { (it * 31 + it / 1000).toByte() }
         fun headers(name: String) = listOf("Content-Disposition: attachment; filename=\"$name\"", "ETag: \"$name\"")
+        // Not done before the test has seen it on its way, however busy the phone is.
+        var speed = 20_000
         site.on("/tides.bin") { Answer(small, "application/octet-stream", headers = headers("e2e-tides.bin")) }
-        site.on("/waves.bin") { Answer(large, "application/octet-stream", headers = headers("e2e-waves.bin"), bytesPerSecond = 150_000) }
+        site.on("/waves.bin") { Answer(large, "application/octet-stream", headers = headers("e2e-waves.bin"), speed = { speed }) }
         site.page(
             "/files", "Files", "#fff",
             "<h1>Files</h1><a class=big href='/tides.bin'>Get tides</a><a class=big href='/waves.bin'>Get waves</a>",
@@ -85,7 +90,19 @@ class LibraryTest : FeatureTest() {
         app.allowInAndroid()
         app.waitUntil("the whole file is in the shared folder") { sha256Of("e2e-tides.bin") == sha256(small) }
 
+        app.waitUntil("Android tells that it is there") {
+            app.shell("dumpsys notification --noredact").let { "Download complete" in it && "e2e-tides.bin" in it }
+        }
+
         app.tapInPage("Get waves")
+        app.waitUntil("Android shows how far it is") {
+            app.shell("dumpsys notification --noredact").let { "e2e-waves.bin" in it && " of 3" in it }
+        }
+        app.device.openNotification()
+        app.see(By.textContains("e2e-waves.bin"))
+        SystemClock.sleep(1_500)
+        app.screenshot("download-notifications")
+        app.device.pressBack()
         app.menu("Downloads")
         app.see("e2e-tides.bin")
         app.see("e2e-waves.bin")
@@ -97,11 +114,133 @@ class LibraryTest : FeatureTest() {
         val asked = site.hits("/waves.bin")
         SystemClock.sleep(3_000)
         assertEquals("it rests", asked, site.hits("/waves.bin"))
+        speed = 500_000
         app.tap(By.desc("Continue"))
         app.waitUntil("the large file is whole", 90_000) { sha256Of("e2e-waves.bin") == sha256(large) }
         val ranges = site.requests.filter { it.path == "/waves.bin" }.map { it.headers["range"] }
         Log.i("E2E", "RESULT download ranges: $ranges")
         assertTrue("it went on where it stopped: $ranges", ranges.any { it != null && it != "bytes=0-" })
+    }
+
+    /** Android ends apps that nobody looks at, but the notification stays. */
+    @Test
+    fun aDownloadGoesOnAfterTheAppHasEnded() {
+        val content = ByteArray(1_500_000) { (it * 13 + it / 700).toByte() }
+        var speed = 10_000
+        site.on("/night.bin") {
+            Answer(
+                content, "application/octet-stream", speed = { speed },
+                headers = listOf("Content-Disposition: attachment; filename=\"e2e-night.bin\"", "ETag: \"night\""),
+            )
+        }
+        site.page("/night", "Night", "#fff", "<h1>Night</h1><a class=big href='/night.bin'>Get night</a>")
+        app.shell("rm -f /sdcard/Download/e2e-night.bin")
+        open("/night", "Night")
+        app.tapInPage("Get night")
+        app.allowControls()
+        app.menu("Downloads")
+        app.tap(By.desc("Pause"))
+        app.see(By.textContains("paused"))
+        speed = 500_000
+        app.device.pressHome()
+        app.waitUntil("Android has ended the app") {
+            app.shell("am kill $APP")
+            app.pid().isEmpty()
+        }
+        app.device.openNotification()
+        app.see(By.text("Download paused"))
+        app.screenshot("download-paused")
+        app.tap(By.text("Continue"))
+        app.waitUntil("the file is whole", 90_000) { sha256Of("e2e-night.bin") == sha256(content) }
+        app.see(By.textContains("Download complete"))
+        app.device.pressBack()
+        app.shell("rm -f /sdcard/Download/e2e-night.bin")
+    }
+
+    /** Where a file goes, and what can be done with it afterwards. */
+    @Test
+    fun downloadsAreSortedFoundRenamedAndDeleted() {
+        val picture = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        val notes = "High water at noon".toByteArray()
+        fun attachment(name: String) = listOf("Content-Disposition: attachment; filename=\"$name\"")
+        site.on("/beach.png") { Answer(picture, "image/png", headers = attachment("e2e-beach.png")) }
+        site.on("/notes.txt") { Answer(notes, "text/plain", headers = attachment("e2e-notes.txt")) }
+        site.page(
+            "/things", "Things", "#fff",
+            "<h1>Things</h1><a class=big href='/beach.png'>Get picture</a><a class=big href='/notes.txt'>Get notes</a>",
+        )
+        val names = listOf("e2e-beach.png", "e2e-notes.txt", "e2e-tide table.txt", "e2e-high tide.txt")
+        fun remains() = app.shell("ls /sdcard/Download").lines().filter { it in names }.sorted()
+        app.shell("rm -f /sdcard/Download/e2e-beach.png /sdcard/Download/e2e-notes.txt")
+        open("/things", "Things")
+        app.tapInPage("Get picture")
+        app.allowInAndroid()
+        app.waitUntil("the picture is saved") { "e2e-beach.png" in remains() }
+
+        // Asked first, the user gives it another name.
+        app.openSettings()
+        app.setting("Ask where to save")
+        app.leaveSettings()
+        app.tapInPage("Get notes")
+        app.see("Folder")
+        app.screenshot("ask-where-to-save")
+        app.fill("e2e-tide table.txt")
+        app.tap("Download")
+        app.waitUntil("the notes are saved") { "e2e-tide table.txt" in remains() }
+
+        app.menu("Downloads")
+        app.see("Today")
+        app.see(By.textContains(" free"))
+        app.see("e2e-beach.png")
+        app.see("e2e-tide table.txt")
+        SystemClock.sleep(1_000)
+        app.screenshot("downloads-sorted")
+        app.tap("Images")
+        app.seeNoMore(By.text("e2e-tide table.txt"))
+        app.see("e2e-beach.png")
+        app.tap("Audio")
+        app.see("No downloads like that")
+        app.tap("All")
+        app.fill("tide")
+        app.seeNoMore(By.text("e2e-beach.png"))
+
+        app.tap(By.desc("More for this file"))
+        app.tap("Rename")
+        // A dialog is a window of its own, where Compose does not tell the names of its parts.
+        fun field(name: String) = By.clazz("android.widget.EditText").text(name)
+        app.waitUntil("the name is typed") {
+            app.find(field("e2e-tide table.txt"), 1_000)?.text = "e2e-high tide.txt"
+            app.find(field("e2e-high tide.txt"), 1_000) != null
+        }
+        // The keyboard may move the dialog.
+        SystemClock.sleep(1_000)
+        // The title says the same.
+        app.device.findObjects(By.text("Rename")).maxBy { it.visibleCenter.y }.click()
+        app.seeNoMore(By.text("Cancel"))
+        app.see("e2e-high tide.txt")
+        app.waitUntil("Android calls it that, too") { remains() == listOf("e2e-beach.png", "e2e-high tide.txt") }
+
+        app.tap(By.desc("More for this file"))
+        app.tap("Delete")
+        app.see("Remove this download?")
+        app.tap("Delete the file from this phone, too")
+        app.tap("Delete")
+        app.see("No downloads like that")
+        app.waitUntil("the file is gone") { remains() == listOf("e2e-beach.png") }
+
+        // The other one only leaves the list.
+        app.tap(By.desc("Clear"))
+        app.see("e2e-beach.png")
+        app.tap(By.desc("More for this file"))
+        app.tap("Delete")
+        app.see("Remove this download?")
+        app.tap("Delete")
+        app.see("No downloads")
+        SystemClock.sleep(2_000)
+        assertEquals(listOf("e2e-beach.png"), remains())
+        app.shell("rm -f /sdcard/Download/e2e-beach.png")
     }
 
     /**
@@ -152,10 +291,11 @@ class LibraryTest : FeatureTest() {
     @Test
     fun downloadsSurviveRapidTaps() {
         val files = (1..5).associateWith { file -> ByteArray(4_000_000) { (it * file + it / 1000).toByte() } }
-        // Slow, so that none of them is done before the tapping is.
+        // Slow, so that none of them is done before the tapping is, however long a busy phone needs for it.
+        var speed = 5_000
         for ((number, content) in files) {
             val headers = listOf("Content-Disposition: attachment; filename=\"e2e-rapid-$number.bin\"", "ETag: \"$number\"")
-            site.on("/rapid-$number.bin") { Answer(content, "application/octet-stream", headers = headers, bytesPerSecond = 40_000) }
+            site.on("/rapid-$number.bin") { Answer(content, "application/octet-stream", headers = headers, speed = { speed }) }
         }
         site.page(
             "/rapid", "Several files", "#fff",
@@ -205,7 +345,8 @@ class LibraryTest : FeatureTest() {
         }
         val left = files.keys.filter { app.find(By.text("e2e-rapid-$it.bin"), 0) != null }
         assertEquals("three are left", 3, left.size)
-        app.waitUntil("they are whole", 300_000) {
+        speed = 100_000
+        app.waitUntil("they are whole", 480_000) {
             touch("Continue", 0)
             left.all { sha256Of("e2e-rapid-$it.bin") == sha256(files.getValue(it)) }
         }

@@ -104,6 +104,14 @@ impl Storage {
         self.read(|db| items(db, &sql, params![limit, offset, query.expression]))
     }
 
+    /// The page of each site that was visited most often and recently, best site first.
+    pub fn frequent_sites(&self, limit: u32) -> Result<Vec<HistoryItem>> {
+        // SQLite takes the other columns from the row with the highest score.
+        const SQL: &str = "SELECT id, url, title, visits, last_visit, max(score) AS best
+             FROM history GROUP BY host ORDER BY best DESC LIMIT ?1";
+        self.read(|db| items(db, SQL, params![limit]))
+    }
+
     pub fn delete_history_item(&self, id: i64) -> Result<()> {
         self.erase(|db| {
             db.execute("DELETE FROM history WHERE id = ?1", [id])?;
@@ -229,6 +237,20 @@ mod tests {
         assert_eq!(items[0].url, "https://example.com/a");
         assert_eq!(items[0].title.as_deref(), Some("A page"));
         assert_eq!((items[0].visits, items[0].visited_at), (2, START + 5));
+    }
+
+    #[test]
+    fn frequent_sites_are_there_once_with_their_best_page() {
+        let (storage, clock) = memory();
+        for path in ["a", "a", "b"] {
+            storage.record_visit(&format!("https://often.example/{path}"), Some(path)).unwrap();
+            clock.advance(5);
+        }
+        storage.record_visit("https://once.example/", None).unwrap();
+        let sites = storage.frequent_sites(5).unwrap();
+        let found: Vec<_> = sites.iter().map(|site| (site.url.as_str(), site.visits)).collect();
+        assert_eq!(found, [("https://often.example/a", 2), ("https://once.example/", 1)]);
+        assert_eq!(storage.frequent_sites(1).unwrap().len(), 1);
     }
 
     #[test]

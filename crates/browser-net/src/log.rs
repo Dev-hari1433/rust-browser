@@ -32,7 +32,7 @@ impl RequestOutcome {
             Decision::Clean(_) => Self::Cleaned,
             Decision::Upgrade(_) | Decision::Block(BlockReason::Insecure) => Self::Upgraded,
             Decision::Block(BlockReason::PrivateNetwork) => Self::PrivateNetwork,
-            Decision::Block(_) | Decision::Respond { .. } => Self::Blocked,
+            Decision::Block(_) | Decision::Substitute(..) => Self::Blocked,
         }
     }
 }

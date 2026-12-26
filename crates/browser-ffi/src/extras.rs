@@ -5,23 +5,27 @@ use std::path::Path;
 use std::sync::PoisonError;
 use std::sync::mpsc;
 
-use browser_core::{BUILT_IN_ENGINES, SearchEngine as Engine, resolve_input, tombstone};
+use browser_core::{
+    BUILT_IN_ENGINES, GroupId, SearchEngine as Engine, TabId, Url, resolve_input, site_of,
+    tombstone,
+};
 use browser_ext::{Site, UserScript};
-use browser_net::{DiagnosticServer, search_suggestions};
+use browser_net::{DiagnosticServer, search_suggestions, strip_tracking};
 
 use crate::browser::{ANSWER, Browser, converted};
 use crate::controller::Input;
 use crate::diagnostics::{self, Server, version_info};
 use crate::services::crash_reports;
 use crate::types::{
-    AdblockInfo, BlockedHost, BrowserError, ClearOptions, ConsoleMessage, CrashReport,
-    LoggedRequest, SavedPage, SearchEngine, Shortcut, TabHistoryEntry, UserContent,
-    UserContentKind, VersionInfo,
+    AdblockInfo, BlockedHost, BrowserError, ClearOptions, ClosedTab, ConsoleMessage, CrashReport,
+    LoggedRequest, SavedPage, SearchEngine, Shortcut, Suggestion, SuggestionKind, TabHistoryEntry,
+    UserContent, UserContentKind, VersionInfo,
 };
 
 const MAX_SEARCH_SUGGESTIONS: usize = 6;
 const MAX_CUSTOM_ENGINES: usize = 30;
 const TOP_HOSTS: usize = 20;
+const MAX_HIDDEN_SITES: usize = 200;
 /// Writes a report about a crash outside of Rust. Works without a `Browser`, because there
 /// may be none yet.
 #[uniffi::export]
@@ -49,6 +53,111 @@ impl Browser {
     /// Opens a link of the current page in a new tab, which leads back to this one.
     pub fn open_link(&self, url: String, background: bool) {
         self.input(Input::OpenLink { url, background });
+    }
+
+    /// The address without what only serves to follow people around.
+    pub fn clean_link(&self, url: String) -> String {
+        let clean = Url::parse(&url).ok().and_then(|url| strip_tracking(&url));
+        clean.map_or(url, String::from)
+    }
+
+    /// The tabs that can be opened again, the latest first, and then those that were put
+    /// away.
+    pub fn closed_tabs(&self) -> Vec<ClosedTab> {
+        let (reply, answer) = mpsc::channel();
+        self.input(Input::ClosedTabs(reply));
+        answer.recv_timeout(ANSWER).unwrap_or_default()
+    }
+
+    /// Opens one of the `closed_tabs`.
+    pub fn reopen_tab(&self, id: u64) {
+        self.input(Input::Reopen(TabId(id)));
+    }
+
+    pub fn forget_closed_tabs(&self) {
+        self.input(Input::ForgetClosedTabs);
+    }
+
+    /// Puts tabs, which have to be equally private, into a new group. Without a colour, it
+    /// gets one that no other group has.
+    pub fn create_group(&self, tabs: Vec<u64>, name: String, color: Option<u8>) {
+        let tabs = tabs.into_iter().map(TabId).collect();
+        self.input(Input::CreateGroup { tabs, name, color });
+    }
+
+    pub fn add_to_group(&self, tab: u64, group: u64) {
+        self.input(Input::AddToGroup { tab: TabId(tab), group: GroupId(group) });
+    }
+
+    pub fn leave_group(&self, tab: u64) {
+        self.input(Input::LeaveGroup(TabId(tab)));
+    }
+
+    pub fn change_group(&self, group: u64, name: String, color: u8) {
+        self.input(Input::ChangeGroup { group: GroupId(group), name, color });
+    }
+
+    /// Opens an empty tab at the end of a group.
+    pub fn new_tab_in_group(&self, group: u64) {
+        self.input(Input::NewTabInGroup(GroupId(group)));
+    }
+
+    /// Closes the tabs in it as well. One undo brings all of them back.
+    pub fn close_group(&self, group: u64) {
+        self.input(Input::CloseGroup(GroupId(group)));
+    }
+
+    /// The tabs stay.
+    pub fn dissolve_group(&self, group: u64) {
+        self.input(Input::DissolveGroup(GroupId(group)));
+    }
+
+    /// Call when the user leaves with Exit. Closes the tabs that are not to be kept, and
+    /// returns once everything is saved.
+    pub fn exit(&self) {
+        let (reply, answer) = mpsc::channel();
+        self.input(Input::Exit(reply));
+        let _ = answer.recv_timeout(ANSWER);
+    }
+
+    /// The sites that the user visits most, for the start page.
+    pub fn frequent_sites(&self, limit: u32) -> Vec<Suggestion> {
+        let hidden = self.services.config().hidden_top_sites;
+        let more = u32::try_from(hidden.len()).unwrap_or(u32::MAX);
+        let sites = self.services.storage.frequent_sites(limit.saturating_add(more));
+        let sites = sites.unwrap_or_else(|error| {
+            tracing::error!(%error, "could not read the frequent sites");
+            Vec::new()
+        });
+        let host = |url: &str| Url::parse(url).ok().and_then(|url| site_of(&url));
+        let shown = sites
+            .into_iter()
+            .filter(|site| host(&site.url).is_some_and(|host| !hidden.contains(&host)));
+        let shown = shown.take(usize::try_from(limit).unwrap_or(usize::MAX));
+        shown
+            .map(|site| Suggestion {
+                title: site.title,
+                url: site.url,
+                kind: SuggestionKind::History,
+            })
+            .collect()
+    }
+
+    /// Takes a site out of `frequent_sites`. The history keeps it.
+    pub fn hide_frequent_site(&self, url: String) -> Result<(), BrowserError> {
+        let Some(host) = Url::parse(&url).ok().and_then(|url| site_of(&url)) else {
+            return Ok(());
+        };
+        self.services.change_config(|config| {
+            let mut config = config.clone();
+            config.hidden_top_sites.retain(|known| *known != host);
+            config.hidden_top_sites.push(host);
+            let excess = config.hidden_top_sites.len().saturating_sub(MAX_HIDDEN_SITES);
+            config.hidden_top_sites.drain(..excess);
+            Ok(config)
+        })?;
+        self.input(Input::ConfigChanged);
+        Ok(())
     }
 
     /// Goes to an entry of `tab_history`.
@@ -109,6 +218,39 @@ impl Browser {
         Ok(())
     }
 
+    /// Changes one that the user added.
+    pub fn update_search_engine(
+        &self,
+        name: String,
+        new_name: String,
+        template: String,
+    ) -> Result<(), BrowserError> {
+        let engine = Engine::custom(&new_name, &template)?;
+        self.services.change_config(|config| {
+            let mut config = config.clone();
+            let same = |other: &str| other.eq_ignore_ascii_case(&engine.name);
+            let is_taken = BUILT_IN_ENGINES.iter().any(|known| same(known.name))
+                || config
+                    .custom_search_engines
+                    .iter()
+                    .any(|known| known.name != name && same(&known.name));
+            if is_taken {
+                let message = format!("There is already a search engine called {}.", engine.name);
+                return Err(BrowserError::Invalid(message));
+            }
+            let known = config.custom_search_engines.iter_mut();
+            let in_use = known
+                .chain([&mut config.search_engine])
+                .chain(config.private_search_engine.as_mut());
+            for known in in_use.filter(|known| known.name == name) {
+                known.clone_from(&engine);
+            }
+            Ok(config)
+        })?;
+        self.input(Input::ConfigChanged);
+        Ok(())
+    }
+
     /// If it was in use, the browser returns to its own default.
     pub fn remove_search_engine(&self, name: String) -> Result<(), BrowserError> {
         self.services.change_config(|config| {
@@ -119,6 +261,7 @@ impl Browser {
             {
                 config.search_engine = Engine::default();
             }
+            config.private_search_engine.take_if(|engine| engine.name == name);
             Ok(config)
         })?;
         self.input(Input::ConfigChanged);

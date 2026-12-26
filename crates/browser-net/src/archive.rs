@@ -201,7 +201,7 @@ async fn fetch(
     let url = match policy.decide(&request(asked.clone(), false)) {
         Decision::Allow => asked.clone(),
         Decision::Upgrade(url) | Decision::Clean(url) => url,
-        Decision::Block(_) | Decision::Respond { .. } => return None,
+        Decision::Block(_) | Decision::Substitute(..) => return None,
     };
     let load = async {
         let (url, response) = client.get_with_address(&url, []).await?;

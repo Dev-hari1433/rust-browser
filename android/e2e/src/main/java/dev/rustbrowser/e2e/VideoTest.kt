@@ -29,12 +29,21 @@ class VideoTest : FeatureTest() {
                  navigator.mediaSession.setActionHandler('nexttrack', () => say('next one'));
                  film.onplay = () => say('plays');
                  film.onpause = () => say('rests');
+                 film.onseeked = () => { if (film.paused) say('moved') };
                  // Shows that time goes on, whoever looks.
                  let seconds = 0;
                  film.ontimeupdate = () => {
                    const second = Math.floor(Date.now() / 1000);
                    if (!film.paused && second != seconds) { seconds = second; fetch('/tick') }
                  };
+                 // Whether the video is all that there is to see.
+                 let covers = false;
+                 setInterval(() => {
+                   const { left, top, width, height } = film.getBoundingClientRect();
+                   const all = !document.fullscreenElement && !left && !top && Math.abs(width - innerWidth) < 2 && Math.abs(height - innerHeight) < 2
+                     && document.elementFromPoint(innerWidth / 2, innerHeight - 2) === film;
+                   if (all != covers) say((covers = all) ? 'covers the page' : 'part of the page');
+                 }, 300);
                  document.onfullscreenchange = () => say(document.fullscreenElement ? 'full' : 'normal');
                </script>""",
         )
@@ -45,7 +54,7 @@ class VideoTest : FeatureTest() {
     private fun play() {
         app.tapInPage("Play it")
         // It plays on without an answer to the question about notifications as well.
-        app.allowInAndroid(3_000)
+        app.allowControls()
         app.waitUntil("Android plays sound of the app") { app.isPlayingSound() }
     }
 
@@ -85,10 +94,8 @@ class VideoTest : FeatureTest() {
         // Without it, the phone is quiet as soon as the app is left.
         app.shell("am start -n $APP/.MainActivity")
         app.openSettings()
-        app.tapInList("Play videos in the background")
-        SystemClock.sleep(1_000)
-        app.back()
-        app.see(App.address)
+        app.setting("Play videos in the background")
+        app.leaveSettings()
         assertItGoesOn("the setting is about the background only")
         app.device.pressHome()
         app.waitUntil("it is silent") { !app.isPlayingSound() }
@@ -115,6 +122,45 @@ class VideoTest : FeatureTest() {
         assertItGoesOn("it plays in the small window")
         SystemClock.sleep(1_500)
         app.screenshot("picture-in-picture")
+
+        // Another theme or size of the letters leaves it alone.
+        val pid = app.pid()
+        try {
+            app.shell("cmd uimode night no")
+            app.shell("settings put system font_scale 1.15")
+            SystemClock.sleep(3_000)
+            assertTrue("it is still small", isSmallWindow())
+            assertItGoesOn("it plays with another theme")
+        } finally {
+            app.shell("cmd uimode night yes")
+            app.shell("settings put system font_scale 1.0")
+        }
+        assertEquals(pid, app.pid())
+
+        // Its own buttons, which come with a touch and go again.
+        fun inWindow(name: String) = app.waitUntil("the window has \"$name\"") {
+            app.find(By.desc(name), 1_000)?.let {
+                runCatching { it.click() }.isSuccess
+            } ?: run {
+                app.find(By.pkg(APP), 1_000)?.let { runCatching { it.visibleCenter.let { at -> app.device.click(at.x, at.y) } } }
+                false
+            }
+        }
+        // They go after a moment, and a tap at that time does nothing.
+        fun press(name: String, word: String) {
+            site.forget()
+            app.waitUntil("\"$name\" works") {
+                if (!site.heard(word)) inWindow(name)
+                runCatching { site.waitForWords(word, 5_000) }.isSuccess
+            }
+        }
+        press("Pause", "rests")
+        app.waitUntil("it is silent") { !app.isPlayingSound() }
+        app.screenshot("picture-in-picture-paused")
+        press("Forward 10 seconds", "moved")
+        press("Back 10 seconds", "moved")
+        press("Play", "plays")
+        assertItGoesOn("it plays again in the small window")
         app.shell("am start -n $APP/.MainActivity")
         app.waitUntil("it is large again") { !isSmallWindow() }
         assertItGoesOn("it plays in the large window")
@@ -133,6 +179,35 @@ class VideoTest : FeatureTest() {
         app.waitUntil("nothing plays any more") { !app.isPlayingSound() }
         app.waitUntil("the controls are gone") { app.mediaState() == null }
         Log.i("E2E", "RESULT video: full screen, small window and back")
+    }
+
+    /** As most videos are watched: in the page, with other things around them. */
+    @Test
+    fun aVideoInThePageBecomesASmallWindow() {
+        play()
+        app.screenshot("video-in-page")
+        app.device.pressHome()
+        app.waitUntil("it is a small window") { isSmallWindow() }
+        assertItGoesOn("it plays in the small window")
+        SystemClock.sleep(1_500)
+        app.screenshot("picture-in-picture-from-page")
+        site.waitForWords("covers the page")
+
+        app.shell("am start -n $APP/.MainActivity")
+        app.waitUntil("it is large again") { !isSmallWindow() }
+        site.waitForWords("part of the page")
+        app.see(App.address)
+        app.seeInPage("Film")
+        assertItGoesOn("it plays in the page again")
+
+        // One that rests stays where it is.
+        site.forget()
+        app.shell("cmd media_session dispatch pause")
+        site.waitForWords("rests")
+        app.waitUntil("it is silent") { !app.isPlayingSound() }
+        app.device.pressHome()
+        SystemClock.sleep(3_000)
+        assertFalse("nothing to see in a window", isSmallWindow())
     }
 
     /** What someone watches there is nobody else's business. */

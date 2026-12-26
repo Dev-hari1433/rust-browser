@@ -25,8 +25,6 @@ class TabsTest : FeatureTest() {
         site.measuredPage("/blue", "Blue", "#00f")
     }
 
-    private fun openTabs() = app.tap(By.res("tabs-button"))
-
     private fun openRedAndGreen() {
         open("/red", "Red")
         app.waitForColor(RED)
@@ -39,7 +37,7 @@ class TabsTest : FeatureTest() {
     @Test
     fun switchingClosingAndUndo() {
         openRedAndGreen()
-        openTabs()
+        app.openTabs()
         app.see("Normal (2)")
         // The pictures show the pages.
         app.waitUntil("both pictures are there") {
@@ -65,9 +63,12 @@ class TabsTest : FeatureTest() {
         swipeBar(left = false)
         app.waitForColor(RED)
 
-        openTabs()
-        app.tap(By.desc("Show as list"))
-        app.see(By.desc("Show as grid"))
+        app.openTabs()
+        app.tap(By.desc("Tab actions"))
+        app.tap("Show as list")
+        app.tap(By.desc("Tab actions"))
+        app.see("Show as grid")
+        app.back()
         app.screenshot("tabs-as-list")
         app.waitUntil("both can be closed") { app.device.findObjects(By.desc("Close tab")).size == 2 }
         app.device.findObjects(By.desc("Close tab"))[1].click()
@@ -76,6 +77,72 @@ class TabsTest : FeatureTest() {
         app.see("Normal (2)")
         app.tap(By.res("tab-1"))
         app.waitForColor(GREEN)
+    }
+
+    /** Made from the menu of a tab and by dragging, used from the strip, and closed as one. */
+    @Test
+    fun tabsLiveInGroups() {
+        openRedAndGreen()
+        app.openTabs()
+        app.see(By.res("tab-0")).hold()
+        app.tap("Add to group")
+        app.see("New group")
+        app.fill("Trip")
+        app.tap(By.desc("Violet"))
+        app.screenshot("group-new")
+        app.tap("Create group")
+        app.see(By.res("group-0"))
+        app.see("Trip")
+        app.see("Groups (1)")
+
+        // The other one is dragged into it.
+        app.waitUntil("the green tab is in the group") {
+            val tab = app.find(By.res("tab-1"), 2_000)?.visibleBounds
+            val group = app.find(By.res("group-0"), 2_000)?.visibleBounds
+            if (tab != null && group != null) app.device.drag(tab.centerX(), tab.centerY(), group.centerX(), group.centerY(), 40)
+            app.find(By.res("tab-1"), 2_000) == null
+        }
+        app.screenshot("tabs-grouped")
+        app.tap("Groups (1)")
+        app.tap("Trip")
+        app.see(By.res("group-sheet"))
+        app.see(By.res("group-tab-1"))
+        app.screenshot("group-sheet")
+        app.fill("Rome")
+        app.tap("New tab in this group")
+        app.see(By.res("start-page"))
+        tabCount(3)
+
+        // The strip leads to the others.
+        app.see(By.res("group-strip"))
+        app.tap(By.desc("Red"))
+        app.seeInPage("Red")
+        app.waitForColor(RED)
+        app.screenshot("group-strip")
+        app.tap(By.desc("Green"))
+        app.waitForColor(GREEN)
+        app.tap(By.desc("Group: Rome"))
+        app.see(By.res("group-tab-2"))
+        app.tap(By.desc("More for this group"))
+        app.tap("Ungroup the tabs")
+        app.seeNoMore(By.res("group-strip"))
+        tabCount(3)
+
+        // Dropped onto another tab, it makes a new group, which goes and comes back as one.
+        app.openTabs()
+        app.waitUntil("two tabs are a group") {
+            val (first, second) = listOf("tab-0", "tab-1").map { app.find(By.res(it), 2_000)?.visibleBounds }
+            if (first != null && second != null) app.device.drag(second.centerX(), second.centerY(), first.centerX(), first.centerY(), 40)
+            app.find(By.res("group-0"), 2_000) != null
+        }
+        app.see("2 tabs")
+        app.withLongMessages {
+            app.tap(By.desc("Close group"))
+            app.see("Normal (1)")
+            app.tap("Undo close")
+            app.see("Normal (3)")
+        }
+        app.see("2 tabs")
     }
 
     @Test
@@ -99,9 +166,8 @@ class TabsTest : FeatureTest() {
         app.type(site.url("/traces"))
         site.waitForWords("traces:secret=1:1")
 
-        openTabs()
+        app.openTabs()
         app.see("Private (1)")
-        app.back()
         app.tap(By.desc("Close private tabs and delete their data"))
         app.see(By.res("start-page"))
         app.type(site.url("/traces"))
@@ -137,12 +203,12 @@ class TabsTest : FeatureTest() {
         tabCount(2)
         app.seeInPage("Green")
         app.waitForColor(GREEN)
-        openTabs()
+        app.openTabs()
         app.tap(By.res("tab-0"))
         app.seeInPage("Red")
 
         app.openSettings()
-        app.tapInList("Reopen tabs at the next start")
+        app.setting("Reopen tabs at the next start")
         SystemClock.sleep(3_000)
         app.start()
         app.see(By.res("start-page"))
@@ -152,10 +218,10 @@ class TabsTest : FeatureTest() {
     @Test
     fun tabsBeyondTheLimitSleepAndWakeUp() {
         app.openSettings()
-        app.tapInList("Pages kept in memory")
+        app.setting("Pages kept in memory")
         app.tap("2")
         app.see(By.text("2"))
-        app.back()
+        app.leaveSettings()
         open("/blue", "Blue")
         open("/red", "Red")
         for (path in listOf("/green" to "Green", "/blue" to "Blue")) {
@@ -173,13 +239,13 @@ class TabsTest : FeatureTest() {
         app.back()
         app.screenshot("after-about-perf")
         site.forget()
-        openTabs()
+        app.openTabs()
         app.tap(By.res("tab-0"))
         app.seeInPage("Red")
         app.waitForColor(RED)
         assertEquals("loaded again", 1, site.hits("/red"))
         // It still knows where it has been.
-        app.tap(By.desc("Back"))
+        app.back()
         app.seeInPage("Blue")
         assertTrue(site.hits("/blue") >= 1)
     }
@@ -195,7 +261,7 @@ class TabsTest : FeatureTest() {
         tabCount(2)
         site.waitForWords("loaded")
         SystemClock.sleep(2_000)
-        openTabs()
+        app.openTabs()
         app.tap(By.res("tab-1"))
         app.waitForColor(GREEN)
         app.seeInPage("Loaded")

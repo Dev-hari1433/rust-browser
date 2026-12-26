@@ -4,9 +4,13 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.pm.ActivityInfo
 import android.content.res.Resources
+import android.graphics.Bitmap
+import android.os.Build
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,12 +36,15 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -46,6 +53,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -67,6 +75,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -81,30 +90,42 @@ import dev.rustbrowser.device.VideoWindow
 import dev.rustbrowser.device.Wallpaper
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.engine.Engine
+import dev.rustbrowser.engine.MediaAction
+import dev.rustbrowser.engine.MediaCommand
 import dev.rustbrowser.engine.Message
 import dev.rustbrowser.engine.PageTouches
 import dev.rustbrowser.engine.PageView
 import dev.rustbrowser.engine.PermissionRequest
 import dev.rustbrowser.ffi.Bookmark
 import dev.rustbrowser.ffi.InternalPage
-import dev.rustbrowser.ffi.QuickAction
 import dev.rustbrowser.ffi.Settings
 import dev.rustbrowser.ffi.TabInfo
 import dev.rustbrowser.ffi.ToolbarPosition
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /** What can cover the page. */
 enum class Screen {
     TABS, BOOKMARKS, HISTORY, DOWNLOADS, SAVED_PAGES, SETTINGS, SEARCH_ENGINES, USER_CONTENT,
-    PERFORMANCE, NETWORK, ADBLOCK, ABOUT, INSPECTOR, CRASH_REPORTS,
+    PERFORMANCE, NETWORK, ADBLOCK, ABOUT, INSPECTOR, CRASH_REPORTS, MENU_ENTRIES, RECENT_TABS,
 }
 
 /** What opens over all of that. */
-private enum class Overlay { MENU, SITE_INFO, SHIELDS, CUSTOMIZE, PAGE_DETAILS, EDIT_BOOKMARK, CLEAR_DATA }
+private enum class Overlay { MENU, SITE_INFO, SHIELDS, CUSTOMIZE, PAGE_DETAILS, EDIT_BOOKMARK, CLEAR_DATA, SHRED_SITE, SCANNER, GROUP, CHOOSE_GROUP }
 
 @Composable
-fun BrowserScreen(engine: BrowserEngine) {
+fun BrowserScreen(
+    engine: BrowserEngine,
+    /** Whether the app is only the small window of a video. */
+    smallWindow: StateFlow<Boolean>,
+    /** A screen to show, set from outside of the app. */
+    wanted: MutableStateFlow<Screen?>,
+    /** Leaves the app for the small window, and returns whether there is something to show in it. */
+    openSmallWindow: () -> Boolean,
+) {
+    val small by smallWindow.collectOnMainThread()
     val state by engine.state.collectOnMainThread()
     val settings by engine.settings.collectOnMainThread()
     val failure by engine.failure.collectOnMainThread()
@@ -123,7 +144,7 @@ fun BrowserScreen(engine: BrowserEngine) {
     /** What is being typed into the address bar, if anything. */
     var draft by remember { mutableStateOf<Draft?>(null) }
     /** Which kind of tabs the tab switcher shows. */
-    var privateTabs by rememberSaveable { mutableStateOf(false) }
+    var tabKind by rememberSaveable { mutableStateOf(TabKind.NORMAL) }
     var finding by remember { mutableStateOf(false) }
     val tab = state.activeTab
     val screen = screens.lastOrNull()
@@ -143,11 +164,19 @@ fun BrowserScreen(engine: BrowserEngine) {
     }
     LaunchedEffect(app) { app.wallpaper.load() }
     LaunchedEffect(engine) { engine.internalPages.collect { show(it.screen) } }
+    LaunchedEffect(wanted) {
+        wanted.collect {
+            if (it != null) show(it)
+            wanted.value = null
+        }
+    }
     failure?.let { reason ->
         FailureScreen(reason) { scope.launch { copyFailure(context, engine, reason) } }
         return
     }
-    HidePrivateTabs(tab?.private == true || (screen == Screen.TABS && privateTabs))
+    val showsPrivate = tab?.private == true || (screen == Screen.TABS && tabKind == TabKind.PRIVATE)
+    HidePrivateTabs(showsPrivate && settings?.privateScreenshotsBlocked != false)
+    val lock = rememberPrivateLock(engine, enabled = settings?.lockPrivateTabs == true, hasPrivateTabs = state.tabs.any { it.private })
 
     fun stopEditing() {
         // Give the focus to the page. Merely clearing it would hand it straight back to
@@ -173,17 +202,50 @@ fun BrowserScreen(engine: BrowserEngine) {
     // The later ones go first. With none of them, the app is left but goes on. Android 12 and
     // later do that by themselves, but only if the app was started from the home screen.
     val activity = LocalActivity.current
-    BackHandler { activity?.moveTaskToBack(true) }
+    BackHandler { if (!openSmallWindow()) activity?.moveTaskToBack(true) }
     BackHandler(enabled = tab.canLeavePage) { engine.send { goBack() } }
     BackHandler(enabled = tab?.readerActive == true && !tab.home) { engine.send { toggleReader() } }
     BackHandler(enabled = finding, onBack = ::stopFinding)
     BackHandler(enabled = draft != null, onBack = ::stopEditing)
+    // One step back is enough to be done with typing, whatever the keyboard makes of it.
+    val isFree = overlay == null && screen == null
+    BackBeforeKeyboard(activity, enabled = finding && isFree, onBack = ::stopFinding)
+    BackBeforeKeyboard(activity, enabled = draft != null && isFree, onBack = ::stopEditing)
     BackHandler(enabled = fullScreen, onBack = engine::exitFullScreen)
-    FullScreen(engine, activity, fullScreen)
+    FullScreen(engine, activity, fullScreen || small, small)
+    // The window is only for the video.
+    LaunchedEffect(small) {
+        if (small) {
+            toPage()
+            overlay = null
+            draft = null
+        }
+    }
 
+    // They tell of the page as well.
+    LaunchedEffect(lock.closed) { if (lock.closed) overlay = null }
+    ReaderOffer(engine, tab, snackbar, enabled = settings?.offerReader == true && screen == null)
     val gestures = rememberPageGestures()
+    gestures.canPull = settings?.pullToRefresh != false
     BarsFollow(gestures, tab, engine, canHide = settings?.hideToolbar != false && screen == null && draft == null && !finding)
-    val quick = settings?.quickAction ?: QuickAction.SEARCH
+    val choices = remember(settings) { BarChoices(settings) }
+    val listen = rememberVoiceSearch(engine) { openAddress(it) }
+    fun bookmark() {
+        val url = tab.shownUrl ?: return
+        if (tab?.bookmarked == true) {
+            overlay = Overlay.EDIT_BOOKMARK
+        } else {
+            engine.change { addBookmark(url, tab?.title?.ifBlank { null } ?: url, null, emptyList()) }
+        }
+    }
+    fun exit() {
+        engine.control(MediaCommand.Do(MediaAction.PAUSE))
+        scope.launch {
+            // Only once everything is saved, and gone that has to be.
+            engine.ask(Unit) { exit() }
+            activity?.finishAndRemoveTask()
+        }
+    }
     val actions = ToolbarActions(
         onEdit = { draft = Draft(editable(tab.shownUrl.orEmpty(), selectAll = true)) },
         onSearch = { draft = Draft(TextFieldValue()) },
@@ -191,24 +253,34 @@ fun BrowserScreen(engine: BrowserEngine) {
         onShields = { overlay = Overlay.SHIELDS },
         onTabs = {
             engine.send { updateThumbnail() }
-            privateTabs = tab?.private == true
+            tabKind = if (tab?.private == true) TabKind.PRIVATE else TabKind.NORMAL
             show(Screen.TABS)
         },
         onBookmarks = { show(Screen.BOOKMARKS) },
+        onBookmark = ::bookmark,
+        onVoice = listen,
+        onCustomizeHome = { overlay = Overlay.CUSTOMIZE },
         onMenu = { overlay = Overlay.MENU },
     )
     val siblings = remember(state.tabs, tab?.private) { state.tabs.filter { it.private == (tab?.private == true) } }
+    val group = remember(state.tabs, state.groups, tab?.id, settings?.tabGroups) {
+        val id = state.tabs.find { it.id == tab?.id }?.group
+        state.groups.find { it.id == id }?.takeIf { settings?.tabGroups != false }
+    }
     val addressRow = @Composable { wide: Boolean ->
         val typed = draft
         when {
             typed != null -> AddressField(
-                typed, { draft = it },
+                typed, engine, settings, private = tab?.private == true,
+                onChange = { draft = it },
                 // Not `typed`: Go can come before the last letters are drawn.
                 onGo = { draft?.takeIf { it.text.text.isNotBlank() }?.let(::open) ?: stopEditing() },
-                ::stopEditing,
+                onCancel = ::stopEditing,
+                onVoice = listen,
+                onScan = { overlay = Overlay.SCANNER },
             )
             finding -> FindBar(engine, state.find, ::stopFinding)
-            else -> AddressBar(tab, siblings, engine, quick, wide, actions)
+            else -> AddressBar(tab, siblings, engine, choices, wide, actions)
         }
     }
 
@@ -218,17 +290,25 @@ fun BrowserScreen(engine: BrowserEngine) {
         PrivateColors(tab?.private == true) {
             SystemBars(if (screen == null) MaterialTheme.colorScheme.surface else themeColor)
             // What a screen covers is not there for screen readers either.
-            Surface(if (screen == null) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
+            Surface(if (screen == null && !(showsPrivate && lock.closed)) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
                 BarsAroundPage(
                     gestures,
-                    fullScreen = fullScreen,
+                    // There is no space for bars, even if the page has left the full screen.
+                    fullScreen = fullScreen || small,
                     atBottom = settings?.toolbarPosition == ToolbarPosition.BOTTOM,
                     canHide = settings?.hideToolbar != false,
                     // While typing, the keyboard takes the place of the buttons.
                     typing = draft != null || finding,
+                    hasButtonBar = choices.bottomBar,
                     tab = tab,
+                    background = {
+                        if (tab?.home == true) StartBackground(tab, settings, wallpaper, dimmed = draft != null)
+                    },
                     address = addressRow,
-                    buttons = { ButtonBar(tab, siblings.size, engine, quick, actions) },
+                    strip = if (group == null || tab == null) null else ({
+                        GroupStrip(engine, tab.id, group, siblings.filter { it.group == group.id }) { overlay = Overlay.GROUP }
+                    }),
+                    buttons = { ButtonBar(tab, siblings.size, engine, choices, actions) },
                     notice = {
                         val status = tab?.takeUnless { it.home || fullScreen }?.httpError
                         if (tab != null && status != null) {
@@ -246,10 +326,8 @@ fun BrowserScreen(engine: BrowserEngine) {
                     when {
                         // The suggestions cover it.
                         tab?.home == true -> if (draft == null) StartPage(
-                            engine, state, settings, wallpaper,
+                            engine, state, settings,
                             onOpen = ::openAddress,
-                            onSearch = { draft = Draft(TextFieldValue(), searchEngine = it) },
-                            onSearchEngines = { show(Screen.SEARCH_ENGINES) },
                             onCustomize = { overlay = Overlay.CUSTOMIZE },
                         )
                         tab == null || draft != null -> Unit
@@ -272,7 +350,7 @@ fun BrowserScreen(engine: BrowserEngine) {
                     }
                     // Between the bars, so that it never covers them, nor what is there to
                     // choose from while typing.
-                    if (screen == null && draft == null) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+                    if (screen == null && draft == null && !small) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
                 }
             }
         }
@@ -280,12 +358,19 @@ fun BrowserScreen(engine: BrowserEngine) {
         if (screen != null) BackHandler(onBack = back)
         if (screen != null) places.SaveableStateProvider(screen) {
             when (screen) {
-                Screen.TABS -> TabsScreen(engine, state, privateTabs, { privateTabs = it }, back)
+                Screen.TABS -> TabsScreen(
+                    engine, state, settings, tabKind,
+                    locked = showsPrivate && lock.closed,
+                    onKind = { tabKind = it },
+                    onClearData = { overlay = Overlay.CLEAR_DATA },
+                    onShow = ::show,
+                    onBack = back,
+                )
                 Screen.BOOKMARKS -> BookmarksScreen(engine, back, ::openAddress)
                 Screen.HISTORY -> HistoryScreen(engine, back, ::openAddress)
                 Screen.DOWNLOADS -> DownloadsScreen(engine, back)
                 Screen.SAVED_PAGES -> SavedPagesScreen(engine, back, onOpened = toPage)
-                Screen.SETTINGS -> SettingsScreen(engine, back, ::show, onClearData = { overlay = Overlay.CLEAR_DATA })
+                Screen.SETTINGS -> SettingsScreen(engine, app.wallpaper, back, ::show, onClearData = { overlay = Overlay.CLEAR_DATA })
                 Screen.SEARCH_ENGINES -> SearchEnginesScreen(engine, back)
                 Screen.USER_CONTENT -> UserContentScreen(engine, back)
                 Screen.PERFORMANCE -> PerformanceScreen(engine, state, back)
@@ -294,6 +379,17 @@ fun BrowserScreen(engine: BrowserEngine) {
                 Screen.ABOUT -> AboutScreen(engine, back, ::show)
                 Screen.INSPECTOR -> InspectorScreen(engine, back)
                 Screen.CRASH_REPORTS -> CrashReportsScreen(engine, back)
+                Screen.MENU_ENTRIES -> MenuEntriesScreen(engine, back)
+                Screen.RECENT_TABS -> RecentTabsScreen(engine, back, onOpened = toPage)
+            }
+        }
+        if (showsPrivate && lock.closed) {
+            // The page behind it neither shows nor says anything, and gets no touches.
+            LockedTabs(lock) {
+                tabKind = TabKind.NORMAL
+                toPage()
+                val normal = state.tabs.lastOrNull { !it.private }
+                engine.send { if (normal != null) activateTab(normal.id) else newTab(false) }
             }
         }
         if (screen != null) {
@@ -302,51 +398,103 @@ fun BrowserScreen(engine: BrowserEngine) {
     }
 
     val close = { overlay = null }
-    when (overlay) {
-        Overlay.MENU -> MenuSheet(
-            engine, tab, settings, close,
-            MenuActions(
-                onShow = ::show,
-                onFind = { finding = true },
-                onDetails = { overlay = Overlay.PAGE_DETAILS },
-                onEditBookmark = { overlay = Overlay.EDIT_BOOKMARK },
-                onClearData = { overlay = Overlay.CLEAR_DATA },
-            ),
+    /** The tab that is to go into another group. */
+    var groupedTab by remember { mutableStateOf<ULong?>(null) }
+    val groupActions = remember(engine) {
+        TileActions(
+            onOpen = {
+                engine.send { activateTab(it.id) }
+                overlay = null
+            },
+            onClose = { engine.send { closeTabById(it.id) } },
+            onOpenGroup = {},
+            onCloseGroup = { engine.send { closeGroup(it.id) } },
+            onChooseGroup = {
+                groupedTab = it.id
+                overlay = Overlay.CHOOSE_GROUP
+            },
+            onLeaveGroup = { engine.send { leaveGroup(it.id) } },
         )
-        Overlay.SITE_INFO -> if (tab != null) SiteInfoSheet(engine, tab, close) { overlay = Overlay.SHIELDS }
-        Overlay.SHIELDS -> if (tab != null) ShieldsSheet(engine, tab, close)
-        Overlay.CUSTOMIZE -> settings?.let { StartPageChoices(engine, it, app.wallpaper, wallpaper != null, close) }
-        Overlay.PAGE_DETAILS -> DetailsDialog(engine, tab, close)
-        Overlay.EDIT_BOOKMARK -> tab.shownUrl?.let { EditBookmark(engine, it, close) }
-        Overlay.CLEAR_DATA -> ClearDataDialog(engine, close)
-        null -> Unit
     }
-    Prompts(engine)
+    // They belong to the page, and look like it.
+    PrivateColors(showsPrivate) {
+        when (overlay) {
+            Overlay.MENU -> MenuSheet(
+                engine, tab, settings, close,
+                MenuActions(
+                    onShow = ::show,
+                    onFind = { finding = true },
+                    onSiteInfo = { overlay = Overlay.SITE_INFO },
+                    onDetails = { overlay = Overlay.PAGE_DETAILS },
+                    onBookmark = ::bookmark,
+                    onShred = { overlay = Overlay.SHRED_SITE },
+                    onClearData = { overlay = Overlay.CLEAR_DATA },
+                    onExit = ::exit,
+                ),
+            )
+            Overlay.SITE_INFO -> if (tab != null) SiteInfoSheet(engine, tab, close) { overlay = Overlay.SHIELDS }
+            Overlay.SHIELDS -> if (tab != null) ShieldsSheet(engine, tab, close)
+            Overlay.CUSTOMIZE -> settings?.let { StartPageChoices(engine, it, app.wallpaper, wallpaper, close) }
+            Overlay.PAGE_DETAILS -> DetailsDialog(engine, tab, close)
+            Overlay.EDIT_BOOKMARK -> tab.shownUrl?.let { EditBookmark(engine, it, close) }
+            Overlay.CLEAR_DATA -> ClearDataDialog(engine, close)
+            Overlay.SHRED_SITE -> tab.shownUrl?.let { url ->
+                ConfirmDialog(stringResource(R.string.shred_site_question, shortAddress(url)), R.string.shred, close) {
+                    engine.send { clearSiteData() }
+                }
+            }
+            Overlay.GROUP -> if (group != null) CompositionLocalProvider(LocalPictures provides remember { Pictures(engine) }) {
+                GroupSheet(engine, state, group, groupActions, onNewTab = {}, onDismiss = close)
+            }
+            Overlay.CHOOSE_GROUP -> state.tabs.find { it.id == groupedTab }?.let { chosen ->
+                ChooseGroupSheet(engine, state, chosen, close)
+            }
+            Overlay.SCANNER -> Scanner(engine, close) { code ->
+                overlay = null
+                openAddress(code)
+            }
+            null -> Unit
+        }
+        Prompts(engine)
+    }
     DownloadPermissions(engine)
+    MediaPermission(engine)
     PagePermissions(engine)
     CrashNotice(engine, onView = { show(Screen.CRASH_REPORTS) })
 }
 
 /** The sheet behind the start page's own button. Android's picture picker needs no permission. */
 @Composable
-private fun StartPageChoices(engine: BrowserEngine, settings: Settings, wallpaper: Wallpaper, hasWallpaper: Boolean, onDismiss: () -> Unit) {
+private fun StartPageChoices(engine: BrowserEngine, settings: Settings, wallpaper: Wallpaper, picture: Bitmap?, onDismiss: () -> Unit) {
+    val (pick, remove) = rememberPicturePicker(engine, wallpaper)
+    CustomizeSheet(settings, picture, { edit -> engine.change { updateSettings(settings().edit()) } }, pick, remove, onDismiss)
+}
+
+/** Chooses the user's own background, and removes it. */
+@Composable
+fun rememberPicturePicker(engine: BrowserEngine, wallpaper: Wallpaper): Pair<() -> Unit, () -> Unit> {
     val scope = rememberCoroutineScope()
+    fun use(name: String) = engine.change { updateSettings(settings().copy(wallpaper = name)) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch { if (!wallpaper.choose(uri)) engine.show(Message.Resource(R.string.file_unreadable)) }
+        if (uri != null) scope.launch {
+            if (wallpaper.choose(uri)) use(Scenery.OWN) else engine.show(Message.Resource(R.string.file_unreadable))
+        }
     }
-    CustomizeSheet(
-        settings, hasWallpaper,
-        onChange = { edit -> engine.change { updateSettings(settings().edit()) } },
-        onPick = {
-            try {
-                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            } catch (_: ActivityNotFoundException) {
-                engine.show(Message.Resource(R.string.no_file_picker))
-            }
-        },
-        onRemove = { scope.launch { wallpaper.remove() } },
-        onDismiss = onDismiss,
-    )
+    return remember(picker, wallpaper) {
+        Pair(
+            {
+                try {
+                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                } catch (_: ActivityNotFoundException) {
+                    engine.show(Message.Resource(R.string.no_file_picker))
+                }
+            },
+            {
+                scope.launch { wallpaper.remove() }
+                use(Scenery.RANDOM)
+            },
+        )
+    }
 }
 
 private val InternalPage.screen
@@ -392,6 +540,23 @@ private fun CrashNotice(engine: BrowserEngine, onView: () -> Unit) {
     )
 }
 
+/** Asks once for every site, and not again before the next start of the app. */
+@Composable
+private fun ReaderOffer(engine: BrowserEngine, tab: TabInfo?, snackbar: SnackbarHostState, enabled: Boolean) {
+    val asked = remember { mutableSetOf<String>() }
+    val shown by rememberUpdatedState(tab)
+    val text = stringResource(R.string.reader_offer)
+    val yes = stringResource(R.string.reader_open)
+    LaunchedEffect(engine, enabled) {
+        if (enabled) engine.articles.collectLatest { article ->
+            val page = shown?.takeIf { it.id == article.tab && it.url == article.url && !it.readerActive } ?: return@collectLatest
+            if (!asked.add(page.host)) return@collectLatest
+            val answer = snackbar.showSnackbar(text, yes, withDismissAction = true, duration = SnackbarDuration.Short)
+            if (answer == SnackbarResult.ActionPerformed && shown?.id == article.tab) engine.send { toggleReader() }
+        }
+    }
+}
+
 /** Keeps private pages out of screenshots and the list of recent apps. */
 @Composable
 private fun HidePrivateTabs(private: Boolean) {
@@ -409,7 +574,6 @@ private fun HidePrivateTabs(private: Boolean) {
  * Lays out the page and the bars. The page is as high as it is without them and lies behind them,
  * so that hiding them only moves it: a page that changed its size with every pixel would jump.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BarsAroundPage(
     gestures: PageGestures,
@@ -417,69 +581,101 @@ private fun BarsAroundPage(
     atBottom: Boolean,
     canHide: Boolean,
     typing: Boolean,
+    /** Whether the user wants the row of buttons. */
+    hasButtonBar: Boolean,
     tab: TabInfo?,
+    /** Between the page and the bars, and as large as the window. */
+    background: @Composable () -> Unit,
     address: @Composable (wide: Boolean) -> Unit,
+    /** The other tabs of the group, if the page is in one. */
+    strip: (@Composable () -> Unit)?,
     buttons: @Composable () -> Unit,
     notice: @Composable () -> Unit,
     page: @Composable (Modifier, behind: Boolean) -> Unit,
     content: @Composable BoxScope.() -> Unit,
-) = BoxWithConstraints(
-    // Before Android 10, a SurfaceView makes everything transparent that it is not kept from.
-    (if (fullScreen) Modifier else Modifier.windowInsetsPadding(pageInsets())).fillMaxSize().clipToBounds(),
-) {
+) = Box(Modifier.fillMaxSize()) {
     val bars = gestures.bars
     val density = LocalDensity.current
-    val wide = isWide(maxWidth)
-    // What is typed into a page needs the space more than the buttons do.
-    val keyboard = WindowInsets.imeAnimationTarget.getBottom(density) > 0
-    val hasButtons = !wide && !fullScreen && !typing && !keyboard
+    val free = (if (fullScreen) Modifier else Modifier.windowInsetsPadding(pageInsets())).fillMaxSize()
     var noticeHeight by remember { mutableIntStateOf(0) }
-    with(density) {
-        val row = if (fullScreen) 0 else ADDRESS_ROW.roundToPx()
-        bars.top = if (fullScreen) 0 else noticeHeight + if (atBottom) 0 else row
-        // Typing an address leaves the page as it is, which comes back soon.
-        val lower = if (wide || fullScreen || keyboard && !typing) 0 else BUTTON_ROW.roundToPx()
-        bars.bottom = lower + if (atBottom) row else 0
+
+    /** Tells the page how much of it the bars cover, and returns how they are to be laid out. */
+    @Composable
+    fun plan(width: Dp): BarPlan {
+        val wide = isWide(width)
+        // What is typed into a page needs the space more than the buttons do.
+        val keyboard = isKeyboardComing()
+        val hasButtons = hasButtonBar && !wide && !fullScreen && !typing && !keyboard
+        with(density) {
+            val row = if (fullScreen) 0 else ADDRESS_ROW.roundToPx()
+            bars.top = if (fullScreen) 0 else noticeHeight + if (atBottom) 0 else row
+            // Typing an address leaves the page as it is, which comes back soon.
+            val lower = if (!hasButtonBar || wide || fullScreen || keyboard && !typing) 0 else BUTTON_ROW.roundToPx()
+            val group = if (strip == null || fullScreen || keyboard && !typing) 0 else GROUP_ROW.roundToPx()
+            bars.bottom = lower + group + if (atBottom) row else 0
+        }
+        return BarPlan(wide, hasButtons, hasStrip = strip != null && !fullScreen && !typing && !keyboard)
     }
-    page(Modifier.pageBetween(bars, canHide && !fullScreen), canHide && !fullScreen)
-    GestureSigns(gestures, Modifier.padding(top = with(density) { bars.top.toDp() }))
-    val lowerEdge = when {
-        fullScreen -> 0.dp
-        hasButtons -> with(density) { bars.bottom.toDp() }
-        atBottom -> ADDRESS_ROW
-        else -> 0.dp
+    // Before Android 10, a SurfaceView makes everything transparent that it is not kept from.
+    BoxWithConstraints(free.clipToBounds()) {
+        plan(maxWidth)
+        page(Modifier.pageBetween(bars, canHide && !fullScreen), canHide && !fullScreen)
+        GestureSigns(gestures, Modifier.padding(top = with(density) { bars.top.toDp() }))
     }
-    Box(Modifier.fillMaxSize().padding(top = with(density) { bars.top.toDp() }, bottom = lowerEdge), content = content)
-    if (fullScreen) return@BoxWithConstraints
-    val line = if (tab?.home == true) Color.Transparent else MaterialTheme.colorScheme.outlineVariant
-    Column(Modifier.align(Alignment.TopCenter).offset { IntOffset(0, -bars.hiddenTop) }) {
-        if (!atBottom) {
-            Bar { address(wide) }
+    background()
+    // Nothing of a hidden bar may be left where the phone has its own bars.
+    BoxWithConstraints(free.clipToBounds()) {
+        val (wide, hasButtons, hasStrip) = plan(maxWidth)
+        var lowerEdge = 0.dp
+        if (hasButtons) lowerEdge += BUTTON_ROW
+        if (hasStrip) lowerEdge += GROUP_ROW
+        if (atBottom && !fullScreen) lowerEdge += ADDRESS_ROW
+        Box(Modifier.fillMaxSize().padding(top = with(density) { bars.top.toDp() }, bottom = lowerEdge), content = content)
+        if (fullScreen) return@BoxWithConstraints
+        val home = tab?.home == true
+        val line = if (home) Color.Transparent else MaterialTheme.colorScheme.outlineVariant
+        Column(Modifier.align(Alignment.TopCenter).offset { IntOffset(0, -bars.hiddenTop) }) {
+            if (!atBottom) {
+                Bar(home) { address(wide) }
+                Box {
+                    HorizontalDivider(color = line)
+                    LoadProgress(tab)
+                }
+            }
+            Box(Modifier.onSizeChanged { noticeHeight = it.height }) { notice() }
+        }
+        Column(Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, bars.hiddenBottom) }) {
+            if (!atBottom && !hasButtons && !hasStrip) return@Column
             Box {
                 HorizontalDivider(color = line)
-                LoadProgress(tab)
+                if (atBottom) LoadProgress(tab)
             }
-        }
-        Box(Modifier.onSizeChanged { noticeHeight = it.height }) { notice() }
-    }
-    Column(Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, bars.hiddenBottom) }) {
-        if (!atBottom && !hasButtons) return@Column
-        Box {
-            HorizontalDivider(color = line)
-            if (atBottom) LoadProgress(tab)
-        }
-        Bar {
-            Column {
-                if (atBottom) address(wide)
-                if (hasButtons) buttons()
+            Bar(home) {
+                Column {
+                    if (hasStrip) strip?.invoke()
+                    if (atBottom) address(wide)
+                    if (hasButtons) buttons()
+                }
             }
         }
     }
 }
 
+private data class BarPlan(val wide: Boolean, val hasButtons: Boolean, val hasStrip: Boolean)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun isKeyboardComing() = WindowInsets.imeAnimationTarget.getBottom(LocalDensity.current) > 0
+
 /** Takes the touches that would otherwise reach the page behind it. */
 @Composable
-private fun Bar(content: @Composable () -> Unit) = Surface(Modifier.fillMaxWidth().pointerInput(Unit) {}, content = content)
+private fun Bar(home: Boolean, content: @Composable () -> Unit) = Surface(
+    Modifier.fillMaxWidth().pointerInput(Unit) {},
+    // The landscape of the start page goes on behind it.
+    color = if (home) Color.Transparent else MaterialTheme.colorScheme.surface,
+    contentColor = MaterialTheme.colorScheme.onSurface,
+    content = content,
+)
 
 /** Puts the page below the top bar, and tells it how much of it the bars cover. */
 private fun Modifier.pageBetween(bars: Bars, canHide: Boolean) = layout { measurable, room ->
@@ -571,7 +767,7 @@ private class KeptSize {
 
 /** What changes around the app while a page, mostly a video, covers the screen. */
 @Composable
-private fun FullScreen(engine: BrowserEngine, activity: Activity?, on: Boolean) {
+private fun FullScreen(engine: BrowserEngine, activity: Activity?, on: Boolean, small: Boolean) {
     if (!on || activity == null) return
     DisposableEffect(activity) {
         val window = activity.window
@@ -588,8 +784,10 @@ private fun FullScreen(engine: BrowserEngine, activity: Activity?, on: Boolean) 
     val wanted by engine.orientation.collectOnMainThread()
     val playback by engine.playback.collectOnMainThread()
     val video = playback?.fullScreen
-    LaunchedEffect(activity, wanted, video) {
-        activity.requestedOrientation = VideoWindow.orientation(wanted, video)
+    LaunchedEffect(activity, wanted, video, small) {
+        // The small window has no way up. Asking for one there would turn the phone behind it,
+        // and a video that has not said its size yet would turn it twice.
+        if (!small) activity.requestedOrientation = VideoWindow.orientation(wanted, video)
     }
 }
 
@@ -645,3 +843,18 @@ private data class Smaller(val a: WindowInsets, val b: WindowInsets) : WindowIns
 
 /** Where turning the page starts. */
 private val EDGE = 28.dp
+
+/**
+ * The keyboard asks for the step back before the app, and closes. With a real keyboard connected,
+ * only a small bar of it is there, which takes every step back and stays.
+ */
+@Composable
+private fun BackBeforeKeyboard(activity: Activity?, enabled: Boolean, onBack: () -> Unit) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || activity == null || !enabled) return
+    val action by rememberUpdatedState(onBack)
+    DisposableEffect(activity) {
+        val callback = OnBackInvokedCallback { action() }
+        activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
+        onDispose { activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
+    }
+}

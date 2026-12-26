@@ -72,6 +72,7 @@ mod tests {
         blocking: None,
         https_upgrade: None,
         block_scripts: false,
+        allow_scripts: false,
         allow_fingerprinting: false,
         block_notices: None,
         desktop_mode: true,

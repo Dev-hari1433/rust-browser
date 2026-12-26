@@ -10,6 +10,49 @@
 
   const AD_FIELDS = ["adPlacements", "playerAds", "adSlots", "adBreakHeartbeatParams"];
 
+  // --- Asking for videos without ads ---
+
+  // A video that comes with ads is held back by the server for as long as these would have
+  // played, whether they are shown or not. So the mobile page asks for it the way it does for a
+  // video that is promoted itself, which gets no ads and starts at once. The desktop page has no
+  // such way: there the server either ignores it or refuses the video.
+  const CAN_ASK = /^(m|music)\.youtube\.com$/.test(window.location?.hostname ?? "");
+  const REFUSED = "rust-browser-plain-requests";
+
+  const remembered = () => { try { return Boolean(window.sessionStorage.getItem(REFUSED)); } catch { return true; } };
+  let isAsking = CAN_ASK && !remembered();
+  let hasAsked = false;
+  let hasWorked = false;
+  let hasSeenAds = false;
+
+  /** Members who pay get no ads, but would lose the better picture. */
+  const mayGetAds = () => hasSeenAds || !window.ytcfg?.get?.("LOGGED_IN");
+
+  const withoutAds = (request) => ({
+    ...request, playbackContext: { ...request.playbackContext, adPlaybackContext: { pyv: true } },
+  });
+
+  /** A copy of what the page is about to send, if that asks for a video. */
+  function ask(request) {
+    if (!isAsking || request === null || typeof request !== "object" || Array.isArray(request)) return request;
+    const isForVideo = (it) => it?.playbackContext?.contentPlaybackContext && !it.playbackContext.adPlaybackContext;
+    const part = isForVideo(request) ? null : ["playerRequest"].find((name) => isForVideo(request[name]));
+    if (part === undefined || !mayGetAds()) return request;
+    hasAsked = true;
+    return part === null ? withoutAds(request) : { ...request, [part]: withoutAds(request[part]) };
+  }
+
+  /** Should YouTube ever refuse videos that are asked for like this, it is over with that. */
+  function check(answer) {
+    const status = answer.playabilityStatus?.status;
+    if (!hasAsked || hasWorked || !isAsking || !status) return;
+    if (status === "OK") hasWorked = true;
+    if (status !== "UNPLAYABLE" && status !== "ERROR") return;
+    isAsking = false;
+    window.sessionStorage.setItem(REFUSED, "1");
+    window.location.reload();
+  }
+
   /** Removes the ads from the description of a video, wherever it is in an answer. */
   function cut(answer) {
     if (answer === null || typeof answer !== "object") return answer;
@@ -19,8 +62,11 @@
       return answer;
     }
     for (const field of AD_FIELDS) {
-      if (field in answer) delete answer[field];
+      if (!(field in answer)) continue;
+      hasSeenAds = true;
+      delete answer[field];
     }
+    check(answer);
     if (answer.playerResponse) cut(answer.playerResponse);
     if (answer.response?.playerResponse) cut(answer.response.playerResponse);
     // Shorts: ads are entries among the videos.
@@ -45,6 +91,17 @@
     owner[name] = new Proxy(owner[name], { apply: handler });
   }
 
+  if (CAN_ASK) {
+    wrap(JSON, "stringify", (stringify, self, [value, ...more]) => {
+      let wanted = value;
+      try {
+        wanted = ask(value);
+      } catch {
+        // Then it is sent as it is.
+      }
+      return Reflect.apply(stringify, self, [wanted, ...more]);
+    });
+  }
   wrap(JSON, "parse", (parse, self, args) => safely(Reflect.apply(parse, self, args)));
   wrap(Response.prototype, "json", (json, self, args) => Reflect.apply(json, self, args).then(safely));
 

@@ -16,6 +16,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- For the lock of private tabs. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -34,10 +36,11 @@
         android:theme="@style/Theme.RustBrowser"
         android:usesCleartextTraffic="true">
 
-        <!-- Handles configuration changes itself, so that rotating keeps the page. -->
+        <!-- Handles configuration changes itself, so that rotating keeps the page, and another theme or
+             size of the letters the small window of a video. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|colorMode|layoutDirection|locale"
             android:exported="true"
             android:launchMode="singleTask"
             android:supportsPictureInPicture="true"
@@ -76,6 +79,10 @@
             android:name=".device.MediaService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback|shortService" />
+
+        <receiver
+            android:name=".device.DownloadCommands"
+            android:exported="false" />
 
         <!-- Lives in a process of its own, because it ends all the others. -->
         <activity

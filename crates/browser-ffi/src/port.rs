@@ -14,7 +14,7 @@ use browser_engine::{
 use browser_net::{BlockReason, Decision, RequestInfo, ResourceKind, file_name};
 
 use crate::types::{
-    ConsoleLevel, DateKind, DohMode, LoadError, PageEvent, Permission, SelectOption,
+    ConsoleLevel, CookieBlocking, DateKind, DohMode, LoadError, PageEvent, Permission, SelectOption,
 };
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -44,6 +44,13 @@ pub struct EngineSettings {
     pub exact_sites: Vec<String>,
     /// Let the page that plays something go on in the background.
     pub background_playback: bool,
+    pub cookies: CookieBlocking,
+    /// Refuse windows that open although nobody tapped anything.
+    pub block_popups: bool,
+    /// Let the user zoom where the page forbids it.
+    pub force_zoom: bool,
+    /// Allow players to use the phone's component for encrypted videos.
+    pub protected_media: bool,
     pub pages: PageRules,
 }
 
@@ -53,6 +60,8 @@ pub struct EngineSettings {
 pub struct PageRules {
     pub uncloak: bool,
     pub scriptless: Vec<String>,
+    pub all_scriptless: bool,
+    pub scripted: Vec<String>,
     pub youtube_ads: Vec<String>,
     pub youtube_shorts: Vec<String>,
     pub youtube_promoted: Vec<String>,
@@ -64,12 +73,23 @@ impl From<engine::PageRules> for PageRules {
         let engine::PageRules {
             uncloak,
             scriptless,
+            all_scriptless,
+            scripted,
             youtube_ads,
             youtube_shorts,
             youtube_promoted,
             youtube_members,
         } = rules;
-        Self { uncloak, scriptless, youtube_ads, youtube_shorts, youtube_promoted, youtube_members }
+        Self {
+            uncloak,
+            scriptless,
+            all_scriptless,
+            scripted,
+            youtube_ads,
+            youtube_shorts,
+            youtube_promoted,
+            youtube_members,
+        }
     }
 }
 
@@ -231,6 +251,8 @@ pub enum EngineNews {
     ForeignLink {
         tab: u64,
         url: String,
+        /// Whether the user has just touched something that may lead there.
+        is_wanted: bool,
     },
     Download {
         tab: u64,
@@ -285,8 +307,8 @@ impl EngineNews {
                 EngineEvent::Prompt { tab: TabId(tab), id, prompt: prompt.into() }
             }
             Self::PromptDismissed { id } => EngineEvent::PromptDismissed { id },
-            Self::ForeignLink { tab, url } => {
-                EngineEvent::ForeignLink { tab: TabId(tab), url: Url::parse(&url).ok()? }
+            Self::ForeignLink { tab, url, is_wanted } => {
+                EngineEvent::ForeignLink { tab: TabId(tab), url: Url::parse(&url).ok()?, is_wanted }
             }
             Self::Download { tab, url, disposition, mime, total, tag, body } => {
                 let url = Url::parse(&url).ok()?;
@@ -385,6 +407,10 @@ fn to_call(command: EngineCommand, pending: &Pending) -> EngineCall {
                 block_fingerprinting: settings.block_fingerprinting,
                 exact_sites: settings.exact_sites,
                 background_playback: settings.background_playback,
+                cookies: settings.cookies.into(),
+                block_popups: settings.block_popups,
+                force_zoom: settings.force_zoom,
+                protected_media: settings.protected_media,
                 pages: settings.pages.into(),
             },
         },
@@ -475,6 +501,29 @@ pub enum Verdict {
 pub struct PageAdditions {
     pub styles: Vec<String>,
     pub scripts: Vec<String>,
+    /// Rules for the script in the page, each as JSON.
+    pub procedures: Vec<String>,
+}
+
+/// What the user touched right before a page did something.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct PageTap {
+    /// The address of the link, if it was one.
+    pub link: Option<String>,
+    /// Whether it looks like a button.
+    pub on_control: bool,
+    /// Whether it has opened a window already.
+    pub is_used: bool,
+}
+
+impl From<PageTap> for browser_net::Tap {
+    fn from(tap: PageTap) -> Self {
+        Self {
+            link: tap.link.and_then(|link| Url::parse(&link).ok()),
+            on_control: tap.on_control,
+            is_used: tap.is_used,
+        }
+    }
 }
 
 impl PageRequest {
@@ -521,9 +570,7 @@ pub(crate) fn carry_out(
         }
         Decision::Upgrade(_) => (Verdict::Block, Some(BlockReason::Insecure)),
         Decision::Block(reason) => (Verdict::Block, Some(reason)),
-        Decision::Respond { .. } => {
-            (Verdict::Block, Some(BlockReason::Filter("a stand-in".to_owned())))
-        }
+        Decision::Substitute(url, reason) => (Verdict::Redirect { url }, Some(reason)),
     }
 }
 

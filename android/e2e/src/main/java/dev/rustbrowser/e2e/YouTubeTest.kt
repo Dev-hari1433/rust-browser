@@ -82,7 +82,7 @@ class YouTubeTest {
     @Test
     fun c_adsAreTakenOutOfAnswers() {
         app.openSettings()
-        app.tapInList("Scripts and styles")
+        app.findSetting("Scripts and styles")
         app.tap("New script")
         app.fill(
             "// ==UserScript==\n// @name Probe\n// @match https://m.youtube.com/*\n// @run-at document-end\n// ==/UserScript==\n" +
@@ -92,9 +92,7 @@ class YouTubeTest {
         )
         app.tap("Save")
         app.see("Probe")
-        app.back()
-        app.back()
-        app.see(App.address)
+        app.leaveSettings()
         app.type("https://m.youtube.com/?probe")
         app.waitUntil("the page's own scripts see no ads", 75_000) {
             Regex("fields: (.*)").find(app.pageTexts())?.also { Log.i("E2E", "RESULT online youtube ${it.value}") }

@@ -21,6 +21,7 @@ use url::Url;
 
 use crate::events::{BrowserEvent, EventBus};
 
+/// Unless the user wants fewer or more.
 const MAX_RUNNING: usize = 3;
 /// Pages can start downloads, so the number waiting has to end somewhere.
 const MAX_PENDING: usize = 100;
@@ -66,6 +67,8 @@ pub struct Download {
     pub part_path: PathBuf,
     /// Android's address of the saved file.
     pub public_uri: Option<String>,
+    /// Android's address of the folder that the user chose for this one.
+    pub folder: Option<String>,
     /// Started from a private tab. The caller must not record it.
     pub private: bool,
     /// `ETag` or `Last-Modified`, to resume only if the file is still the same.
@@ -78,8 +81,11 @@ pub struct NewDownload {
     pub id: Option<DownloadId>,
     pub url: Url,
     pub file_name: String,
+    /// The user chose the name, so that of the server does not matter.
+    pub named: bool,
     pub mime: Option<String>,
     pub part_path: PathBuf,
+    pub folder: Option<String>,
     pub private: bool,
 }
 
@@ -128,6 +134,9 @@ pub struct DownloadManager {
     /// Exactly the downloads that are `Queued`, next one first.
     queue: VecDeque<DownloadId>,
     next_unrecorded: i64,
+    max_running: usize,
+    /// Those whose names the user chose.
+    named: Vec<DownloadId>,
     bus: EventBus,
 }
 
@@ -137,8 +146,25 @@ impl DownloadManager {
             downloads: Vec::new(),
             queue: VecDeque::new(),
             next_unrecorded: FIRST_UNRECORDED_ID,
+            max_running: MAX_RUNNING,
+            named: Vec::new(),
             bus,
         }
+    }
+
+    /// How many may run at the same time. Those that run already go on.
+    pub fn set_max_running(&mut self, count: usize) -> Vec<Action> {
+        self.max_running = count.max(1);
+        self.start_next()
+    }
+
+    /// Gives a download another name, which its file gets when it is saved. One that is
+    /// saved already has to be renamed by the caller first.
+    pub fn rename(&mut self, id: DownloadId, name: String) -> Result<(), DownloadError> {
+        self.find(id)?.file_name = name;
+        self.named.push(id);
+        self.changed(id);
+        Ok(())
     }
 
     /// Oldest first.
@@ -162,6 +188,8 @@ impl DownloadManager {
             }
             let id = download.id;
             self.downloads.push(download);
+            // Resuming must not give it another name than the one in the list.
+            self.named.push(id);
             self.changed(id);
         }
     }
@@ -188,9 +216,13 @@ impl DownloadManager {
             error: None,
             part_path: new.part_path,
             public_uri: None,
+            folder: new.folder,
             private: new.private,
             validator: None,
         });
+        if new.named {
+            self.named.push(id);
+        }
         self.queue.push_back(id);
         let actions = self.start_next();
         if self.queue.contains(&id) {
@@ -250,8 +282,9 @@ impl DownloadManager {
         id: DownloadId,
         response: DownloadResponse,
     ) -> Result<(), DownloadError> {
+        let named = self.named.contains(&id);
         self.update_running(id, "receive a response", |download| {
-            if let Some(file_name) = response.file_name {
+            if let Some(file_name) = response.file_name.filter(|_| !named) {
                 download.file_name = file_name;
             }
             if response.mime.is_some() {
@@ -297,6 +330,12 @@ impl DownloadManager {
         id: DownloadId,
         public_uri: String,
     ) -> Result<Vec<Action>, DownloadError> {
+        if self.find(id)?.state == DownloadState::Saved {
+            // It got another name or place.
+            self.find(id)?.public_uri = Some(public_uri);
+            self.changed(id);
+            return Ok(Vec::new());
+        }
         self.transition(id, "be saved", &[DownloadState::Finished], DownloadState::Saved)?;
         let download = self.find(id)?;
         download.public_uri = Some(public_uri);
@@ -330,6 +369,7 @@ impl DownloadManager {
         let index = self.position(id)?;
         self.check(id, operation, from)?;
         let download = self.downloads.remove(index);
+        self.named.retain(|named| *named != id);
         self.bus.publish(BrowserEvent::DownloadRemoved(id));
 
         let mut actions = self.release(id, download.state);
@@ -360,7 +400,7 @@ impl DownloadManager {
     fn start_next(&mut self) -> Vec<Action> {
         let is_running = |download: &&Download| download.state == DownloadState::Running;
         let running = self.downloads.iter().filter(is_running).count();
-        let free = MAX_RUNNING.saturating_sub(running).min(self.queue.len());
+        let free = self.max_running.saturating_sub(running).min(self.queue.len());
         let next: Vec<DownloadId> = self.queue.drain(..free).collect();
         for id in &next {
             if let Ok(download) = self.find(*id) {
@@ -445,8 +485,10 @@ mod tests {
             id: Some(DownloadId(id)),
             url: Url::parse("https://example.com/file").unwrap(),
             file_name: "file".into(),
+            named: false,
             mime: None,
             part_path: part(id),
+            folder: None,
             private: false,
         }
     }
@@ -507,9 +549,40 @@ mod tests {
         assert_eq!((download.state, download.received), (DownloadState::Saved, 10));
         assert_eq!((download.file_name.as_str(), download.total), ("file", Some(10)));
         assert_eq!(download.public_uri.as_deref(), Some("content://media/1"));
+        manager.rename(id, "other".into()).unwrap();
+        assert!(manager.saved(id, "content://media/2".into()).unwrap().is_empty());
+        let moved = manager.get(id).unwrap();
+        assert_eq!(moved.public_uri.as_deref(), Some("content://media/2"));
+        assert_eq!((moved.state, moved.file_name.as_str()), (DownloadState::Saved, "other"));
         assert!(manager.remove(id).unwrap().is_empty(), "the user's copy stays");
         assert!(manager.downloads().is_empty());
         assert_eq!(drain(&mut events).last(), Some(&BrowserEvent::DownloadRemoved(id)));
+    }
+
+    #[test]
+    fn a_name_that_the_user_chose_stays() {
+        let (mut manager, _events) = manager(2);
+        manager.add(NewDownload { named: true, file_name: "mine.pdf".into(), ..new(3) }).unwrap();
+        manager.rename(DownloadId(1), "other.pdf".into()).unwrap();
+        for id in 1..=3 {
+            let response =
+                DownloadResponse { file_name: Some("theirs.pdf".into()), ..Default::default() };
+            manager.responded(DownloadId(id), response).unwrap();
+        }
+        let names: Vec<_> = manager.downloads().iter().map(|it| it.file_name.as_str()).collect();
+        assert_eq!(names, ["other.pdf", "theirs.pdf", "mine.pdf"]);
+        assert!(manager.rename(DownloadId(9), "x".into()).is_err());
+    }
+
+    #[test]
+    fn the_user_can_allow_more_at_once() {
+        let (mut manager, _events) = manager(6);
+        assert_eq!(manager.set_max_running(5), [start(4), start(5)]);
+        assert!(manager.set_max_running(1).is_empty());
+        for id in 1..=4 {
+            assert!(manager.finished(DownloadId(id), 1).unwrap().is_empty());
+        }
+        assert_eq!(manager.finished(DownloadId(5), 1).unwrap(), [start(6)]);
     }
 
     #[test]

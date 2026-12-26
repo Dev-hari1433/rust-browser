@@ -91,6 +91,10 @@ async function receive(message) {
     case "zoom":
       await zoom(message.tab, message.zoom);
       break;
+    case "skip":
+      // Also to the frames, where most videos are.
+      await browser.tabs.sendMessage(message.tab, { type: "skip", seconds: message.seconds }).catch(() => {});
+      break;
     case "console":
       consoleOn = message.on;
       await changeScripts();
@@ -111,12 +115,27 @@ async function receive(message) {
 // --- Requests ---
 
 /** What the app said about single sites, see PageRules in Rust. */
-let rules = { uncloak: false, scriptless: [], ads: [], shorts: [], promoted: [], members: [] };
+let rules = { uncloak: false, scriptless: [], allScriptless: false, scripted: [], ads: [], shorts: [], promoted: [], members: [] };
 
 let unanswered = 0;
 
 /** Requests that went on without an answer. */
 const undecided = new Map();
+
+/**
+ * What YouTube cannot work without. Rust lets all of it through, see `is_essential` in
+ * blocker.rs, so asking would only keep every piece of a video waiting.
+ */
+function isEssential(url) {
+  if (!url.startsWith("https://") || !URL.canParse(url)) return false;
+  const { hostname, pathname } = new URL(url);
+  const isOf = (domain) => hostname === domain || hostname.endsWith(`.${domain}`);
+  if (isOf("ytimg.com")) return true;
+  if (isOf("googlevideo.com")) return /^\/(videoplayback|initplayback)/.test(pathname);
+  if (!isOf("youtube.com")) return false;
+  if (pathname.startsWith("/youtubei/v1/")) return !/^\/youtubei\/v1\/(log_event|log_interaction|att\/log)$/.test(pathname);
+  return pathname.startsWith("/s/") || pathname === "/iframe_api";
+}
 
 const hostOf = (url) => URL.canParse(url) ? new URL(url).hostname : "";
 const topOf = (details) => details.frameAncestors?.at(-1)?.url || details.documentUrl || null;
@@ -152,33 +171,111 @@ function within(answer, patience) {
   return Promise.race([answer, over]).finally(() => clearTimeout(timer));
 }
 
-browser.webRequest.onBeforeRequest.addListener(async (details) => {
+browser.webRequest.onBeforeRequest.addListener((details) => {
   if (unanswered >= TOO_MANY) return {};
-  const answer = judge(details, topOf(details));
-  const verdict = await within(answer, details.type === "main_frame" ? PAGE_PATIENCE : PATIENCE);
-  if (verdict === null) undecided.set(details.requestId, answer);
-  return verdict ?? {};
+  if (details.type !== "main_frame" && isEssential(details.url)) return {};
+  return decide(details);
 }, { urls: WEB }, ["blocking"]);
 
-const forget = ({ requestId }) => { undecided.delete(requestId); };
-browser.webRequest.onCompleted.addListener(forget, { urls: WEB });
-browser.webRequest.onErrorOccurred.addListener(forget, { urls: WEB });
-
-browser.webRequest.onHeadersReceived.addListener(async (details) => {
-  const late = undecided.get(details.requestId);
-  if (late) {
-    undecided.delete(details.requestId);
-    const verdict = await within(late, LATE_PATIENCE);
-    if (verdict?.cancel || verdict?.redirectUrl) return verdict;
+async function decide(details) {
+  const isPage = details.type === "main_frame" || details.type === "sub_frame";
+  const prepared = isPage ? prepareScripts(details.url) : null;
+  const answer = judge(details, topOf(details));
+  const isWhole = details.type === "main_frame";
+  // They have to be there before the page is. If they take too long, they are for the next visit.
+  const ready = prepared && within(prepared, isWhole ? PAGE_PATIENCE : SCRIPT_PATIENCE);
+  const verdict = await within(answer, isWhole ? PAGE_PATIENCE : PATIENCE);
+  if (ready && !verdict?.cancel) await ready;
+  if (verdict === null) {
+    undecided.set(details.requestId, answer);
+    catchLate();
   }
+  return verdict ?? {};
+}
+
+// --- Scripts of the filter lists ---
+
+// How long a frame waits for them. They come from memory, so this is only for a busy phone. The
+// page itself waits longer, because the first one is asked for while the browser still starts.
+const SCRIPT_PATIENCE = 300;
+const MANY_SITES = 50;
+
+/** What runs in the pages of each host, before the pages' own scripts. */
+const siteScripts = new Map();
+
+async function prepareScripts(url) {
+  const host = hostOf(url);
+  const code = host && await ask({ type: "scripts", url });
+  if (typeof code !== "string") return;
+  const known = siteScripts.get(host);
+  if ((known?.code ?? "") === code) return known?.registered;
+  dropScripts(host);
+  if (!code) return;
+  if (siteScripts.size >= MANY_SITES) dropScripts(siteScripts.keys().next().value);
+  const registered = browser.contentScripts.register({
+    matches: [`*://${host}/*`],
+    js: [{ code }],
+    allFrames: true,
+    matchAboutBlank: true,
+    runAt: "document_start",
+    world: "MAIN",
+  }).catch((error) => {
+    console.error(String(error));
+    return null;
+  });
+  siteScripts.set(host, { code, registered });
+  await registered;
+}
+
+function dropScripts(host) {
+  siteScripts.get(host)?.registered.then((it) => it?.unregister());
+  siteScripts.delete(host);
+}
+
+// Listening to every answer of every server costs each of them a trip to this script and back.
+// So that only happens while requests have gone on without a verdict, and a while longer,
+// because a busy phone stays busy.
+const BUSY = 30000;
+let calm = null;
+
+function catchLate() {
+  if (calm === null) {
+    browser.webRequest.onHeadersReceived.addListener(stopLate, { urls: WEB }, ["blocking"]);
+    browser.webRequest.onCompleted.addListener(forget, { urls: WEB });
+    browser.webRequest.onErrorOccurred.addListener(forget, { urls: WEB });
+  }
+  clearTimeout(calm);
+  calm = setTimeout(() => {
+    // A server may still owe an answer.
+    if (undecided.size) return catchLate();
+    calm = null;
+    browser.webRequest.onHeadersReceived.removeListener(stopLate);
+    browser.webRequest.onCompleted.removeListener(forget);
+    browser.webRequest.onErrorOccurred.removeListener(forget);
+  }, BUSY);
+}
+
+function forget({ requestId }) {
+  undecided.delete(requestId);
+}
+
+async function stopLate({ requestId }) {
+  const late = undecided.get(requestId);
+  if (!late) return {};
+  undecided.delete(requestId);
+  const verdict = await within(late, LATE_PATIENCE);
+  return verdict?.cancel || verdict?.redirectUrl ? verdict : {};
+}
+
+browser.webRequest.onHeadersReceived.addListener((details) => {
   const isFrame = details.type === "sub_frame";
-  if (!isFrame && details.type !== "main_frame") return {};
   // A whole page belongs to its own site, a frame to that of the page around it.
-  if (!isOn(rules.scriptless, hostOf((isFrame && topOf(details)) || details.url))) return {};
+  if (!isScriptless(hostOf((isFrame && topOf(details)) || details.url))) return {};
   const header = { name: "Content-Security-Policy", value: "script-src 'none'; worker-src 'none'" };
   return { responseHeaders: [...details.responseHeaders, header] };
-}, { urls: WEB }, ["blocking", "responseHeaders"]);
+}, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] }, ["blocking", "responseHeaders"]);
 
+const isScriptless = (host) => rules.allScriptless ? !isOn(rules.scripted, host) : isOn(rules.scriptless, host);
 const isOn = (sites, host) => sites.some((site) => host === site || host.endsWith(`.${site}`));
 
 // --- Trackers behind a name of the page's own site ---
@@ -226,6 +323,24 @@ async function cookies({ url, private: isPrivate }) {
 
 // --- Pages ---
 
+// A video that covers the page, see content.js. What is around it must neither cut it off nor
+// be the frame that it is placed in.
+const FILLING = `
+  [data-fills-window] {
+    position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
+    min-width: 0 !important; min-height: 0 !important; max-width: none !important; max-height: none !important;
+    margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important;
+    transform: none !important; translate: none !important; scale: none !important; object-fit: contain !important;
+    background: #000 !important; opacity: 1 !important; visibility: visible !important; z-index: 2147483647 !important;
+  }
+  [data-around-video] {
+    transform: none !important; translate: none !important; scale: none !important; rotate: none !important;
+    filter: none !important; backdrop-filter: none !important; perspective: none !important; will-change: auto !important;
+    contain: none !important; container-type: normal !important; content-visibility: visible !important;
+    clip-path: none !important; mask: none !important; overflow: hidden !important; opacity: 1 !important;
+    z-index: 2147483647 !important;
+  }`;
+
 const style = (code, frameId) => ({ code, frameId, cssOrigin: "user", runAt: "document_start" });
 
 browser.runtime.onMessage.addListener(async (message, sender) => {
@@ -234,13 +349,15 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
   if (tab === undefined) return null;
   if (message.type === "hello") {
     addTo(tab, frameId, sender.url).catch(() => {});
-    return { tab, scriptless: isOn(rules.scriptless, hostOf((frameId !== 0 && sender.tab.url) || sender.url)) };
+    return { tab, scriptless: isScriptless(hostOf((frameId !== 0 && sender.tab.url) || sender.url)) };
   }
+  if (message.type === "tap") tell({ type: "tap", tab, link: message.link, control: message.control });
   if (message.type === "names") {
     const css = await ask({ type: "hiding", url: sender.url, classes: message.classes, ids: message.ids });
     // The page may be gone by now.
     if (css) await browser.tabs.insertCSS(tab, style(css, frameId)).catch(() => {});
   }
+  if (message.type === "fill") await browser.tabs.insertCSS(tab, style(FILLING, frameId)).catch(() => {});
   // Nothing may stay of a private page, so it keeps its letter.
   if (message.type === "icon" && !sender.tab.incognito) await sendIcon(hostOf(sender.url), message.icon).catch(() => {});
   return null;
@@ -282,8 +399,9 @@ async function draw(file) {
 async function addTo(tab, frameId, url) {
   const additions = await ask({ type: "additions", tab, url }, 10000);
   if (additions === null) return;
-  const { styles, scripts } = additions;
+  const { styles, scripts, procedures } = additions;
   const work = styles.map((code) => browser.tabs.insertCSS(tab, style(code, frameId)));
+  if (procedures?.length) work.push(browser.tabs.sendMessage(tab, { type: "procedures", procedures }, { frameId }));
   if (frameId === 0) {
     zooms.delete(tab);
     work.push(zoom(tab, additions.zoom));

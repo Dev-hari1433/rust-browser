@@ -22,6 +22,8 @@ pub struct DownloadRecord {
     pub part_path: String,
     /// Where the finished file was put for other apps.
     pub public_uri: Option<String>,
+    /// Android's address of the folder that the user chose for this one.
+    pub folder: Option<String>,
     /// Milliseconds since 1970.
     pub created_at: i64,
 }
@@ -32,8 +34,8 @@ impl Storage {
         self.write(|db| {
             db.prepare_cached(
                 "INSERT OR REPLACE INTO downloads (id, url, file_name, mime, total, received,
-                     state, validator, part_path, public_uri, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                     state, validator, part_path, public_uri, created_at, folder)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?
             .execute(params![
                 record.id,
@@ -47,6 +49,7 @@ impl Storage {
                 record.part_path,
                 record.public_uri,
                 record.created_at,
+                record.folder,
             ])?;
             Ok(())
         })
@@ -57,7 +60,7 @@ impl Storage {
         self.read(|db| {
             let mut statement = db.prepare(
                 "SELECT id, url, file_name, mime, total, received, state, validator, part_path,
-                     public_uri, created_at
+                     public_uri, created_at, folder
                  FROM downloads ORDER BY created_at DESC, id DESC",
             )?;
             let rows = statement.query_map([], |row| {
@@ -73,6 +76,7 @@ impl Storage {
                     part_path: row.get(8)?,
                     public_uri: row.get(9)?,
                     created_at: row.get(10)?,
+                    folder: row.get(11)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -114,6 +118,7 @@ mod tests {
             validator: None,
             part_path: "/data/file.part".into(),
             public_uri: None,
+            folder: None,
             created_at: id * 10,
         }
     }
@@ -130,6 +135,7 @@ mod tests {
             state: "paused".into(),
             validator: Some(r#"{"etag":"\"x\""}"#.into()),
             public_uri: Some("content://downloads/1".into()),
+            folder: Some("content://tree/music".into()),
             ..record(1)
         };
         storage.save_download(&updated).unwrap();

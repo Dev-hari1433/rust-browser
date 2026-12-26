@@ -14,7 +14,7 @@ use crate::types::{BrowserListener, BrowserState, DownloadInfo, InternalPage, Pr
 /// single one counts.
 pub(crate) enum Notice {
     Message(String),
-    Settings(Settings),
+    Settings(Box<Settings>),
     Prompt(Prompt),
     PromptDismissed(u64),
     InternalPage(InternalPage),
@@ -70,7 +70,7 @@ fn on_event(listener: &dyn BrowserListener, event: BrowserEvent) {
 fn on_notice(listener: &dyn BrowserListener, notice: Notice) {
     match notice {
         Notice::Message(text) => listener.on_message(text),
-        Notice::Settings(settings) => listener.on_settings_changed(settings),
+        Notice::Settings(settings) => listener.on_settings_changed(*settings),
         Notice::Prompt(prompt) => listener.on_prompt(prompt),
         Notice::PromptDismissed(id) => listener.on_prompt_dismissed(id),
         Notice::InternalPage(page) => listener.on_internal_page(page),

@@ -22,6 +22,7 @@ use tokio::task::JoinHandle;
 
 use crate::controller::Input;
 use crate::services::Services;
+use crate::types::DownloadInfo;
 
 /// Distinguishes the files of private downloads, which do not outlive the app.
 const PRIVATE_PREFIX: &str = "private-";
@@ -35,12 +36,36 @@ pub(crate) enum Report {
 pub(crate) struct Request {
     pub url: Url,
     pub file_name: Option<String>,
+    /// The user chose the name.
+    pub named: bool,
+    /// Android's address of the folder that the user chose.
+    pub folder: Option<String>,
     pub mime: Option<String>,
     /// The page with the link.
     pub page: Option<Url>,
     pub private: bool,
     /// The server's answer, if the engine already has it.
     pub body: Option<Body>,
+}
+
+impl Request {
+    pub fn new(url: Url) -> Self {
+        Self {
+            url,
+            file_name: None,
+            named: false,
+            folder: None,
+            mime: None,
+            page: None,
+            private: false,
+            body: None,
+        }
+    }
+
+    pub fn suggested_name(&self) -> String {
+        let guess = || download::file_name(None, &self.url, self.mime.as_deref());
+        self.file_name.clone().unwrap_or_else(guess)
+    }
 }
 
 /// An answer that the engine keeps until it is told what to do with it.
@@ -95,12 +120,41 @@ impl Downloads {
             created_at: HashMap::new(),
             attempts: HashMap::new(),
         };
+        let parallel = downloads.services.config().parallel_downloads;
+        // Nothing waits yet that this could start.
+        let _ = downloads.manager.set_max_running(parallel as usize);
         downloads.restore();
         downloads
     }
 
     pub fn all(&self) -> &[Download] {
         self.manager.downloads()
+    }
+
+    pub fn infos(&self) -> Vec<DownloadInfo> {
+        let created_at = |id| self.created_at.get(&id).copied().unwrap_or_default();
+        self.all().iter().map(|it| DownloadInfo::new(it, created_at(it.id))).collect()
+    }
+
+    pub async fn set_parallel(&mut self, count: u32) {
+        let actions = self.manager.set_max_running(count as usize);
+        self.perform(actions).await;
+    }
+
+    /// For a file that is saved already, the caller has to do the same on the device.
+    pub fn rename(&mut self, id: DownloadId, name: &str) {
+        let Some(name) = download::chosen_name(name) else { return };
+        match self.manager.rename(id, name) {
+            Ok(()) => self.record(id),
+            Err(error) => tracing::debug!(%error, "could not rename a download"),
+        }
+    }
+
+    /// Lets go of a download that the user does not want after all.
+    pub fn refuse(&self, request: Request) {
+        if let Some(body) = request.body {
+            let _ = self.engine.send(EngineCommand::DropBody(body.id));
+        }
     }
 
     fn restore(&mut self) {
@@ -144,9 +198,7 @@ impl Downloads {
             let id = self.next_id - 1;
             (Some(DownloadId(id)), id.to_string())
         };
-        let file_name = request
-            .file_name
-            .unwrap_or_else(|| download::file_name(None, &request.url, request.mime.as_deref()));
+        let file_name = request.suggested_name();
         let referrer = request.page.and_then(|page| referrer(&page, &request.url));
         let (id, actions) = self
             .manager
@@ -154,6 +206,8 @@ impl Downloads {
                 id,
                 url: request.url,
                 file_name: file_name.clone(),
+                named: request.named,
+                folder: request.folder,
                 mime: request.mime,
                 part_path: self.directory.join(file),
                 private: request.private,
@@ -420,6 +474,7 @@ fn to_record(download: &Download, created_at: i64) -> DownloadRecord {
         validator: download.validator.clone(),
         part_path: download.part_path.to_string_lossy().into_owned(),
         public_uri: download.public_uri.clone(),
+        folder: download.folder.clone(),
         created_at,
     }
 }
@@ -442,6 +497,7 @@ fn from_record(record: DownloadRecord) -> Option<Download> {
         error: None,
         part_path,
         public_uri: record.public_uri,
+        folder: record.folder,
         private: false,
         validator: record.validator,
     })

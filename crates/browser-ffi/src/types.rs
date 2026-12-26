@@ -83,7 +83,9 @@ mirror!(DohMode <=> core::DohMode { Off, Opportunistic, Strict });
 mirror!(ToolbarPosition <=> core::ToolbarPosition { Top, Bottom });
 mirror!(Theme <=> core::Theme { System, Light, Dark, Amoled });
 mirror!(Blocking <=> core::Blocking { Off, Standard, Aggressive });
-mirror!(QuickAction <=> core::QuickAction { Search, NewTab, Home, Bookmarks });
+mirror!(ToolbarShortcut <=> core::ToolbarShortcut { Off, NewTab, Share, Bookmark, Voice });
+mirror!(CookieBlocking <=> core::CookieBlocking { Off, CrossSite, All });
+mirror!(TopSites <=> core::TopSites { Off, Favorites, Frequent });
 mirror!(Permission <=> engine::Permission {
     Geolocation, Camera, Microphone, CameraAndMicrophone, Notifications
 });
@@ -211,7 +213,11 @@ impl ShieldChoices {
             up: !site.shield_exempt,
             blocking: blocking.unwrap_or(config.blocking()).into(),
             https_upgrade: site.https_upgrade.unwrap_or(config.https_only),
-            block_scripts: site.block_scripts,
+            block_scripts: if config.block_scripts {
+                !site.allow_scripts
+            } else {
+                site.block_scripts
+            },
             block_fingerprinting: config.block_fingerprinting && !site.allow_fingerprinting,
             block_notices: site.block_notices.unwrap_or(config.block_annoyances),
         }
@@ -229,7 +235,11 @@ impl ShieldChoices {
         site.blocking = (self.blocking != config.blocking().into()).then_some(blocking);
         site.https_upgrade =
             (self.https_upgrade != config.https_only).then_some(self.https_upgrade);
-        site.block_scripts = self.block_scripts;
+        if config.block_scripts {
+            site.allow_scripts = !self.block_scripts;
+        } else {
+            site.block_scripts = self.block_scripts;
+        }
         if config.block_fingerprinting {
             site.allow_fingerprinting = !self.block_fingerprinting;
         }
@@ -242,6 +252,8 @@ impl ShieldChoices {
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct TabSummary {
     pub id: u64,
+    /// The `TabGroup` it is in.
+    pub group: Option<u64>,
     pub title: Option<String>,
     pub url: Option<String>,
     pub private: bool,
@@ -256,6 +268,7 @@ impl From<&core::Tab> for TabSummary {
     fn from(tab: &core::Tab) -> Self {
         Self {
             id: tab.id().0,
+            group: tab.group().map(|group| group.0),
             title: tab.title().map(str::to_owned),
             url: tab.url().map(ToString::to_string),
             private: tab.is_private(),
@@ -264,6 +277,37 @@ impl From<&core::Tab> for TabSummary {
             thumbnail_version: tab.details().thumbnail_version,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct TabGroup {
+    pub id: u64,
+    /// May be empty.
+    pub name: String,
+    /// From 0 to 7.
+    pub color: u8,
+    pub private: bool,
+}
+
+impl From<&core::TabGroup> for TabGroup {
+    fn from(group: &core::TabGroup) -> Self {
+        Self {
+            id: group.id.0,
+            name: group.name.clone(),
+            color: group.color,
+            private: group.private,
+        }
+    }
+}
+
+/// A tab that can be opened again.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ClosedTab {
+    pub id: u64,
+    pub title: Option<String>,
+    pub url: String,
+    /// The browser put it away because nobody had used it for a long time.
+    pub archived: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
@@ -278,6 +322,8 @@ pub struct FindState {
 pub struct BrowserState {
     pub active_tab: Option<TabInfo>,
     pub tabs: Vec<TabSummary>,
+    /// Those with open tabs.
+    pub groups: Vec<TabGroup>,
     pub can_undo_close: bool,
     /// Requests stopped since launch.
     pub blocked_requests: u64,
@@ -359,6 +405,11 @@ pub enum PromptKind {
         /// Page to open if no app can handle the link.
         fallback: Option<String>,
     },
+    /// Where to put a download, if the user wants to be asked. The answer is `Save`.
+    SaveFile {
+        file_name: String,
+        total: Option<u64>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -427,6 +478,11 @@ pub enum PromptAnswer {
         user: String,
         password: String,
     },
+    Save {
+        file_name: String,
+        /// Android's address of the folder. `None` for the one in the settings.
+        folder: Option<String>,
+    },
 }
 
 impl From<PromptAnswer> for engine::PromptAnswer {
@@ -439,6 +495,8 @@ impl From<PromptAnswer> for engine::PromptAnswer {
             PromptAnswer::Files { uris } => Self::Files(uris),
             PromptAnswer::Permission { allow, .. } => Self::Allow(allow),
             PromptAnswer::SignIn { user, password } => Self::SignIn { user, password },
+            // Only the browser itself asks for this.
+            PromptAnswer::Save { .. } => Self::Dismiss,
         }
     }
 }
@@ -473,7 +531,6 @@ pub struct Settings {
     pub dynamic_colors: bool,
     /// The toolbar slides away while the page scrolls down.
     pub hide_toolbar: bool,
-    pub quick_action: QuickAction,
     /// What was blocked, on the start page.
     pub show_statistics: bool,
     /// Videos keep playing when the app is in the background.
@@ -487,6 +544,67 @@ pub struct Settings {
     pub developer_tools: bool,
     /// Answers at `Browser.diagnostics_address`.
     pub diagnostic_server: bool,
+    /// One of `Browser.search_engines` for private tabs. `None` for the same as elsewhere.
+    pub private_search_name: Option<String>,
+    /// Asks before a page is loaded without encryption. Only together with `https_only`.
+    pub https_strict: bool,
+    /// Pages run no scripts, except where the user allows them.
+    pub block_scripts: bool,
+    pub block_cookies: CookieBlocking,
+    /// Deletes what a site stored when its last tab is closed.
+    pub forget_sites: bool,
+    /// Names of filter lists that are not used.
+    pub disabled_lists: Vec<String>,
+    /// Addresses of filter lists that the user added.
+    pub custom_lists: Vec<String>,
+    pub block_popups: bool,
+    /// Offers to open links in other apps.
+    pub open_external_apps: bool,
+    /// Never ask for these on behalf of a site.
+    pub block_location: bool,
+    pub block_camera: bool,
+    pub block_microphone: bool,
+    pub block_notifications: bool,
+    pub private_screenshots_blocked: bool,
+    /// Asks for the screen lock before private tabs are shown again.
+    pub lock_private_tabs: bool,
+    pub close_tabs_on_exit: bool,
+    /// The row of buttons at the bottom.
+    pub bottom_toolbar: bool,
+    /// Back and Forward in that row.
+    pub pin_navigation: bool,
+    pub home_button: bool,
+    pub toolbar_shortcut: ToolbarShortcut,
+    /// Names of entries, in the order the user gave them.
+    pub menu_order: Vec<String>,
+    pub menu_hidden: Vec<String>,
+    /// The name of a picture, `random`, `own` or `none`.
+    pub wallpaper: String,
+    pub top_sites: TopSites,
+    /// Hosts that are not shown among the frequent sites.
+    pub hidden_top_sites: Vec<String>,
+    /// Shows the start page after so many minutes away; 0 for never.
+    pub fresh_start_minutes: u32,
+    pub tab_groups: bool,
+    pub links_stay_in_group: bool,
+    /// Puts tabs away after so many days; 0 for never.
+    pub archive_days: u32,
+    pub offer_undo: bool,
+    pub tabs_as_list: bool,
+    pub picture_in_picture: bool,
+    /// Plays what is encrypted, with a component from Google.
+    pub protected_media: bool,
+    /// For sites without a zoom level of their own.
+    pub default_zoom: u32,
+    /// Allows zooming even where the page forbids it.
+    pub force_zoom: bool,
+    pub offer_reader: bool,
+    pub pull_to_refresh: bool,
+    /// Android's address of the folder for downloads. `None` for the usual one.
+    pub download_folder: Option<String>,
+    pub ask_where_to_save: bool,
+    /// From 1 to 6.
+    pub parallel_downloads: u32,
 }
 
 impl From<&core::BrowserConfig> for Settings {
@@ -512,7 +630,6 @@ impl From<&core::BrowserConfig> for Settings {
             force_dark: config.force_dark,
             dynamic_colors: config.dynamic_colors,
             hide_toolbar: config.hide_toolbar,
-            quick_action: config.quick_action.into(),
             show_statistics: config.show_statistics,
             background_playback: config.background_playback,
             hide_shorts: config.hide_shorts,
@@ -521,6 +638,49 @@ impl From<&core::BrowserConfig> for Settings {
             max_live_tabs: config.max_live_tabs,
             developer_tools: config.developer_tools,
             diagnostic_server: config.diagnostic_server,
+            private_search_name: config
+                .private_search_engine
+                .as_ref()
+                .map(|engine| engine.name.clone()),
+            https_strict: config.https_strict,
+            block_scripts: config.block_scripts,
+            block_cookies: config.block_cookies.into(),
+            forget_sites: config.forget_sites,
+            disabled_lists: config.disabled_lists.clone(),
+            custom_lists: config.custom_lists.clone(),
+            block_popups: config.block_popups,
+            open_external_apps: config.open_external_apps,
+            block_location: config.block_location,
+            block_camera: config.block_camera,
+            block_microphone: config.block_microphone,
+            block_notifications: config.block_notifications,
+            private_screenshots_blocked: config.private_screenshots_blocked,
+            lock_private_tabs: config.lock_private_tabs,
+            close_tabs_on_exit: config.close_tabs_on_exit,
+            bottom_toolbar: config.bottom_toolbar,
+            pin_navigation: config.pin_navigation,
+            home_button: config.home_button,
+            toolbar_shortcut: config.toolbar_shortcut.into(),
+            menu_order: config.menu_order.clone(),
+            menu_hidden: config.menu_hidden.clone(),
+            wallpaper: config.wallpaper.clone(),
+            top_sites: config.top_sites.into(),
+            hidden_top_sites: config.hidden_top_sites.clone(),
+            fresh_start_minutes: config.fresh_start_minutes,
+            tab_groups: config.tab_groups,
+            links_stay_in_group: config.links_stay_in_group,
+            archive_days: config.archive_days,
+            offer_undo: config.offer_undo,
+            tabs_as_list: config.tabs_as_list,
+            picture_in_picture: config.picture_in_picture,
+            protected_media: config.protected_media,
+            default_zoom: config.default_zoom,
+            force_zoom: config.force_zoom,
+            offer_reader: config.offer_reader,
+            pull_to_refresh: config.pull_to_refresh,
+            download_folder: config.download_folder.clone(),
+            ask_where_to_save: config.ask_where_to_save,
+            parallel_downloads: config.parallel_downloads,
         }
     }
 }
@@ -551,7 +711,6 @@ impl Settings {
             force_dark: self.force_dark,
             dynamic_colors: self.dynamic_colors,
             hide_toolbar: self.hide_toolbar,
-            quick_action: self.quick_action.into(),
             show_statistics: self.show_statistics,
             background_playback: self.background_playback,
             hide_shorts: self.hide_shorts,
@@ -560,6 +719,48 @@ impl Settings {
             max_live_tabs: self.max_live_tabs,
             developer_tools: self.developer_tools,
             diagnostic_server: self.diagnostic_server,
+            private_search_engine: self
+                .private_search_name
+                .and_then(|name| config.known_search_engine(&name)),
+            https_strict: self.https_strict,
+            block_scripts: self.block_scripts,
+            block_cookies: self.block_cookies.into(),
+            forget_sites: self.forget_sites,
+            disabled_lists: self.disabled_lists,
+            custom_lists: self.custom_lists,
+            block_popups: self.block_popups,
+            open_external_apps: self.open_external_apps,
+            block_location: self.block_location,
+            block_camera: self.block_camera,
+            block_microphone: self.block_microphone,
+            block_notifications: self.block_notifications,
+            private_screenshots_blocked: self.private_screenshots_blocked,
+            lock_private_tabs: self.lock_private_tabs,
+            close_tabs_on_exit: self.close_tabs_on_exit,
+            bottom_toolbar: self.bottom_toolbar,
+            pin_navigation: self.pin_navigation,
+            home_button: self.home_button,
+            toolbar_shortcut: self.toolbar_shortcut.into(),
+            menu_order: self.menu_order,
+            menu_hidden: self.menu_hidden,
+            wallpaper: self.wallpaper,
+            top_sites: self.top_sites.into(),
+            hidden_top_sites: self.hidden_top_sites,
+            fresh_start_minutes: self.fresh_start_minutes,
+            tab_groups: self.tab_groups,
+            links_stay_in_group: self.links_stay_in_group,
+            archive_days: self.archive_days,
+            offer_undo: self.offer_undo,
+            tabs_as_list: self.tabs_as_list,
+            picture_in_picture: self.picture_in_picture,
+            protected_media: self.protected_media,
+            default_zoom: self.default_zoom,
+            force_zoom: self.force_zoom,
+            offer_reader: self.offer_reader,
+            pull_to_refresh: self.pull_to_refresh,
+            download_folder: self.download_folder,
+            ask_where_to_save: self.ask_where_to_save,
+            parallel_downloads: self.parallel_downloads,
             ..config.clone()
         }
     }
@@ -579,10 +780,14 @@ pub struct DownloadInfo {
     pub path: String,
     /// Android's address of the saved file.
     pub public_uri: Option<String>,
+    /// Android's address of the folder it goes to. `None` for the one in the settings.
+    pub folder: Option<String>,
+    pub private: bool,
+    pub created_at_millis: i64,
 }
 
-impl From<&core::Download> for DownloadInfo {
-    fn from(download: &core::Download) -> Self {
+impl DownloadInfo {
+    pub(crate) fn new(download: &core::Download, created_at_millis: i64) -> Self {
         Self {
             id: download.id.0.unsigned_abs(),
             file_name: download.file_name.clone(),
@@ -594,6 +799,9 @@ impl From<&core::Download> for DownloadInfo {
             error: download.error.clone(),
             path: download.part_path.to_string_lossy().into_owned(),
             public_uri: download.public_uri.clone(),
+            folder: download.folder.clone(),
+            private: download.private,
+            created_at_millis,
         }
     }
 }
@@ -810,6 +1018,9 @@ pub struct BlockedHost {
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct FilterList {
     pub name: String,
+    /// Where it comes from, if the user added it.
+    pub custom_url: Option<String>,
+    pub enabled: bool,
     pub version: Option<String>,
     pub updated_at_millis: Option<i64>,
     pub rules: u64,
@@ -820,6 +1031,8 @@ impl From<net::ListInfo> for FilterList {
         let millis = |seconds: u64| i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
         Self {
             name: list.name.to_owned(),
+            custom_url: list.custom_url,
+            enabled: list.enabled,
             version: list.version,
             updated_at_millis: list.updated_at.map(millis),
             rules: list.rules,

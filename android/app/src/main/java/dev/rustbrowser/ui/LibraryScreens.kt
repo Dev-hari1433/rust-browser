@@ -1,15 +1,11 @@
 package dev.rustbrowser.ui
 
-import android.Manifest
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,14 +14,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,27 +29,19 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.rustbrowser.BrowserApplication
 import dev.rustbrowser.R
-import dev.rustbrowser.device.Downloads
-import dev.rustbrowser.device.ExternalApps
-import dev.rustbrowser.device.isActive
 import dev.rustbrowser.engine.BrowserEngine
-import dev.rustbrowser.engine.Message
 import dev.rustbrowser.ffi.Bookmark
 import dev.rustbrowser.ffi.BrowserInterface
-import dev.rustbrowser.ffi.DownloadInfo
-import dev.rustbrowser.ffi.DownloadState
 import dev.rustbrowser.ffi.HistoryItem
 import dev.rustbrowser.ffi.SavedPage
 import kotlinx.coroutines.launch
@@ -94,7 +78,7 @@ fun BookmarksScreen(engine: BrowserEngine, onBack: () -> Unit, onOpen: (String) 
     }) {
         SearchField(search, R.string.search_bookmarks) { search = it }
         if (items.isEmpty()) EmptyNotice(stringResource(R.string.no_bookmarks))
-        LazyColumn {
+        LazyColumn(contentPadding = screenEnd()) {
             items(items, key = { it.id }) { item ->
                 val url = item.url
                 ListItem(
@@ -219,7 +203,7 @@ fun HistoryScreen(engine: BrowserEngine, onBack: () -> Unit, onOpen: (String) ->
     }) {
         SearchField(search, R.string.search_history) { search = it }
         if (items.isEmpty()) EmptyNotice(stringResource(R.string.no_history))
-        LazyColumn(state = list) {
+        LazyColumn(state = list, contentPadding = screenEnd()) {
             items(items, key = { it.id }) { item ->
                 ListItem(
                     headlineContent = { Text(item.title ?: item.url, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -268,7 +252,7 @@ fun SavedPagesScreen(engine: BrowserEngine, onBack: () -> Unit, onOpened: () -> 
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
-        LazyColumn {
+        LazyColumn(contentPadding = screenEnd()) {
             items(pages.value, key = { it.id }) { page ->
                 ListItem(
                     headlineContent = { Text(page.title.ifBlank { page.url }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -292,105 +276,6 @@ fun SavedPagesScreen(engine: BrowserEngine, onBack: () -> Unit, onOpened: () -> 
         ConfirmDialog(stringResource(R.string.delete_saved_pages_question), R.string.delete_all, { confirming = false }) {
             val all = pages.value
             pages.change { all.forEach { deleteSavedPage(it.id) } }
-        }
-    }
-}
-
-// --- Downloads ---
-
-@Composable
-fun DownloadsScreen(engine: BrowserEngine, onBack: () -> Unit) {
-    val downloads by engine.downloads.collectOnMainThread()
-    FullScreen(stringResource(R.string.downloads), onBack) {
-        if (downloads.isEmpty()) EmptyNotice(stringResource(R.string.no_downloads))
-        LazyColumn {
-            items(downloads, key = { it.id.toLong() }) { DownloadItem(engine, it) }
-        }
-    }
-}
-
-@Composable
-private fun DownloadItem(engine: BrowserEngine, download: DownloadInfo) {
-    val context = LocalContext.current
-    val uri = download.publicUri
-    fun size(bytes: ULong) = Formatter.formatShortFileSize(context, bytes.toLong())
-    ListItem(
-        headlineContent = { Text(download.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = {
-            Column {
-                val received = size(download.received)
-                val size = download.total?.let { stringResource(R.string.received_of, received, size(it)) } ?: received
-                val state = when (download.state) {
-                    DownloadState.QUEUED, DownloadState.RUNNING -> size
-                    DownloadState.PAUSED -> "$size · " + stringResource(R.string.paused)
-                    DownloadState.FAILED -> download.error ?: stringResource(R.string.failed)
-                    DownloadState.FINISHED -> stringResource(R.string.saving)
-                    DownloadState.SAVED -> "$received · ${download.host}"
-                }
-                Text(
-                    state,
-                    color = if (download.state == DownloadState.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (download.isActive) {
-                    val total = download.total?.toLong() ?: 0
-                    val modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                    if (total > 0) {
-                        LinearProgressIndicator({ download.received.toFloat() / total }, modifier)
-                    } else {
-                        LinearProgressIndicator(modifier)
-                    }
-                }
-            }
-        },
-        trailingContent = {
-            Row {
-                when (download.state) {
-                    DownloadState.QUEUED, DownloadState.RUNNING ->
-                        IconButton({ engine.send { pauseDownload(download.id) } }) {
-                            Icon(painterResource(R.drawable.ic_pause), stringResource(R.string.pause))
-                        }
-                    DownloadState.PAUSED, DownloadState.FAILED ->
-                        ActionButton(Icons.Default.Refresh, R.string.resume, { engine.send { resumeDownload(download.id) } })
-                    DownloadState.FINISHED -> Unit
-                    DownloadState.SAVED -> ActionButton(Icons.Default.Share, R.string.share, {
-                        if (uri != null) ExternalApps.shareFile(context, uri, download.mime)
-                    })
-                }
-                ActionButton(
-                    Icons.Default.Close,
-                    if (download.isActive) R.string.cancel else R.string.remove_from_list,
-                    { engine.send { removeDownload(download.id) } },
-                )
-            }
-        },
-        modifier = Modifier.clickable(enabled = uri != null) {
-            if (uri != null && !ExternalApps.openFile(context, uri, download.mime)) {
-                engine.show(Message.Resource(R.string.no_app_for_file))
-            }
-        },
-    )
-}
-
-/** Asks for what Android wants before a download can be shown and saved. */
-@Composable
-fun DownloadPermissions(engine: BrowserEngine) {
-    val context = LocalContext.current
-    val app = context.applicationContext as BrowserApplication
-    val downloads by engine.downloads.collectOnMainThread()
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        engine.downloads.value.filter { it.state == DownloadState.FINISHED }.forEach(app.downloads::save)
-    }
-    val waiting = downloads.any { it.isActive || it.state == DownloadState.FINISHED }
-    var asked by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(waiting) {
-        // Once is enough: many small files would otherwise ask again for each of them, even
-        // while the first question is still open.
-        if (!waiting || asked) return@LaunchedEffect
-        asked = true
-        if (!Downloads.canSave(context)) {
-            launcher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        } else if (android.os.Build.VERSION.SDK_INT >= 33) {
-            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 }

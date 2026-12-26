@@ -26,22 +26,22 @@ class PagesTest : FeatureTest() {
         app.seeInPage("Page three")
         app.waitForColor(BLUE, y = 0.8f)
 
-        app.tap(By.desc("Back"))
+        app.back()
         app.seeInPage("Page two")
-        // Android's own Back does the same.
         app.back()
         app.seeInPage("Page one")
-        app.tap(By.desc("Forward"))
+        app.menu("Forward")
         app.seeInPage("Page two")
 
         // Holding a button lists where the tab has been.
-        app.see(By.desc("Forward")).longClick()
+        app.openMenu()
+        app.see(By.desc("Forward")).hold()
         app.see("Page three")
         app.screenshot("tab-history")
         app.tap("Page three")
         app.seeInPage("Page three")
 
-        app.menu("Home page")
+        app.goHome()
         app.see(By.res("start-page"))
     }
 
@@ -67,16 +67,35 @@ class PagesTest : FeatureTest() {
         app.waitForColor(GREEN, y = 0.75f)
 
         // Sending an order twice must not happen by accident.
-        app.tap(By.desc("Reload"))
+        app.menu("Reload")
         app.see(By.textContains("send your entries once more"))
         app.tap("Cancel")
         // The page is as it was, not waiting for an answer that never comes.
-        app.see(By.desc("Reload"))
+        app.loaded()
         assertEquals(1, site.hits("/sent"))
-        app.tap(By.desc("Reload"))
+        app.menu("Reload")
         app.see(By.textContains("send your entries once more"))
         app.tap("OK")
         app.waitUntil("it is sent again") { site.hits("/sent") == 2 }
+    }
+
+    /** Every letter has to find its place, however fast they come. */
+    @Test
+    fun aRealKeyboardTypesInOrder() {
+        site.page(
+            "/write", "Write", "#fff",
+            """<h1>Write</h1><textarea id=text autocorrect=on autocapitalize=off aria-label='Your text' style='width:90%;height:120px'></textarea>
+               <script>text.onfocus = () => say('focused'); text.oninput = () => say('has:' + text.value + ';')</script>""",
+        )
+        open("/write", "Write")
+        app.tap(By.pkg(APP).clazz("android.widget.EditText"))
+        site.waitForWords("focused")
+        SystemClock.sleep(1_500)
+        val words = "thequickbrownfoxjumpsoverthelazydogandrunsawayintothedarkforest"
+        app.shell("input text $words")
+        site.waitForWords("has:$words;")
+        app.shell("input text ${words.reversed()}")
+        site.waitForWords("has:$words${words.reversed()};")
     }
 
     @Test
@@ -112,6 +131,49 @@ class PagesTest : FeatureTest() {
         assertEquals("the page may not open windows by itself", 0, site.hits("/pushy"))
     }
 
+    /** What ads do once there was a tap, and what looks like it but is wanted. */
+    @Test
+    fun adsOpenNoWindowsAndAskNothing() {
+        val elsewhere = "http://localhost:${site.port}"
+        site.page(
+            "/trap", "Trap", "#fff",
+            """<h1>Trap</h1><p id=text style='padding:30px;background:#eee'>Only a text</p>
+               <a class=big href='/next' onclick="fetch('/say?' + encodeURIComponent('link: ' + window.open('$elsewhere/ad')), { keepalive: true })">Next page</a>
+               <button onclick="say('window: ' + !!window.open('$elsewhere/sign-in'))">Sign in</button>
+               <p>Rust Browser self-check</p>
+               <script>
+                 text.onclick = () => say('text: ' + window.open('$elsewhere/ad'));
+                 say('scripts: ' + window.rustBrowserSelfCheck);
+                 setTimeout(() => { location = 'market://details?id=com.example.game'; say('asked') }, 500);
+               </script>""",
+        )
+        site.page("/next", "Next")
+        site.page("/ad", "Win a phone")
+        site.page("/sign-in", "Sign in here")
+        open("/trap", "Trap")
+        site.waitForWords("scripts: true")
+        site.waitForWords("asked")
+        assertEquals("no question about another app", null, app.find(By.textContains("opens another app"), 4_000))
+        app.waitUntil("a rule about texts hides one") { "Rust Browser self-check" !in app.pageTexts() }
+        app.tapInPage("Only a text")
+        site.waitForWords("text: null")
+        app.tapInPage("Next page")
+        app.seeInPage("Next")
+        site.waitForWords("link: null")
+        app.screenshot("no-ad-windows")
+        tabCount(1)
+        assertEquals("no ad was loaded", 0, site.hits("/ad"))
+        site.forget()
+        app.back()
+        app.seeInPage("Sign in")
+        // The page asks for the other app again, if it was loaded anew. Before the tap, that is an ad.
+        runCatching { site.waitForWords("asked", 5_000) }
+        assertEquals("no question after going back", null, app.find(By.textContains("opens another app"), 2_000))
+        app.tapInPage("Sign in")
+        app.seeInPage("Sign in here")
+        tabCount(2)
+    }
+
     @Test
     fun videoWithSoundAndFullScreen() {
         site.on("/film.mp4") { Answer(asset("film.mp4"), "video/mp4") }
@@ -133,6 +195,7 @@ class PagesTest : FeatureTest() {
         site.waitForWords("mp4: probably")
         assertFalse("there is sound before", app.isPlayingSound())
         app.tapInPage("Play it")
+        app.allowControls()
         site.waitForWords("playing")
         site.waitForWords("three seconds, 320")
         app.waitUntil("Android plays sound of the app") { app.isPlayingSound() }
@@ -177,7 +240,7 @@ class PagesTest : FeatureTest() {
         app.see("Leave this page?")
         app.tap("Stay")
         app.seeInPage("Draft")
-        app.see(By.desc("Reload"))
+        app.loaded()
         app.see(By.desc(site.url("/draft")))
         assertEquals(0, site.hits("/next"))
         app.type(site.url("/next"))
@@ -270,13 +333,13 @@ class PagesTest : FeatureTest() {
         assertEquals(1, site.hits("/long"))
         repeat(3) { app.swipeDown() }
         app.waitUntil("the page is asked for again") { site.hits("/long") >= 2 }
-        app.see(By.desc("Reload"))
+        app.loaded()
         app.seeInPage("Long page")
 
         // Those who do not like it turn it off.
         app.openSettings()
-        app.tapInList("Hide the bars while scrolling")
-        app.back()
+        app.setting("Hide the bars while scrolling")
+        app.leaveSettings()
         app.swipeUp()
         app.see(App.address, 3_000)
         app.see(By.desc("Menu"), 3_000)

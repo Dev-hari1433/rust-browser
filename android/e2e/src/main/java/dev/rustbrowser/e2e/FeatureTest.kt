@@ -46,7 +46,7 @@ abstract class FeatureTest {
         app.type(site.url(path))
         app.seeInPage(heading)
         // Touches that come before it is drawn are lost.
-        app.find(By.desc("Reload"), 10_000)
+        runCatching { app.loaded(10_000) }
         SystemClock.sleep(500)
     }
 

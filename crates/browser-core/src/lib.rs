@@ -9,6 +9,7 @@ pub mod crash;
 pub mod downloads;
 pub mod events;
 pub mod external;
+pub mod groups;
 pub mod history;
 pub mod load;
 pub mod omnibox;
@@ -21,7 +22,8 @@ pub mod tab;
 pub mod tombstone;
 
 pub use config::{
-    Blocking, BrowserConfig, ConfigError, DohMode, HOME, QuickAction, Theme, ToolbarPosition,
+    Blocking, BrowserConfig, ConfigError, CookieBlocking, DohMode, HOME, Theme, ToolbarPosition,
+    ToolbarShortcut, TopSites,
 };
 pub use crash::{CrashReport, CrashReports, LaunchGuard};
 pub use downloads::{
@@ -30,6 +32,7 @@ pub use downloads::{
 };
 pub use events::{BrowserEvent, EventBus};
 pub use external::{ExternalLink, Navigation, classify};
+pub use groups::{GroupId, GroupSnapshot, TabGroup};
 pub use history::{HistoryEntry, NavigationHistory};
 pub use load::{EngineEvent, LoadError, LoadFacts, PageLoad, PageView};
 pub use omnibox::{OmniboxError, resolve_input};

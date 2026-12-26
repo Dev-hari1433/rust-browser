@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import dev.rustbrowser.device.DownloadNotices
 import dev.rustbrowser.device.VideoWindow
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.engine.MediaAction
@@ -21,14 +22,20 @@ import dev.rustbrowser.ffi.Theme
 import dev.rustbrowser.ui.BrowserScreen
 import dev.rustbrowser.ui.BrowserTheme
 import dev.rustbrowser.ui.LocalFavicons
+import dev.rustbrowser.ui.Screen
 import dev.rustbrowser.ui.collectOnMainThread
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val engine: BrowserEngine
         get() = (application as BrowserApplication).engine
-    private val videoWindow by lazy { VideoWindow(this) }
+    private val videoWindow by lazy { VideoWindow(this) { engine.control(MediaCommand.Fill(it)) } }
+
+    /** What a notification leads to, until it is shown. */
+    private val wanted = MutableStateFlow<Screen?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val start = installSplashScreen()
@@ -38,9 +45,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         (application as BrowserApplication).media
         lifecycleScope.launch {
-            combine(engine.fullScreen, engine.playback, ::Pair).collect { (fullScreen, playback) ->
-                videoWindow.update(fullScreen, playback)
-            }
+            combine(engine.settings, engine.fullScreen, engine.playback) { settings, fullScreen, playback ->
+                videoWindow.update(
+                    allowed = settings?.pictureInPicture != false,
+                    // Someone who wants quiet as soon as the app is left would not expect a window.
+                    allowedInPage = settings?.pictureInPicture != false && settings?.backgroundPlayback != false,
+                    fullScreen, playback,
+                )
+            }.collect()
+        }
+        window.decorView.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            videoWindow.onLayout(right - left, bottom - top)
         }
         // When recreated, the link was already opened the first time.
         if (savedInstanceState == null) receive(intent)
@@ -49,7 +64,7 @@ class MainActivity : ComponentActivity() {
             val theme = settings?.theme ?: Theme.DARK
             LaunchedEffect(settings?.theme) { settings?.theme?.let(::rememberForStart) }
             BrowserTheme(theme, dynamic = settings?.dynamicColors == true) {
-                CompositionLocalProvider(LocalFavicons provides engine.icons) { BrowserScreen(engine) }
+                CompositionLocalProvider(LocalFavicons provides engine.icons) { BrowserScreen(engine, videoWindow.small, wanted, videoWindow::open) }
             }
         }
     }
@@ -74,6 +89,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        videoWindow.onChanged(isInPictureInPictureMode)
         // Closing the window stops the video, while making it large again does not.
         if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             engine.control(MediaCommand.Do(MediaAction.PAUSE))
@@ -97,6 +113,11 @@ class MainActivity : ComponentActivity() {
 
     /** Other apps can send anything to an exported activity. */
     private fun receive(intent: Intent) {
+        if (engine.onIntent(intent)) return
+        if (intent.action == DownloadNotices.SHOW_LIST) {
+            wanted.value = Screen.DOWNLOADS
+            return
+        }
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val link = intent.data ?: return

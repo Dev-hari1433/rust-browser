@@ -31,6 +31,8 @@ pub struct SiteSettings {
     pub blocking: Option<SiteBlocking>,
     pub https_upgrade: Option<bool>,
     pub block_scripts: bool,
+    /// The reverse, for when scripts are blocked everywhere else.
+    pub allow_scripts: bool,
     /// Give exact answers about this device, as some games need them.
     pub allow_fingerprinting: bool,
     pub block_notices: Option<bool>,
@@ -54,7 +56,7 @@ impl Storage {
             let settings = db
                 .prepare_cached(
                     "SELECT shield_exempt, desktop_mode, zoom_percent, blocking, https_upgrade,
-                         block_scripts, allow_fingerprinting, block_notices
+                         block_scripts, allow_fingerprinting, block_notices, allow_scripts
                      FROM site_settings WHERE site = ?1",
                 )?
                 .query_row([site], settings_in)
@@ -77,8 +79,8 @@ impl Storage {
             db.execute(
                 "INSERT OR REPLACE INTO site_settings
                      (site, shield_exempt, desktop_mode, zoom_percent, blocking, https_upgrade,
-                      block_scripts, allow_fingerprinting, block_notices)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                      block_scripts, allow_fingerprinting, block_notices, allow_scripts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     site,
                     settings.shield_exempt,
@@ -89,6 +91,7 @@ impl Storage {
                     settings.block_scripts,
                     settings.allow_fingerprinting,
                     settings.block_notices,
+                    settings.allow_scripts,
                 ],
             )?;
             Ok(())
@@ -100,10 +103,10 @@ impl Storage {
         self.read(|db| {
             let mut statement = db.prepare(
                 "SELECT shield_exempt, desktop_mode, zoom_percent, blocking, https_upgrade,
-                     block_scripts, allow_fingerprinting, block_notices, site
+                     block_scripts, allow_fingerprinting, block_notices, allow_scripts, site
                  FROM site_settings ORDER BY site",
             )?;
-            let rows = statement.query_map([], |row| Ok((row.get(8)?, settings_in(row)?)))?;
+            let rows = statement.query_map([], |row| Ok((row.get(9)?, settings_in(row)?)))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -180,6 +183,7 @@ fn settings_in(row: &Row<'_>) -> rusqlite::Result<SiteSettings> {
         block_scripts: row.get(5)?,
         allow_fingerprinting: row.get(6)?,
         block_notices: row.get(7)?,
+        allow_scripts: row.get(8)?,
     })
 }
 
@@ -198,6 +202,7 @@ mod tests {
             blocking: Some(SiteBlocking::Aggressive),
             https_upgrade: Some(false),
             block_scripts: true,
+            allow_scripts: true,
             allow_fingerprinting: true,
             block_notices: Some(true),
             ..Default::default()

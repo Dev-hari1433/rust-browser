@@ -1,6 +1,7 @@
 package dev.rustbrowser.engine
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -15,13 +16,16 @@ import androidx.annotation.MainThread
 import androidx.annotation.OptIn
 import androidx.annotation.WorkerThread
 import dev.rustbrowser.R
+import dev.rustbrowser.device.SiteNotifications
 import dev.rustbrowser.ffi.BrowserInterface
+import dev.rustbrowser.ffi.CookieBlocking
 import dev.rustbrowser.ffi.DohMode
 import dev.rustbrowser.ffi.EngineCall
 import dev.rustbrowser.ffi.EngineNews
 import dev.rustbrowser.ffi.EngineReply
 import dev.rustbrowser.ffi.EngineSettings
 import dev.rustbrowser.ffi.PageOptions
+import dev.rustbrowser.ffi.PageTap
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -77,9 +81,10 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     private val connections = GeckoWebExecutor(runtime)
     private val pages = HashMap<ULong, Page>()
     private val prompts = PagePrompts(context, ::news, host, ::forget)
+    private val notifications = SiteNotifications(context)
     private val documents = File(context.filesDir, "documents")
 
-    private var view: GeckoView? = null
+    private var view: PageView? = null
     private var visible = false
     private var active: ULong? = null
 
@@ -105,6 +110,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
 
     init {
         runtime.delegate = GeckoRuntime.Delegate { host.onEngineLost("The engine shut down") }
+        runtime.webNotificationDelegate = notifications
         runtime.orientationController.delegate = object : OrientationController.OrientationDelegate {
             override fun onOrientationLock(orientation: Int): GeckoResult<AllowOrDeny> {
                 host.onOrientation(orientation)
@@ -156,8 +162,15 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     }
 
     override fun control(command: MediaCommand) {
-        playing?.media?.carryOut(command)
+        // The video may have ended in the small window, and its page must not stay covered.
+        if (command == MediaCommand.Fill(false)) return pages.values.forEach { extension?.fill(it, on = false) }
+        val page = playing ?: return
+        if (command is MediaCommand.Fill) extension?.fill(page, command.on)
+        if (command is MediaCommand.Skip && extension?.skip(page, command.seconds) == true) return
+        page.media.carryOut(command)
     }
+
+    override fun onIntent(intent: Intent) = notifications.open(intent)
 
     override fun preconnect(url: String) = connections.speculativeConnect(url)
 
@@ -286,15 +299,15 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
                 pages.values.forEach(::keep)
             }
             is EngineCall.Load -> load(call.tab, call.url, call.options, call.state)
-            is EngineCall.Reload -> pages[call.tab]?.session?.reload()
+            is EngineCall.Reload -> afresh(call.tab)?.reload()
             is EngineCall.Stop -> pages[call.tab]?.let { page ->
                 // It may not even have begun.
                 page.expected = null
                 page.session.stop()
             }
-            is EngineCall.GoBack -> pages[call.tab]?.session?.goBack(ANY_PAGE)
-            is EngineCall.GoForward -> pages[call.tab]?.session?.goForward(ANY_PAGE)
-            is EngineCall.GoTo -> pages[call.tab]?.session?.gotoHistoryIndex(call.index.toInt())
+            is EngineCall.GoBack -> afresh(call.tab)?.goBack(ANY_PAGE)
+            is EngineCall.GoForward -> afresh(call.tab)?.goForward(ANY_PAGE)
+            is EngineCall.GoTo -> afresh(call.tab)?.gotoHistoryIndex(call.index.toInt())
             is EngineCall.ActivateTab -> show(call.tab)
             is EngineCall.CloseTab -> close(call.tab)
             is EngineCall.AnswerPrompt -> prompts.answer(call.id, call.answer)
@@ -345,6 +358,16 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         extension?.rules = settings.pages
         backgroundPlayback = settings.backgroundPlayback
         pages.values.forEach(::keep)
+        prompts.blockPopups = settings.blockPopups
+        prompts.protectedMedia = settings.protectedMedia
+        runtime.settings.setForceUserScalableEnabled(settings.forceZoom)
+        val cookies = when (settings.cookies) {
+            CookieBlocking.OFF -> ContentBlocking.CookieBehavior.ACCEPT_ALL
+            // Every site gets its own set of cookies from the others it includes.
+            CookieBlocking.CROSS_SITE -> ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+            CookieBlocking.ALL -> ContentBlocking.CookieBehavior.ACCEPT_NONE
+        }
+        runtime.settings.contentBlocking.setCookieBehavior(cookies).setCookieBehaviorPrivateMode(cookies)
         runtime.settings.setFingerprintingProtection(settings.blockFingerprinting)
         runtime.settings.setFingerprintingProtectionPrivateBrowsing(settings.blockFingerprinting)
         if (settings.exactSites != exactSites) answerExactly(settings.exactSites)
@@ -366,6 +389,9 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     }
 
     // --- Pages ---
+
+    /** The app itself leads to another page, so what was touched in the one before says nothing about it. */
+    private fun afresh(tab: ULong): GeckoSession? = pages[tab]?.also { it.tap = null }?.session
 
     private fun load(tab: ULong, url: String, options: PageOptions, saved: String?) {
         val page = prepare(tab, options)
@@ -413,7 +439,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
             .build()
         val page = Page(tab, private, GeckoSession(settings))
         page.media = PageMedia(page, ::onMedia)
-        val events = PageEvents(page, ::news, bodies, prompts, host, ::openPopup)
+        val events = PageEvents(page, ::news, bodies, prompts, host, ::openPopup, ::refuses)
         page.session.progressDelegate = events
         page.session.navigationDelegate = events
         page.session.contentDelegate = events
@@ -421,6 +447,8 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         page.session.mediaSessionDelegate = page.media
         page.session.promptDelegate = prompts.of(page)
         page.session.permissionDelegate = prompts.permissionsOf(page)
+        val input = page.session.textInput
+        input.setDelegate(CursorWatch(input.delegate) { if (view?.session === page.session) view?.onCursor() })
         extension?.watch(page)
         // Creates it. Gecko leaves out every page that arrives before it is there, and the view
         // would only ask for it later: such a page would be empty for screen readers.
@@ -431,13 +459,24 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
 
     /** A page opens a new tab. Gecko opens the session itself and loads the address. */
     private fun openPopup(opener: Page, url: String): GeckoSession? {
+        val address = url.takeUnless { it.isEmpty() || it == "about:blank" }
+        val touched = opener.tap?.takeIf { it.isYoungerThan(TAP_MS) }
+        val asker = opener.url?.let { Opener(opener.tab, it, touched?.run { PageTap(link, onControl, isUsed) }) }
+        // Without a word: it is an ad, and a question about it would be no better.
+        if (asker != null && refuses(asker, address)) return null
+        touched?.isUsed = true
         val tab = core?.nextTabId() ?: return null
         val popup = adopt(tab, opener.private)
-        val address = url.takeUnless { it.isEmpty() || it == "about:blank" }
+        if (address == null) popup.opener = asker
+        // A link to another app may lead through a window of its own.
+        if (touched?.link != null) popup.tap = touched
         popup.expected = address
         announce(popup, opener.tab, address, POPUP_PATIENCE)
         return popup.session
     }
+
+    private fun refuses(opener: Opener, address: String?): Boolean =
+        prompts.blockPopups && core?.refusesWindow(opener.tab, opener.url, address, opener.tap) == true
 
     /** Only once Gecko has opened it: before that, nothing may be done with the session. */
     private fun announce(popup: Page, opener: ULong, address: String?, patience: Int) {
@@ -649,6 +688,9 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
 
         /** How often to look whether a new window is open. */
         const val POPUP_PATIENCE = 500
+
+        /** Browsers let a page open windows for so long after a tap. */
+        const val TAP_MS = 6_000L
 
         /** Gecko could skip pages that nobody touched, but the user may well mean them. */
         const val ANY_PAGE = false

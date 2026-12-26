@@ -64,7 +64,7 @@ Android 8 or newer and a 64-bit ARM phone, which nearly all current ones are.
 
 **Privacy**
 
-- Blocks ads and trackers with nine filter lists that update themselves; eight come with the app
+- Blocks ads and trackers with eleven filter lists that update themselves; ten come with the app
 - Shields panel for every site: what was blocked, Standard or Aggressive, scripts, fingerprinting,
   cookie notices
 - HTTPS first, or HTTPS only; tracking parts are cut from links

@@ -59,6 +59,13 @@ pub struct EngineSettings {
     pub exact_sites: Vec<String>,
     /// Let the page that plays something go on in the background.
     pub background_playback: bool,
+    pub cookies: browser_core::CookieBlocking,
+    /// Refuse windows that open although nobody tapped anything.
+    pub block_popups: bool,
+    /// Let the user zoom where the page forbids it.
+    pub force_zoom: bool,
+    /// Allow players to use the phone's component for encrypted videos.
+    pub protected_media: bool,
     pub pages: PageRules,
 }
 
@@ -70,6 +77,9 @@ pub struct PageRules {
     pub uncloak: bool,
     /// Where pages may not run scripts.
     pub scriptless: Vec<String>,
+    /// Nowhere, except on the sites in `scripted`.
+    pub all_scriptless: bool,
+    pub scripted: Vec<String>,
     /// Where to cut ads out of what YouTube's player is told.
     pub youtube_ads: Vec<String>,
     pub youtube_shorts: Vec<String>,
@@ -277,6 +287,8 @@ pub enum EngineEvent {
     ForeignLink {
         tab: TabId,
         url: Url,
+        /// Whether the user has just touched something that may lead there.
+        is_wanted: bool,
     },
     /// The server sent a file instead of a page.
     DownloadRequested {

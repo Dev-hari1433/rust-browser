@@ -22,10 +22,13 @@ All four milestones and the stage after them are built. The gates are decided on
       site; three layers against ads, also on YouTube; media controls, videos in the background and
       in a small window; the download fixes. See
       [PRODUCTION_REVIEW_REPORT.md](PRODUCTION_REVIEW_REPORT.md)
+- [x] **Polish of the interface:** five buttons at the bottom, a menu to one's own measure, drawn
+      landscapes on the start page, settings in groups with a search, tab groups, a downloads
+      manager, and speed. See [UX_POLISH_REPORT.md](UX_POLISH_REPORT.md)
 
 ## Tested
 
-67 tests use the finished release APK from outside, on an emulator with Android 14. It is the
+83 tests use the finished release APK from outside, on an emulator with Android 14. It is the
 ARM64 file for phones itself, run by translation. Releases and new versions of the engine are
 also tested on Android 16. The results of every run are under
 [Actions](https://github.com/Dev-hari1433/rust-browser/actions/workflows/android.yml).
@@ -45,7 +48,5 @@ also tested on Android 16. The results of every run are under
   back in 54 more downloads, and its cause is unknown.
 - Two crashes in the memory of Gecko's JavaScript compiler, on one Android 14 emulator on
   26 December 2026, not repeated since. The translation of ARM64 code is suspected.
-- Fast typing into pages with a hardware keyboard while suggestions are on: letters changed places
-  twice on slow emulators. The keyboard on the screen takes another way into the page.
 - Signing with a real key, and Google Play. Without the key, APKs carry a debug key, and Android
   may ask to uninstall the old one first.
