@@ -116,7 +116,6 @@
     <!-- Downloads -->
     <string name="no_downloads">No downloads</string>
     <string name="received_of">%1$s of %2$s</string>
-    <string name="percent">%1$d%%</string>
     <string name="download_done">Download complete, %1$s</string>
     <string name="download_rests">Download paused</string>
     <string name="downloaded_channel">Finished downloads</string>
