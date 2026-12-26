@@ -101,6 +101,7 @@ import dev.rustbrowser.ffi.InternalPage
 import dev.rustbrowser.ffi.Settings
 import dev.rustbrowser.ffi.TabInfo
 import dev.rustbrowser.ffi.ToolbarPosition
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -119,6 +120,10 @@ fun BrowserScreen(
     engine: BrowserEngine,
     /** Whether the app is only the small window of a video. */
     smallWindow: StateFlow<Boolean>,
+    /** A screen to show, set from outside of the app. */
+    wanted: MutableStateFlow<Screen?>,
+    /** Leaves the app for the small window, and returns whether there is something to show in it. */
+    openSmallWindow: () -> Boolean,
 ) {
     val small by smallWindow.collectOnMainThread()
     val state by engine.state.collectOnMainThread()
@@ -159,6 +164,12 @@ fun BrowserScreen(
     }
     LaunchedEffect(app) { app.wallpaper.load() }
     LaunchedEffect(engine) { engine.internalPages.collect { show(it.screen) } }
+    LaunchedEffect(wanted) {
+        wanted.collect {
+            if (it != null) show(it)
+            wanted.value = null
+        }
+    }
     failure?.let { reason ->
         FailureScreen(reason) { scope.launch { copyFailure(context, engine, reason) } }
         return
@@ -191,7 +202,7 @@ fun BrowserScreen(
     // The later ones go first. With none of them, the app is left but goes on. Android 12 and
     // later do that by themselves, but only if the app was started from the home screen.
     val activity = LocalActivity.current
-    BackHandler { activity?.moveTaskToBack(true) }
+    BackHandler { if (!openSmallWindow()) activity?.moveTaskToBack(true) }
     BackHandler(enabled = tab.canLeavePage) { engine.send { goBack() } }
     BackHandler(enabled = tab?.readerActive == true && !tab.home) { engine.send { toggleReader() } }
     BackHandler(enabled = finding, onBack = ::stopFinding)
@@ -447,6 +458,7 @@ fun BrowserScreen(
         Prompts(engine)
     }
     DownloadPermissions(engine)
+    MediaPermission(engine)
     PagePermissions(engine)
     CrashNotice(engine, onView = { show(Screen.CRASH_REPORTS) })
 }

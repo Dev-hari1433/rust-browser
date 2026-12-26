@@ -2,6 +2,7 @@ package dev.rustbrowser.engine
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import androidx.annotation.MainThread
@@ -160,6 +161,9 @@ class PageExtension(
                 val zoom = pages().find { it.extensionTab == message.getInt("tab") }?.zoom ?: 1f
                 prepare({ additions(message, zoom) }, ::answer)
             }
+            "scripts" -> prepare({ core.pageScripts(message.getString("url")) }, ::answer)
+            "tap" -> pages().find { it.extensionTab == message.getInt("tab") }?.tap =
+                Tap(message.text("link"), message.getBoolean("control"), SystemClock.uptimeMillis())
             "hiding" -> prepare(
                 {
                     core.hidingRules(
@@ -224,6 +228,7 @@ class PageExtension(
         return JSONObject()
             .put("styles", JSONArray(additions.styles))
             .put("scripts", JSONArray(additions.scripts))
+            .put("procedures", JSONArray(additions.procedures))
             .put("zoom", zoom.toDouble())
     }
 

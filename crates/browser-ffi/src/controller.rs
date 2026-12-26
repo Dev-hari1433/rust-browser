@@ -813,7 +813,9 @@ impl Running {
                 self.prompts.forget(id);
                 self.notice(Notice::PromptDismissed(id));
             }
-            EngineEvent::ForeignLink { tab, url } => match classify(&url) {
+            EngineEvent::ForeignLink { tab, url, is_wanted } => match classify(&url) {
+                // Ads like to lead to an app store. Payments may take a while to get ready.
+                _ if !is_wanted && !is_payment(&url) => {}
                 Navigation::Web => {}
                 Navigation::Refused => self.message("This link cannot be opened."),
                 Navigation::External(link) => {
@@ -2077,6 +2079,16 @@ impl Running {
             tracing::error!(%error, "could not save the session");
         }
     }
+}
+
+/// Whether an address belongs to an app that pays, as those for UPI in India.
+fn is_payment(url: &Url) -> bool {
+    const SCHEMES: [&str; 9] =
+        ["upi", "tez", "gpay", "phonepe", "paytmmp", "paytm", "credpay", "bhim", "mobikwik"];
+    let is_payment = |scheme: &str| SCHEMES.contains(&scheme);
+    is_payment(url.scheme())
+        || (url.scheme() == "intent"
+            && url.as_str().split(';').filter_map(|it| it.strip_prefix("scheme=")).any(is_payment))
 }
 
 fn find_tab(session: &SessionManager, id: TabId) -> Option<&Tab> {

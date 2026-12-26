@@ -178,13 +178,55 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
 }, { urls: WEB }, ["blocking"]);
 
 async function decide(details) {
+  const isPage = details.type === "main_frame" || details.type === "sub_frame";
+  const prepared = isPage ? prepareScripts(details.url) : null;
   const answer = judge(details, topOf(details));
   const verdict = await within(answer, details.type === "main_frame" ? PAGE_PATIENCE : PATIENCE);
+  // They have to be there before the page is.
+  if (prepared && !verdict?.cancel) await prepared;
   if (verdict === null) {
     undecided.set(details.requestId, answer);
     catchLate();
   }
   return verdict ?? {};
+}
+
+// --- Scripts of the filter lists ---
+
+// How long a page waits for them. They come from memory, so this is only for a busy phone.
+const SCRIPT_PATIENCE = 300;
+const MANY_SITES = 50;
+
+/** What runs in the pages of each host, before the pages' own scripts. */
+const siteScripts = new Map();
+
+async function prepareScripts(url) {
+  const host = hostOf(url);
+  const code = host && await ask({ type: "scripts", url }, SCRIPT_PATIENCE);
+  if (typeof code !== "string") return;
+  const known = siteScripts.get(host);
+  if ((known?.code ?? "") === code) return known?.registered;
+  dropScripts(host);
+  if (!code) return;
+  if (siteScripts.size >= MANY_SITES) dropScripts(siteScripts.keys().next().value);
+  const registered = browser.contentScripts.register({
+    matches: [`*://${host}/*`],
+    js: [{ code }],
+    allFrames: true,
+    matchAboutBlank: true,
+    runAt: "document_start",
+    world: "MAIN",
+  }).catch((error) => {
+    console.error(String(error));
+    return null;
+  });
+  siteScripts.set(host, { code, registered });
+  await registered;
+}
+
+function dropScripts(host) {
+  siteScripts.get(host)?.registered.then((it) => it?.unregister());
+  siteScripts.delete(host);
 }
 
 // Listening to every answer of every server costs each of them a trip to this script and back.
@@ -306,6 +348,7 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
     addTo(tab, frameId, sender.url).catch(() => {});
     return { tab, scriptless: isScriptless(hostOf((frameId !== 0 && sender.tab.url) || sender.url)) };
   }
+  if (message.type === "tap") tell({ type: "tap", tab, link: message.link, control: message.control });
   if (message.type === "names") {
     const css = await ask({ type: "hiding", url: sender.url, classes: message.classes, ids: message.ids });
     // The page may be gone by now.
@@ -353,8 +396,9 @@ async function draw(file) {
 async function addTo(tab, frameId, url) {
   const additions = await ask({ type: "additions", tab, url }, 10000);
   if (additions === null) return;
-  const { styles, scripts } = additions;
+  const { styles, scripts, procedures } = additions;
   const work = styles.map((code) => browser.tabs.insertCSS(tab, style(code, frameId)));
+  if (procedures?.length) work.push(browser.tabs.sendMessage(tab, { type: "procedures", procedures }, { frameId }));
   if (frameId === 0) {
     zooms.delete(tab);
     work.push(zoom(tab, additions.zoom));

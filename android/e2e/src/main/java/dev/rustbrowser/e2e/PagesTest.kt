@@ -131,6 +131,44 @@ class PagesTest : FeatureTest() {
         assertEquals("the page may not open windows by itself", 0, site.hits("/pushy"))
     }
 
+    /** What ads do once there was a tap, and what looks like it but is wanted. */
+    @Test
+    fun adsOpenNoWindowsAndAskNothing() {
+        val elsewhere = "http://localhost:${site.port}"
+        site.page(
+            "/trap", "Trap", "#fff",
+            """<h1>Trap</h1><p id=text style='padding:30px;background:#eee'>Only a text</p>
+               <a class=big href='/next' onclick="fetch('/say?' + encodeURIComponent('link: ' + open('$elsewhere/ad')), { keepalive: true })">Next page</a>
+               <button onclick="say('window: ' + !!open('$elsewhere/sign-in'))">Sign in</button>
+               <p>Rust Browser self-check</p>
+               <script>
+                 text.onclick = () => say('text: ' + open('$elsewhere/ad'));
+                 say('scripts: ' + window.rustBrowserSelfCheck);
+                 setTimeout(() => { location = 'market://details?id=com.example.game'; say('asked') }, 500);
+               </script>""",
+        )
+        site.page("/next", "Next")
+        site.page("/ad", "Win a phone")
+        site.page("/sign-in", "Sign in here")
+        open("/trap", "Trap")
+        site.waitForWords("scripts: true")
+        site.waitForWords("asked")
+        assertEquals("no question about another app", null, app.find(By.textContains("opens another app"), 4_000))
+        assertFalse("rules about texts", "Rust Browser self-check" in app.pageTexts())
+        app.tapInPage("Only a text")
+        site.waitForWords("text: null")
+        app.tapInPage("Next page")
+        app.seeInPage("Next")
+        site.waitForWords("link: null")
+        app.screenshot("no-ad-windows")
+        tabCount(1)
+        assertEquals("no ad was loaded", 0, site.hits("/ad"))
+        app.back()
+        app.tapInPage("Sign in")
+        app.seeInPage("Sign in here")
+        tabCount(2)
+    }
+
     @Test
     fun videoWithSoundAndFullScreen() {
         site.on("/film.mp4") { Answer(asset("film.mp4"), "video/mp4") }
@@ -152,6 +190,7 @@ class PagesTest : FeatureTest() {
         site.waitForWords("mp4: probably")
         assertFalse("there is sound before", app.isPlayingSound())
         app.tapInPage("Play it")
+        app.allowInAndroid(3_000)
         site.waitForWords("playing")
         site.waitForWords("three seconds, 320")
         app.waitUntil("Android plays sound of the app") { app.isPlayingSound() }

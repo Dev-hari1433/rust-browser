@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
 
-use crate::blocker::{BUILT_IN_RULES, COOKIE_NOTICE_RULES, engine_from_lists};
+use crate::blocker::{BUILT_IN_RULES, COOKIE_NOTICE_RULES, engine_from_lists, with_resources};
 use crate::client::{HttpClient, HttpError, read_body};
 
 /// Copies of the lists for the time until the first download. See `lists/README.md`.
@@ -40,7 +40,7 @@ macro_rules! bundled {
 
 const UBLOCK: &str = "https://ublockorigin.github.io/uAssetsCDN/filters/";
 
-const SOURCES: [Source; 10] = [
+const SOURCES: [Source; 12] = [
     Source {
         bundled: bundled!("easylist"),
         ..Source::new("easylist", "https://easylist.to/easylist/easylist.txt")
@@ -63,6 +63,20 @@ const SOURCES: [Source; 10] = [
         ..Source::new(
             "adguard-mobile",
             "https://filters.adtidy.org/extension/ublock/filters/11.txt",
+        )
+    },
+    Source {
+        bundled: bundled!("adguard-popups"),
+        ..Source::new(
+            "adguard-popups",
+            "https://filters.adtidy.org/extension/ublock/filters/19.txt",
+        )
+    },
+    Source {
+        bundled: bundled!("adguard-app-banners"),
+        ..Source::new(
+            "adguard-app-banners",
+            "https://filters.adtidy.org/extension/ublock/filters/20.txt",
         )
     },
     Source::ublock("ubo-annoyances", "annoyances-others.txt"),
@@ -91,7 +105,7 @@ const MAX_VERSION: usize = 60;
 const DEFAULT_EXPIRY_HOURS: u16 = 4 * 24;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 /// Part of the cache key: change it when rules are compiled differently.
-const ENGINE_VERSION: &[u8] = b"2";
+const ENGINE_VERSION: &[u8] = b"3";
 
 #[derive(Debug, Error)]
 pub enum FilterError {
@@ -348,8 +362,11 @@ impl FilterStore {
             })
             .unzip();
         let key = engine_key(built_in, digests.into_iter());
-        let lists = lists.into_iter().flatten().map(|list| for_this_browser(&list));
-        let engine = engine_from_lists(std::iter::once(built_in.to_owned()).chain(lists));
+        let lists = lists
+            .into_iter()
+            .zip(sources())
+            .filter_map(|(list, source)| Some((for_this_browser(&list?), source.is_ublock)));
+        let engine = engine_from_lists(std::iter::once((built_in.to_owned(), true)).chain(lists));
 
         let mut file = key.to_vec();
         file.extend(engine.serialize());
@@ -496,7 +513,7 @@ fn cached_engine(path: &Path, key: &[u8; 32]) -> Option<Engine> {
     let serialized = file.strip_prefix(key)?;
     let mut engine = Engine::default();
     match engine.deserialize(serialized) {
-        Ok(()) => Some(engine),
+        Ok(()) => Some(with_resources(engine)),
         Err(error) => {
             tracing::warn!(?error, "ignoring a damaged filter cache");
             None
@@ -1081,6 +1098,17 @@ mod tests {
             assert!(blocks(news, Script, ad), "{ad}");
         }
         assert!(!blocks(news, Script, "https://cdn.jsdelivr.net/npm/vue"));
+        // The compiled rules come back from the disk with their scripts.
+        blocker.install(store.load());
+        let sites = store.sources.iter().filter(|it| !it.annoyances).filter_map(|it| {
+            let text = it.bundled_text()?;
+            let line = text.lines().find(|line| line.contains("##+js(nowoif"))?;
+            let site = line.split(['#', ',']).next()?.to_owned();
+            Url::parse(&format!("https://{site}/")).ok()
+        });
+        let scripts: Vec<_> = sites.map(|site| blocker.scripts(&site)).collect();
+        assert!(!scripts.is_empty() && scripts.iter().all(|it| it.contains("noWindowOpenIf(")));
+        assert_eq!(blocker.scripts(&Url::parse(video).unwrap()), "");
         for needed in [
             "https://m.youtube.com/s/player/1234/player_ias.vflset/en_US/base.js",
             "https://m.youtube.com/youtubei/v1/player?prettyPrint=false",

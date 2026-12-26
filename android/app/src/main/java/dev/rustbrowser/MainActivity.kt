@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import dev.rustbrowser.device.DownloadNotices
 import dev.rustbrowser.device.VideoWindow
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.engine.MediaAction
@@ -21,7 +22,9 @@ import dev.rustbrowser.ffi.Theme
 import dev.rustbrowser.ui.BrowserScreen
 import dev.rustbrowser.ui.BrowserTheme
 import dev.rustbrowser.ui.LocalFavicons
+import dev.rustbrowser.ui.Screen
 import dev.rustbrowser.ui.collectOnMainThread
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -30,6 +33,9 @@ class MainActivity : ComponentActivity() {
     private val engine: BrowserEngine
         get() = (application as BrowserApplication).engine
     private val videoWindow by lazy { VideoWindow(this) { engine.control(MediaCommand.Fill(it)) } }
+
+    /** What a notification leads to, until it is shown. */
+    private val wanted = MutableStateFlow<Screen?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val start = installSplashScreen()
@@ -58,7 +64,7 @@ class MainActivity : ComponentActivity() {
             val theme = settings?.theme ?: Theme.DARK
             LaunchedEffect(settings?.theme) { settings?.theme?.let(::rememberForStart) }
             BrowserTheme(theme, dynamic = settings?.dynamicColors == true) {
-                CompositionLocalProvider(LocalFavicons provides engine.icons) { BrowserScreen(engine, videoWindow.small) }
+                CompositionLocalProvider(LocalFavicons provides engine.icons) { BrowserScreen(engine, videoWindow.small, wanted, videoWindow::open) }
             }
         }
     }
@@ -108,6 +114,10 @@ class MainActivity : ComponentActivity() {
     /** Other apps can send anything to an exported activity. */
     private fun receive(intent: Intent) {
         if (engine.onIntent(intent)) return
+        if (intent.action == DownloadNotices.SHOW_LIST) {
+            wanted.value = Screen.DOWNLOADS
+            return
+        }
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val link = intent.data ?: return

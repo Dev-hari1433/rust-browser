@@ -15,6 +15,15 @@ What is new for people who use the browser. Versions follow [Semantic Versioning
 - The small video window also opens for videos that play in a page, not only for those in full
   screen, and has buttons to skip 10 seconds.
 - A lock for private tabs.
+- Scripts and stand-ins that filter lists ask for, rules that look at texts, and two more lists:
+  against boxes over pages, and against bars that ask you to open an app.
+- Android asks once whether videos and downloads may show their controls in the notification bar.
+- Notifications for downloads: how far they are, with Pause and Cancel, and when they are done.
+
+### Changed
+- Ads cannot open windows or ask to open another app any more, not even after a tap. A site whose
+  shield is down can.
+- Reader mode is only offered at the bottom of a page if you switch that on. It is in the menu.
 
 ### Fixed
 - Letters typed fast on a real keyboard keep their order in pages.

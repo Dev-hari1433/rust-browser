@@ -36,13 +36,17 @@ class Downloads(
 ) {
     private val saving = mutableSetOf<ULong>()
 
+    private val notices = DownloadNotices(context, engine)
+
     fun start() {
+        notices.start()
         scope.launch {
             var active = false
             engine.downloads.collect { downloads ->
                 val nowActive = downloads.any { it.isActive }
                 if (nowActive && !active) ForegroundWork.begin(context, DownloadService::class.java)
                 active = nowActive
+                notices.update(downloads)
                 downloads.filter { it.state == DownloadState.FINISHED }.forEach(::save)
             }
         }

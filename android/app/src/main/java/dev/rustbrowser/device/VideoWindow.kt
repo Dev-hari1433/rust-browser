@@ -77,9 +77,16 @@ class VideoWindow(
 
     /** The user presses the home button. */
     fun onLeaving() {
-        val now = plan?.takeIf { it.opens } ?: return
-        if (!isPossible || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || activity.isInPictureInPictureMode) return
-        attempt { activity.enterPictureInPictureMode(params(now)) }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) open()
+    }
+
+    /** Also for the Back button, which Android does not count as leaving. Returns whether it opens. */
+    fun open(): Boolean {
+        val now = plan?.takeIf { it.opens } ?: return false
+        if (!isPossible || activity.isInPictureInPictureMode) return false
+        var opens = false
+        attempt { opens = activity.enterPictureInPictureMode(params(now)) }
+        return opens
     }
 
     private fun params(plan: Plan?): PictureInPictureParams = PictureInPictureParams.Builder().apply {

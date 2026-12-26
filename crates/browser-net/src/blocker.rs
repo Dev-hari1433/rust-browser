@@ -13,11 +13,14 @@ use adblock::Engine;
 use adblock::cosmetic_filter_cache::{ProceduralOrActionFilter, UrlSpecificResources};
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
+use adblock::resources::PermissionMask;
 use browser_core::Blocking;
 use url::Url;
 
+use crate::names::registrable_domain;
 use crate::policy::{BlockReason, Decision, RequestPolicy};
 use crate::request::{RequestInfo, ResourceKind};
+use crate::scriptlets::{self, TRUSTED};
 use crate::shields::Shields;
 
 /// Pages whose cosmetic rules are remembered. Looking them up copies every generic
@@ -29,7 +32,20 @@ const MAX_STYLE: usize = 512;
 /// Limits on the class names (and ids) taken from a page in one call.
 const MAX_NAMES: usize = 10_000;
 const MAX_NAME: usize = 256;
+/// Rules for one page that need a script.
+const MAX_PROCEDURES: usize = 200;
 const MAX_GENERIC_SELECTORS: usize = 256 * 1024;
+
+/// What the user touched right before a page did something.
+#[derive(Clone, Debug, Default)]
+pub struct Tap {
+    /// The address of the link, if it was one.
+    pub link: Option<Url>,
+    /// Whether it was something that does something: a button, or whatever looks like one.
+    pub on_control: bool,
+    /// Whether it has opened a window already.
+    pub is_used: bool,
+}
 
 /// Decides what is blocked and hidden. Clones share the same rules and settings.
 #[derive(Clone)]
@@ -63,9 +79,10 @@ impl ContentBlocker {
     /// Starts with the built-in rules, until better ones are installed.
     pub fn new() -> Self {
         Self(Arc::new(Shared {
-            rules: RwLock::new(Arc::new(Rules::new(engine_from_lists(
-                [BUILT_IN_RULES.to_owned()],
-            )))),
+            rules: RwLock::new(Arc::new(Rules::new(engine_from_lists([(
+                BUILT_IN_RULES.to_owned(),
+                false,
+            )])))),
             notices: RwLock::default(),
             shields: Shields::default(),
         }))
@@ -174,25 +191,108 @@ impl ContentBlocker {
             .collect()
     }
 
-    fn blocks(&self, page: &Url, request: &RequestInfo) -> bool {
+    /// Code to run in a page before its own scripts, from rules such as
+    /// `example.com##+js(…)`. Empty for most pages.
+    pub fn scripts(&self, page: &Url) -> String {
+        // YouTube has scripts of its own in the app, and two that change the same answers
+        // would get in each other's way.
+        let is_youtube = page.host_str().is_some_and(|host| {
+            matches!(registrable_domain(host), "youtube.com" | "youtube-nocookie.com")
+        });
+        if is_youtube {
+            return String::new();
+        }
+        self.rules_for(page)
+            .map(|rules| rules.cosmetic_resources(page))
+            .filter(|resources| !resources.injected_script.is_empty())
+            // Nothing of it may be visible to the page.
+            .map(|resources| format!("(() => {{\n{}\n}})();\n", resources.injected_script))
+            .collect()
+    }
+
+    /// Rules that CSS cannot express, as JSON: they look at texts, or remove something. The
+    /// script in the page carries them out.
+    pub fn procedures(&self, page: &Url) -> Vec<String> {
+        let mut found: Vec<String> = self
+            .rules_for(page)
+            .flat_map(|rules| {
+                let resources = rules.cosmetic_resources(page);
+                let filters = resources.procedural_actions.iter();
+                filters.filter(|filter| styled_rule(filter).is_none()).cloned().collect::<Vec<_>>()
+            })
+            .collect();
+        found.sort_unstable();
+        found.truncate(MAX_PROCEDURES);
+        found
+    }
+
+    /// Whether a window that a page opens is one that nobody asked for. Engines only stop
+    /// windows without any tap, so pages wait for one, wherever it goes.
+    ///
+    /// `url` is `None` while the window is still empty, and `tap` if nothing is known about
+    /// what was touched.
+    pub fn refuses_window(&self, page: &Url, url: Option<&Url>, tap: Option<&Tap>) -> bool {
+        if !self.protects(page) {
+            return false;
+        }
+        let site = |url: &Url| url.host_str().map(registrable_domain).map(str::to_owned);
+        let is_web = |url: &Url| matches!(url.scheme(), "http" | "https");
+        let link = tap.and_then(|tap| tap.link.as_ref()).filter(|link| is_web(link));
+        let matches = |kind| {
+            url.filter(|url| is_web(url)).is_some_and(|url| {
+                Request::new(url.as_str(), page.as_str(), kind, "GET").is_ok_and(|question| {
+                    self.rules_for(page)
+                        .any(|rules| rules.engine.check_network_request(&question).should_block())
+                })
+            })
+        };
+        if matches("popup") {
+            return true;
+        }
+        if url.is_some_and(|url| !is_web(url) || site(url) == site(page)) {
+            return false;
+        }
+        // Whoever taps a link wants to go there, whatever lists say about the place.
+        if let (Some(link), Some(url)) = (link, url) {
+            let leads_there = site(link) == site(url)
+                || link.host_str().is_some_and(|host| url.as_str().contains(host));
+            if leads_there {
+                return false;
+            }
+        }
+        // A rule against everything from this place.
+        if matches("other") {
+            return true;
+        }
+        let Some(tap) = tap else { return false };
+        // A second window for the same tap, one instead of the link that was tapped, or one
+        // for a tap on nothing in particular.
+        tap.is_used || link.is_some() || !tap.on_control
+    }
+
+    /// Whether to let a request go on, and if not, what the page gets instead, if anything.
+    fn blocked(&self, page: &Url, request: &RequestInfo) -> Option<Option<String>> {
         let is_strict = self.0.shields.blocking(page) == Blocking::Aggressive;
         let blocks = |url: &Url| {
             // The method only matters to rules that name one.
             let kind = type_name(request.kind);
             let Ok(question) = Request::new(url.as_str(), page.as_str(), kind, &request.method)
             else {
-                return false;
+                return None;
             };
             // Strict blocking only concerns what comes from somewhere else.
             let is_strict = is_strict && question.is_third_party;
-            (is_strict && request.kind == ResourceKind::Ping)
-                || self.rules_for(page).any(|rules| {
-                    let result = rules.engine.check_network_request(&question);
-                    result.should_block() || (is_strict && result.filter.is_some())
-                })
+            if is_strict && request.kind == ResourceKind::Ping {
+                return Some(None);
+            }
+            self.rules_for(page).find_map(|rules| {
+                let result = rules.engine.check_network_request(&question);
+                (result.should_block() || (is_strict && result.filter.is_some()))
+                    .then_some(result.redirect)
+            })
         };
-        if blocks(&request.url) {
-            return true;
+        if let Some(blocked) = blocks(&request.url) {
+            return Some(blocked);
         }
         // A tracker behind a name of the page's own site.
         let real = request.canonical.as_deref().filter(|_| is_strict).and_then(|host| {
@@ -200,7 +300,7 @@ impl ContentBlocker {
             url.set_host(Some(host)).ok()?;
             Some(url)
         });
-        real.is_some_and(|url| blocks(&url))
+        real.and_then(|url| blocks(&url))
     }
 }
 
@@ -283,11 +383,15 @@ impl RequestPolicy for AdblockPolicy {
         }
         // Without a page, nothing says whose rules apply or what is third-party.
         let page = request.page.as_ref().or(request.initiator.as_ref())?;
-        if is_essential(&request.url) || !self.0.blocks(page, request) {
+        if is_essential(&request.url) {
             return None;
         }
-        let host = request.url.host_str().unwrap_or_default();
-        Some(Decision::Block(BlockReason::Filter(host.to_owned())))
+        let stand_in = self.0.blocked(page, request)?;
+        let reason = BlockReason::Filter(request.url.host_str().unwrap_or_default().to_owned());
+        Some(match stand_in {
+            Some(url) => Decision::Substitute(url, reason),
+            None => Decision::Block(reason),
+        })
     }
 }
 
@@ -379,19 +483,29 @@ fn is_self_contained(text: &str) -> bool {
     quote.is_none() && brackets.is_empty()
 }
 
-/// Compiles filter lists.
-pub(crate) fn engine_from_lists(lists: impl IntoIterator<Item = String>) -> Engine {
+/// Compiles filter lists, each with whether it may use the scripts that need trust.
+pub(crate) fn engine_from_lists(lists: impl IntoIterator<Item = (String, bool)>) -> Engine {
     let mut set = FilterSet::new(false);
-    for list in lists {
-        set.add_filter_list(list, ParseOptions::default());
+    for (list, is_trusted) in lists {
+        let permissions = if is_trusted { TRUSTED } else { PermissionMask::default() };
+        set.add_filter_list(list, ParseOptions { permissions, ..Default::default() });
     }
-    Engine::new_with_filter_set(set)
+    with_resources(Engine::new_with_filter_set(set))
+}
+
+/// The compiled form does not contain what rules refer to.
+pub(crate) fn with_resources(mut engine: Engine) -> Engine {
+    engine.use_resources(scriptlets::resources());
+    engine
 }
 
 /// Well-known advertising and tracking services, so that a first start without a
-/// network connection is not unprotected. Only hosts that pages work without.
+/// network connection is not unprotected. Only hosts that pages work without. The rules for
+/// the phone itself let a test page see that scripts and texts of rules work.
 pub(crate) const BUILT_IN_RULES: &str = "\
 ! Title: Built-in rules
+127.0.0.1##+js(set, rustBrowserSelfCheck, true)
+127.0.0.1##p:has-text(/^Rust Browser self-check$/)
 ||2mdn.net^$third-party
 ||33across.com^$third-party
 ||3lift.com^$third-party
@@ -527,7 +641,7 @@ mod tests {
     }
 
     fn compile(rules: &str) -> Engine {
-        engine_from_lists([BUILT_IN_RULES.to_owned(), rules.to_owned()])
+        engine_from_lists([(BUILT_IN_RULES.to_owned(), false), (rules.to_owned(), true)])
     }
 
     fn blocker(rules: &str) -> ContentBlocker {
@@ -696,9 +810,10 @@ mod tests {
     #[test]
     fn cookie_notices_have_rules_of_their_own() {
         let blocker = blocker("news.example##.ad");
-        blocker.install_notices(Some(engine_from_lists([
+        blocker.install_notices(Some(engine_from_lists([(
             "||consent.example^\nnews.example##.notice\n##.cookie-bar".to_owned(),
-        ])));
+            true,
+        )])));
         let script = || {
             blocked(&blocker, &request(ResourceKind::Script, PAGE, "https://consent.example/c.js"))
         };
@@ -888,5 +1003,102 @@ mod tests {
         let sheet = blocker(&rules).stylesheet(&url(PAGE)).unwrap();
         assert!(sheet.len() <= MAX_STYLESHEET && sheet.len() > MAX_STYLESHEET / 2);
         assert!(sheet.lines().all(|line| line.ends_with("{display:none!important}")));
+    }
+
+    #[test]
+    fn blocked_files_have_stand_ins() {
+        let blocker = blocker(
+            "||ads.example/ima.js$script,redirect=google-ima.js\n||ads.example/x.js$script,redirect=unheard-of",
+        );
+        let decide = |address: &str| {
+            AdblockPolicy(blocker.clone()).evaluate(&request(ResourceKind::Script, PAGE, address))
+        };
+        let Some(Decision::Substitute(file, _)) = decide("https://ads.example/ima.js") else {
+            unreachable!()
+        };
+        assert!(file.starts_with("data:application/javascript;base64,"), "{file}");
+        assert!(matches!(decide("https://ads.example/x.js"), Some(Decision::Block(_))));
+    }
+
+    #[test]
+    fn scripts_run_only_where_rules_ask_for_them() {
+        let rules = "news.example##+js(nowoif)\nnews.example##+js(set, a.b, true)\n\
+                     news.example##+js(trusted-set-cookie, a, b)\nm.youtube.com##+js(nowoif)";
+        let trusting = blocker(rules);
+        let script = trusting.scripts(&url(PAGE));
+        for part in [
+            "noWindowOpenIf()",
+            "setConstant(\"a.b\", \"true\")",
+            "trustedSetCookie(\"a\", \"b\")",
+            "function matcher(",
+        ] {
+            assert!(script.contains(part), "{part} in {script}");
+        }
+        assert_eq!(trusting.scripts(&url("https://third.example/")), "");
+        assert_eq!(trusting.scripts(&url("https://m.youtube.com/")), "");
+        let careful = ContentBlocker::new();
+        careful.install(engine_from_lists([(rules.to_owned(), false)]));
+        let script = careful.scripts(&url(PAGE));
+        assert!(script.contains("noWindowOpenIf()") && !script.contains("trustedSetCookie"));
+    }
+
+    #[test]
+    fn what_css_cannot_say_is_left_to_the_page() {
+        let blocker = blocker(
+            "news.example##.plain\nnews.example##div:has-text(Sponsored)\n\
+             news.example##.old:remove()\nnews.example##.fine:style(color: red)",
+        );
+        let found = blocker.procedures(&url(PAGE)).join("\n");
+        assert!(found.contains("Sponsored") && found.contains(".old"), "{found}");
+        assert!(!found.contains(".plain") && !found.contains(".fine"), "{found}");
+    }
+
+    #[test]
+    fn windows_that_nobody_asked_for_stay_closed() {
+        let blocker = blocker("||popads.example^$popup\n||banners.example^");
+        let on = |link: Option<&str>, on_control, is_used| {
+            Some(Tap { link: link.map(url), on_control, is_used })
+        };
+        let refuses = |target: Option<&str>, tap: Option<Tap>| {
+            blocker.refuses_window(&url(PAGE), target.map(url).as_ref(), tap.as_ref())
+        };
+        let other = Some("https://other.example/offer");
+        let button = || on(None, true, false);
+        // What lists know, whatever was tapped.
+        assert!(refuses(Some("https://popads.example/x"), button()));
+        assert!(refuses(Some("https://banners.example/x"), button()));
+        assert!(refuses(Some("https://banners.example/x"), None));
+        // Signing in with another account, or paying.
+        assert!(!refuses(other, button()));
+        assert!(!refuses(None, button()));
+        // Links that open in a tab of their own, directly or through a counter.
+        assert!(!refuses(other, on(other, true, false)));
+        assert!(!refuses(
+            Some("https://banners.example/x"),
+            on(Some("https://banners.example/x"), true, false)
+        ));
+        let counter = Some("https://out.example/?to=https://other.example/offer");
+        assert!(!refuses(counter, on(other, true, false)));
+        // An ad instead of the link, along with it, or for a tap on the page itself.
+        assert!(refuses(other, on(Some("https://news.example/next"), true, false)));
+        assert!(refuses(None, on(Some("https://news.example/next"), true, false)));
+        assert!(refuses(other, on(None, true, true)));
+        assert!(refuses(other, on(None, false, false)));
+        // A site may open its own pages, and nothing is guessed without knowing the tap.
+        assert!(!refuses(Some("https://login.news.example/"), on(None, false, false)));
+        assert!(!refuses(other, None));
+        let off = BrowserConfig { block_ads: false, ..Default::default() };
+        blocker.shields().configure(&off);
+        assert!(!refuses(Some("https://popads.example/x"), button()));
+    }
+
+    #[test]
+    fn the_self_check_is_for_the_phone_itself() {
+        let blocker = ContentBlocker::new();
+        let here = url("http://127.0.0.1:8080/page");
+        assert!(blocker.scripts(&here).contains("rustBrowserSelfCheck"));
+        assert_eq!(blocker.procedures(&here).len(), 1);
+        assert_eq!(blocker.scripts(&url(PAGE)), "");
+        assert!(blocker.procedures(&url(PAGE)).is_empty());
     }
 }

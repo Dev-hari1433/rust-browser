@@ -452,5 +452,7 @@ enum class KnownList(val id: String, val title: String, @get:StringRes val detai
     PRIVACY("ubo-privacy", "uBlock Privacy", R.string.list_privacy),
     UNBREAK("ubo-unbreak", "uBlock Unbreak", R.string.list_unbreak),
     ADGUARD("adguard-mobile", "AdGuard Mobile Ads", R.string.list_adguard),
+    POPUPS("adguard-popups", "AdGuard Popups", R.string.list_popups),
+    APP_BANNERS("adguard-app-banners", "AdGuard Mobile App Banners", R.string.list_app_banners),
     ANNOYANCES("ubo-annoyances", "uBlock Annoyances", R.string.list_annoyances),
 }

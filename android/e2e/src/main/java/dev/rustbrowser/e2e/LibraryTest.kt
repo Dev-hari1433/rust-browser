@@ -88,7 +88,19 @@ class LibraryTest : FeatureTest() {
         app.allowInAndroid()
         app.waitUntil("the whole file is in the shared folder") { sha256Of("e2e-tides.bin") == sha256(small) }
 
+        app.waitUntil("Android tells that it is there") {
+            app.shell("dumpsys notification --noredact").let { "Download complete" in it && "e2e-tides.bin" in it }
+        }
+
         app.tapInPage("Get waves")
+        app.waitUntil("Android shows how far it is") {
+            app.shell("dumpsys notification --noredact").let { "e2e-waves.bin" in it && " of 3" in it }
+        }
+        app.device.openNotification()
+        app.see(By.textContains("e2e-waves.bin"))
+        SystemClock.sleep(1_500)
+        app.screenshot("download-notifications")
+        app.device.pressBack()
         app.menu("Downloads")
         app.see("e2e-tides.bin")
         app.see("e2e-waves.bin")

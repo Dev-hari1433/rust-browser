@@ -251,6 +251,8 @@ pub enum EngineNews {
     ForeignLink {
         tab: u64,
         url: String,
+        /// Whether the user has just touched something that may lead there.
+        is_wanted: bool,
     },
     Download {
         tab: u64,
@@ -305,8 +307,8 @@ impl EngineNews {
                 EngineEvent::Prompt { tab: TabId(tab), id, prompt: prompt.into() }
             }
             Self::PromptDismissed { id } => EngineEvent::PromptDismissed { id },
-            Self::ForeignLink { tab, url } => {
-                EngineEvent::ForeignLink { tab: TabId(tab), url: Url::parse(&url).ok()? }
+            Self::ForeignLink { tab, url, is_wanted } => {
+                EngineEvent::ForeignLink { tab: TabId(tab), url: Url::parse(&url).ok()?, is_wanted }
             }
             Self::Download { tab, url, disposition, mime, total, tag, body } => {
                 let url = Url::parse(&url).ok()?;
@@ -499,6 +501,29 @@ pub enum Verdict {
 pub struct PageAdditions {
     pub styles: Vec<String>,
     pub scripts: Vec<String>,
+    /// Rules for the script in the page, each as JSON.
+    pub procedures: Vec<String>,
+}
+
+/// What the user touched right before a page did something.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct PageTap {
+    /// The address of the link, if it was one.
+    pub link: Option<String>,
+    /// Whether it looks like a button.
+    pub on_control: bool,
+    /// Whether it has opened a window already.
+    pub is_used: bool,
+}
+
+impl From<PageTap> for browser_net::Tap {
+    fn from(tap: PageTap) -> Self {
+        Self {
+            link: tap.link.and_then(|link| Url::parse(&link).ok()),
+            on_control: tap.on_control,
+            is_used: tap.is_used,
+        }
+    }
 }
 
 impl PageRequest {
@@ -545,9 +570,7 @@ pub(crate) fn carry_out(
         }
         Decision::Upgrade(_) => (Verdict::Block, Some(BlockReason::Insecure)),
         Decision::Block(reason) => (Verdict::Block, Some(reason)),
-        Decision::Respond { .. } => {
-            (Verdict::Block, Some(BlockReason::Filter("a stand-in".to_owned())))
-        }
+        Decision::Substitute(url, reason) => (Verdict::Redirect { url }, Some(reason)),
     }
 }
 

@@ -1,9 +1,21 @@
 package dev.rustbrowser.engine
 
+import android.os.SystemClock
+import dev.rustbrowser.ffi.PageTap
 import java.io.File
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 import org.mozilla.geckoview.WebExtension
+
+/** What the user touched, as the script in the page tells it. */
+class Tap(val link: String?, val onControl: Boolean, private val at: Long) {
+    /** Whether it has opened a window already. */
+    var isUsed = false
+
+    fun isYoungerThan(millis: Long) = SystemClock.uptimeMillis() - at < millis
+}
+
+class Opener(val tab: ULong, val url: String, val tap: PageTap?)
 
 /** What the engine keeps for a tab that has a page. Only used on the main thread. */
 class Page(val tab: ULong, val private: Boolean, val session: GeckoSession) {
@@ -17,6 +29,15 @@ class Page(val tab: ULong, val private: Boolean, val session: GeckoSession) {
 
     /** The site that is shown. */
     var host: String? = null
+
+    /** The address that is shown. */
+    var url: String? = null
+
+    /** What the user touched last in it. */
+    var tap: Tap? = null
+
+    /** The page that opened this one while it was still empty, until it is known what for. */
+    var opener: Opener? = null
 
     /** The number that extensions know the tab by. */
     var extensionTab: Int? = null

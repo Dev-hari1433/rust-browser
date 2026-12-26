@@ -19,7 +19,7 @@ pub const HOME: &str = "about:home";
 /// What earlier versions wrote for a homepage that nobody had chosen.
 const OLD_HOMEPAGE: &str = "https://servo.org/";
 /// Written to new files, to tell them from those of earlier versions.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const PARALLEL_DOWNLOADS: RangeInclusive<u32> = 1..=6;
 const ZOOM_PERCENT: RangeInclusive<u32> = 50..=300;
 /// Rules that hide more than ads can break more than ads, so they start switched off.
@@ -318,7 +318,7 @@ impl Default for BrowserConfig {
             hide_members_only: false,
             default_zoom: 100,
             force_zoom: false,
-            offer_reader: true,
+            offer_reader: false,
             pull_to_refresh: true,
             download_folder: None,
             ask_where_to_save: false,
@@ -415,6 +415,10 @@ impl BrowserConfig {
         // Until version 4 this was the default, so most likely nobody chose it.
         if self.version < 4 && self.theme == Theme::System {
             self.theme = Theme::Dark;
+        }
+        // The same for the question on every page with an article, which got in the way.
+        if self.version < 6 {
+            self.offer_reader = false;
         }
         self.version = VERSION;
     }

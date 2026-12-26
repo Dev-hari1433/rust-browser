@@ -20,6 +20,8 @@ function background(app) {
   });
   const registered = new Map();
   const sent = [];
+  /** Scripts that run before those of a page. */
+  const early = [];
   let changes = 0;
   let deliver;
   const tell = async (message) => {
@@ -45,6 +47,12 @@ function background(app) {
         .map((name) => [name, event(name)]),
     ),
     tabs: { onRemoved: event("removed") },
+    contentScripts: {
+      async register(script) {
+        early.push(script);
+        return { unregister() { early.splice(early.indexOf(script), 1); } };
+      },
+    },
     scripting: {
       async unregisterContentScripts() { changes++; registered.clear(); },
       async registerContentScripts(scripts) { scripts.forEach((script) => registered.set(script.id, script)); },
@@ -69,6 +77,7 @@ function background(app) {
   };
   return {
     sent,
+    early,
     registered,
     before: blocking("onBeforeRequest"),
     received: blocking("onHeadersReceived"),
@@ -132,6 +141,28 @@ test("what YouTube cannot work without never waits, and nothing else gets throug
     "https://ytimg.com.evil.example/x", "https://evilytimg.com/x", "https://evil.example/?https://i.ytimg.com/", "http://i.ytimg.com/x.jpg",
   ]) assert.equal(await isBlocked(url), true, url);
   assert.equal(await isBlocked("https://www.youtube.com/s/x", { type: "main_frame" }), true, "whole pages are always judged");
+});
+
+test("what the lists want to run in a page is there before the page", async () => {
+  let code = "first()";
+  const extension = background(async ({ type, url }) => type === "scripts" ? (url.includes("news") ? code : "") : {});
+  const visit = (url, type = "main_frame") => extension.before(request(url, { type }));
+  await visit("https://news.example/a");
+  await visit("https://news.example/b");
+  await visit("https://plain.example/", "sub_frame");
+  assert.equal(extension.early.length, 1);
+  assert.deepEqual(plain(extension.early[0].js), [{ code: "first()" }]);
+  assert.deepEqual(plain(extension.early[0].matches), ["*://news.example/*"]);
+  assert.equal(extension.early[0].world, "MAIN");
+  code = "second()";
+  await visit("https://news.example/a");
+  assert.deepEqual(plain(extension.early.map(({ js }) => js[0].code)), ["second()"]);
+  code = "";
+  await visit("https://news.example/a");
+  assert.equal(extension.early.length, 0, "the shields are down");
+  assert.equal(extension.sent.filter(({ type }) => type === "scripts").length, 5);
+  await extension.before(request("https://news.example/x.js"));
+  assert.equal(extension.sent.filter(({ type }) => type === "scripts").length, 5, "only pages need them");
 });
 
 test("an answer that is very late still stops it before the page gets anything", async () => {

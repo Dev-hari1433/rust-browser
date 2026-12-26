@@ -287,6 +287,8 @@ pub enum EngineEvent {
     ForeignLink {
         tab: TabId,
         url: Url,
+        /// Whether the user has just touched something that may lead there.
+        is_wanted: bool,
     },
     /// The server sent a file instead of a page.
     DownloadRequested {

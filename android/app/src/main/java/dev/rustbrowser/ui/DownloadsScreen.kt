@@ -75,6 +75,9 @@ import dev.rustbrowser.BrowserApplication
 import dev.rustbrowser.R
 import dev.rustbrowser.device.Downloads
 import dev.rustbrowser.device.ExternalApps
+import dev.rustbrowser.device.ForegroundWork
+import dev.rustbrowser.device.MediaService
+import dev.rustbrowser.device.NotificationChannels
 import dev.rustbrowser.device.SavedFiles
 import dev.rustbrowser.device.isActive
 import dev.rustbrowser.engine.BrowserEngine
@@ -394,5 +397,25 @@ fun DownloadPermissions(engine: BrowserEngine) {
         } else if (android.os.Build.VERSION.SDK_INT >= 33) {
             launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+}
+
+/** Asks once, when something begins to play, so that its controls can be shown behind other apps. */
+@Composable
+fun MediaPermission(engine: BrowserEngine) {
+    if (android.os.Build.VERSION.SDK_INT < 33) return
+    val context = LocalContext.current
+    val playback by engine.playback.collectOnMainThread()
+    val settings by engine.settings.collectOnMainThread()
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        // Shows them now, not only with the next change.
+        if (allowed && engine.playback.value?.playing == true) ForegroundWork.begin(context, MediaService::class.java)
+    }
+    val plays = playback?.playing == true && settings?.backgroundPlayback == true
+    var asked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(plays) {
+        if (!plays || asked || NotificationChannels.areAllowed(context)) return@LaunchedEffect
+        asked = true
+        launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }

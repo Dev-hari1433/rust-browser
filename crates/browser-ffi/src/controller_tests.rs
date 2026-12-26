@@ -891,20 +891,37 @@ fn permissions_are_asked_once() {
 fn links_to_other_apps_need_consent() {
     let fixture = Fixture::started();
     let link = || url("tel:+4930123");
-    fixture.engine(EngineEvent::ForeignLink { tab: TabId(1), url: link() });
+    fixture.engine(EngineEvent::ForeignLink { tab: TabId(1), url: link(), is_wanted: true });
     // A page cannot pile up questions.
-    fixture.engine(EngineEvent::ForeignLink { tab: TabId(1), url: link() });
+    fixture.engine(EngineEvent::ForeignLink { tab: TabId(1), url: link(), is_wanted: true });
     let prompt = fixture.prompts.recv_timeout(TIMEOUT).unwrap();
     let PromptKind::ExternalLink { target, .. } = &prompt.kind else { unreachable!() };
     assert_eq!(target, "+4930123");
     // Not the engine's business.
     fixture.send(Input::AnswerPrompt(prompt.id, PromptAnswer::Accept));
-    fixture.engine(EngineEvent::ForeignLink { tab: TabId(1), url: link() });
+    fixture.engine(EngineEvent::ForeignLink { tab: TabId(1), url: link(), is_wanted: true });
     let second = fixture.prompts.recv_timeout(TIMEOUT).unwrap();
     assert_ne!(second.id, prompt.id);
     fixture.send(Input::NewTab { private: false });
     fixture.expect_commands(&["activate tab-2"]);
     assert_eq!(fixture.note(), format!("dismissed {}", second.id));
+}
+
+#[test]
+fn ads_cannot_ask_to_open_another_app() {
+    let fixture = Fixture::started();
+    let link = |address: &str, is_wanted| EngineEvent::ForeignLink {
+        tab: TabId(1),
+        url: url(address),
+        is_wanted,
+    };
+    fixture.engine(link("market://details?id=com.example.game", false));
+    fixture.engine(link("intent://x#Intent;scheme=market;package=com.example.game;end", false));
+    // A shop needs a moment to get a payment ready.
+    fixture.engine(link("upi://pay?pa=shop@bank", false));
+    let prompt = fixture.prompts.recv_timeout(TIMEOUT).unwrap();
+    let PromptKind::ExternalLink { scheme, .. } = &prompt.kind else { unreachable!() };
+    assert_eq!(scheme, "upi", "the first question is not about the ads");
 }
 
 #[test]
@@ -1514,7 +1531,11 @@ fn nobody_is_asked_for_what_is_never_allowed() {
     let prompt = fixture.prompts.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(prompt.kind, PromptKind::Permission { permission: Permission::Microphone });
 
-    fixture.engine(EngineEvent::ForeignLink { tab: TabId(1), url: url("tel:123") });
+    fixture.engine(EngineEvent::ForeignLink {
+        tab: TabId(1),
+        url: url("tel:123"),
+        is_wanted: true,
+    });
     assert_eq!(fixture.note(), NO_OTHER_APPS);
 }
 

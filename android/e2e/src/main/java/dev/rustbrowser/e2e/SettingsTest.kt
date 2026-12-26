@@ -149,6 +149,12 @@ class SettingsTest : FeatureTest() {
         val text = "The sea rises and falls twice a day, because the moon pulls at it. ".repeat(8)
         site.page("/story", "Story", "#0f0", "<article><h1>Story</h1>" + "<p>$text</p>".repeat(6) + "</article><aside>Things to buy</aside>")
         app.withLongMessages {
+            // Not without being asked for.
+            open("/story", "Story")
+            assertEquals(null, app.find(By.text("This page has an article."), 4_000))
+            app.openSettings()
+            app.setting("Offer reader mode")
+            app.leaveSettings()
             open("/story", "Story")
             app.see("This page has an article.")
             app.screenshot("reader-offer")

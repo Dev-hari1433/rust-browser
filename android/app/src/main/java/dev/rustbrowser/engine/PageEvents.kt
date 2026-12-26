@@ -24,6 +24,8 @@ class PageEvents(
     private val prompts: PagePrompts,
     private val host: EngineHost,
     private val openPopup: (Page, String) -> GeckoSession?,
+    /** Whether an empty window may not go to an address. */
+    private val refuses: (Opener, String) -> Boolean,
 ) : ProgressDelegate, NavigationDelegate, ContentDelegate, HistoryDelegate {
     private fun report(event: PageEvent) {
         // Without addresses: what somebody visits is no business of the log.
@@ -62,6 +64,8 @@ class PageEvents(
         val host = Uri.parse(url).host
         if (host != page.host) prompts.left(page)
         page.host = host
+        page.url = url
+        if (url != "about:blank") page.opener = null
         report(PageEvent.Location(url))
         // Otherwise Gecko tells the new history only after ten seconds, and going back
         // would lead somewhere else until then.
@@ -70,10 +74,19 @@ class PageEvents(
 
     override fun onLoadRequest(session: GeckoSession, request: NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? {
         val scheme = request.uri.substringBefore(':').lowercase()
-        if (scheme in SCHEMES) return GeckoResult.allow()
+        if (scheme in SCHEMES) {
+            // Opened empty, and only now it says where it goes.
+            val opener = page.opener ?: return GeckoResult.allow()
+            if (!refuses(opener, request.uri)) return GeckoResult.allow()
+            page.opener = null
+            news(EngineNews.CloseRequested(page.tab))
+            return GeckoResult.deny()
+        }
         // Pages cannot lead to files, but the app shows its own documents this way.
         if (scheme == "file" && page.document?.name == request.uri.substringAfterLast('/')) return GeckoResult.allow()
-        news(EngineNews.ForeignLink(page.tab, request.uri))
+        // An answer of a server can take a moment, but a page that asks out of nothing is an ad.
+        val isWanted = page.tap?.let { it.isYoungerThan(ANSWER_MS) && (it.link != null || it.onControl) } ?: request.hasUserGesture
+        news(EngineNews.ForeignLink(page.tab, request.uri, isWanted))
         return GeckoResult.deny()
     }
 
@@ -159,6 +172,9 @@ class PageEvents(
 
         /** Everything else belongs to other apps or to the engine itself. */
         val SCHEMES = setOf("http", "https", "about", "data", "blob", "javascript")
+
+        /** How long after a tap a page may ask to open another app. */
+        const val ANSWER_MS = 15_000L
 
         /** Pages can put a lot into their history. */
         const val MAX_STATE = 1 shl 20

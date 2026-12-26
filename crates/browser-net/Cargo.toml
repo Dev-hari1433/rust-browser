@@ -12,6 +12,8 @@ license.workspace = true
 adblock = { version = "0.14", default-features = false, features = [
     "embedded-domain-resolver",
     "full-regex-handling",
+    # Also what takes apart rules such as `:has-text(…)`, which are no CSS.
+    "css-validation",
 ] }
 # Which part of a name somebody registered. The blocker brings it and its list anyway.
 addr = { version = "0.15", default-features = false, features = ["psl"] }

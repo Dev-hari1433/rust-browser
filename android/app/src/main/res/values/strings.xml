@@ -116,6 +116,11 @@
     <!-- Downloads -->
     <string name="no_downloads">No downloads</string>
     <string name="received_of">%1$s of %2$s</string>
+    <string name="percent">%1$d%%</string>
+    <string name="download_done">Download complete, %1$s</string>
+    <string name="download_rests">Download paused</string>
+    <string name="downloaded_channel">Finished downloads</string>
+    <string name="private_file">File from a private tab</string>
     <string name="paused">paused</string>
     <string name="pause">Pause</string>
     <string name="resume">Continue</string>
@@ -549,6 +554,8 @@
     <string name="list_privacy">More trackers</string>
     <string name="list_unbreak">Repairs sites that other lists break</string>
     <string name="list_adguard">Ads made for phones</string>
+    <string name="list_popups">Boxes that open over a page</string>
+    <string name="list_app_banners">Bars that ask you to open or install an app</string>
     <string name="list_annoyances">Newsletter boxes and other things in the way</string>
     <string name="private_search_engine">Search engine in private tabs</string>
     <string name="same_search_engine">The same as in normal tabs</string>

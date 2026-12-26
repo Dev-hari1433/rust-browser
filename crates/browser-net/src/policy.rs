@@ -1,6 +1,5 @@
 //! The decision made for every request, and the policies that make it.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::Ordering;
@@ -49,11 +48,8 @@ pub enum Decision {
     Upgrade(Url),
     /// Load this URL instead, which is the same without tracking parameters.
     Clean(Url),
-    /// Answer locally, for example with an inert stand-in for a tracking script.
-    Respond {
-        content_type: Cow<'static, str>,
-        body: Cow<'static, [u8]>,
-    },
+    /// Load this `data:` URL instead, an inert stand-in for what is blocked.
+    Substitute(String, BlockReason),
 }
 
 /// One rule in the chain. Runs synchronously for every request, so it must be
@@ -159,7 +155,7 @@ impl PolicyEngine {
         let decision = self.evaluate(request);
         let counter = match decision {
             Decision::Allow => &self.counters.allowed,
-            Decision::Block(_) | Decision::Respond { .. } => &self.counters.blocked,
+            Decision::Block(_) | Decision::Substitute(..) => &self.counters.blocked,
             Decision::Upgrade(_) => &self.counters.upgraded,
             Decision::Clean(_) => &self.counters.cleaned,
         };
@@ -351,9 +347,8 @@ mod tests {
                 "stub"
             }
             fn evaluate(&self, request: &RequestInfo) -> Option<Decision> {
-                (request.kind == ResourceKind::Script).then_some(Decision::Respond {
-                    content_type: "text/javascript".into(),
-                    body: Cow::Borrowed(b""),
+                (request.kind == ResourceKind::Script).then(|| {
+                    Decision::Substitute("data:,".into(), BlockReason::Filter("stub".into()))
                 })
             }
         }
@@ -371,7 +366,7 @@ mod tests {
             kind: ResourceKind::Script,
             ..subresource("https://ok.example/", "https://ok.example/x.js")
         };
-        assert!(matches!(engine.decide(&script), Decision::Respond { .. }));
+        assert!(matches!(engine.decide(&script), Decision::Substitute(..)));
         assert_eq!(engine.stats(), PolicyStats { allowed: 1, blocked: 2, upgraded: 1, cleaned: 0 });
     }
 

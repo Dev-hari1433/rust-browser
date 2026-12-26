@@ -25,6 +25,7 @@ import dev.rustbrowser.ffi.EngineNews
 import dev.rustbrowser.ffi.EngineReply
 import dev.rustbrowser.ffi.EngineSettings
 import dev.rustbrowser.ffi.PageOptions
+import dev.rustbrowser.ffi.PageTap
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -435,7 +436,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
             .build()
         val page = Page(tab, private, GeckoSession(settings))
         page.media = PageMedia(page, ::onMedia)
-        val events = PageEvents(page, ::news, bodies, prompts, host, ::openPopup)
+        val events = PageEvents(page, ::news, bodies, prompts, host, ::openPopup, ::refuses)
         page.session.progressDelegate = events
         page.session.navigationDelegate = events
         page.session.contentDelegate = events
@@ -455,13 +456,22 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
 
     /** A page opens a new tab. Gecko opens the session itself and loads the address. */
     private fun openPopup(opener: Page, url: String): GeckoSession? {
+        val address = url.takeUnless { it.isEmpty() || it == "about:blank" }
+        val touched = opener.tap?.takeIf { it.isYoungerThan(TAP_MS) }
+        val asker = opener.url?.let { Opener(opener.tab, it, touched?.run { PageTap(link, onControl, isUsed) }) }
+        // Without a word: it is an ad, and a question about it would be no better.
+        if (asker != null && refuses(asker, address)) return null
+        touched?.isUsed = true
         val tab = core?.nextTabId() ?: return null
         val popup = adopt(tab, opener.private)
-        val address = url.takeUnless { it.isEmpty() || it == "about:blank" }
+        if (address == null) popup.opener = asker
         popup.expected = address
         announce(popup, opener.tab, address, POPUP_PATIENCE)
         return popup.session
     }
+
+    private fun refuses(opener: Opener, address: String?): Boolean =
+        prompts.blockPopups && core?.refusesWindow(opener.tab, opener.url, address, opener.tap) == true
 
     /** Only once Gecko has opened it: before that, nothing may be done with the session. */
     private fun announce(popup: Page, opener: ULong, address: String?, patience: Int) {
@@ -673,6 +683,9 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
 
         /** How often to look whether a new window is open. */
         const val POPUP_PATIENCE = 500
+
+        /** Browsers let a page open windows for so long after a tap. */
+        const val TAP_MS = 6_000L
 
         /** Gecko could skip pages that nobody touched, but the user may well mean them. */
         const val ANY_PAGE = false

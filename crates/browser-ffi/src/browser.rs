@@ -15,8 +15,8 @@ use crate::controller::{Controller, Environment, Input};
 use crate::diagnostics::Server;
 use crate::logging;
 use crate::port::{
-    EngineNews, EnginePort, EngineReply, PageAdditions, PageRequest, Pending, Verdict, carry_out,
-    connect, refusal,
+    EngineNews, EnginePort, EngineReply, PageAdditions, PageRequest, PageTap, Pending, Verdict,
+    carry_out, connect, refusal,
 };
 use crate::services::{Services, crash_reports};
 use crate::types::{
@@ -139,7 +139,39 @@ impl Browser {
         PageAdditions {
             styles: hidden.into_iter().chain(extras.styles).collect(),
             scripts: extras.scripts,
+            procedures: self.services.blocker.procedures(&url),
         }
+    }
+
+    /// Code to run in a page before its own. Any thread will do.
+    pub fn page_scripts(&self, url: String) -> String {
+        Url::parse(&url).map(|url| self.services.blocker.scripts(&url)).unwrap_or_default()
+    }
+
+    /// Whether to keep a window from opening that a page wants to open. `url` is `None` while
+    /// it is empty.
+    pub fn refuses_window(
+        &self,
+        tab: u64,
+        page: String,
+        url: Option<String>,
+        tap: Option<PageTap>,
+    ) -> bool {
+        let Ok(page) = Url::parse(&page) else { return false };
+        let url = url.and_then(|url| Url::parse(&url).ok());
+        let tap = tap.map(browser_net::Tap::from);
+        let refuses = self.services.blocker.refuses_window(&page, url.as_ref(), tap.as_ref());
+        if refuses {
+            let reason = "a window that nobody asked for".to_owned();
+            let (tab, url) = (Some(TabId(tab)), url.unwrap_or(page));
+            self.input(Input::Engine(EngineEvent::RequestBlocked {
+                tab,
+                url,
+                reason,
+                is_ad: true,
+            }));
+        }
+        refuses
     }
 
     /// CSS that hides ads by the names that occur on a page.
