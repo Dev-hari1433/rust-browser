@@ -146,6 +146,15 @@ class BrowserEngineTest {
         assertNull(browser.failure.value)
     }
 
+    /** Otherwise all downloads of earlier days would be news with every start. */
+    @Test
+    fun noDownloadsIsNotTheSameAsNotKnown() = runTest {
+        val browser = browser()
+        assertNull(browser.knownDownloads.value)
+        rust.onDownloadsChanged(emptyList())
+        assertEquals(emptyList<Any>(), browser.knownDownloads.value)
+    }
+
     @Test
     fun aBrowserThatCannotStartSaysSo() = runTest {
         val noLibrary = browser(startCore = { throw UnsatisfiedLinkError("no library") })

@@ -5,16 +5,14 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.net.Uri
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
+import dev.rustbrowser.BrowserApplication
 import dev.rustbrowser.MainActivity
 import dev.rustbrowser.R
-import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.ffi.DownloadInfo
 import dev.rustbrowser.ffi.DownloadState
 import dev.rustbrowser.ui.SpeedMeter
@@ -23,40 +21,18 @@ import dev.rustbrowser.ui.SpeedMeter
  * Tells outside of the app what becomes of downloads: that one rests, failed or is there.
  * While they run, [DownloadService] shows how far they are.
  */
-class DownloadNotices(private val context: Context, private val engine: BrowserEngine) {
+class DownloadNotices(private val context: Context) {
     private val notifications = NotificationChannels.create(context)
     private var before: Map<ULong, DownloadState>? = null
-
-    fun start() {
-        ContextCompat.registerReceiver(
-            context,
-            object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) {
-                    val id = intent.getLongExtra(DOWNLOAD, -1).takeIf { it >= 0 }?.toULong() ?: return
-                    engine.send {
-                        when (Command.entries.getOrNull(intent.getIntExtra(ACTION, -1))) {
-                            Command.PAUSE -> pauseDownload(id)
-                            Command.CONTINUE -> resumeDownload(id)
-                            Command.CANCEL -> removeDownload(id)
-                            null -> Unit
-                        }
-                    }
-                }
-            },
-            IntentFilter(COMMAND),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-    }
 
     /** Call with every change. */
     fun update(downloads: List<DownloadInfo>) {
         val known = before
         before = downloads.associate { it.id to it.state }
         // What was there before the app started is no news.
-        if (known == null) return
+        if (known == null) return forget(downloads)
         (known.keys - downloads.map { it.id }.toSet()).forEach(::withdraw)
-        for (download in downloads) {
-            if (known[download.id] == download.state) continue
+        for (download in changed(known, downloads)) {
             when (download.state) {
                 DownloadState.SAVED, DownloadState.PAUSED, DownloadState.FAILED -> show(download)
                 else -> withdraw(download.id)
@@ -83,7 +59,7 @@ class DownloadNotices(private val context: Context, private val engine: BrowserE
                 .setContentText(context.getString(R.string.download_rests))
                 .setProgress(100, download.percent ?: 0, false)
                 .addAction(R.drawable.ic_play, context.getString(R.string.resume), command(context, download.id, Command.CONTINUE))
-                .addAction(R.drawable.ic_pause, context.getString(R.string.cancel), command(context, download.id, Command.CANCEL))
+                .addAction(R.drawable.ic_remove, context.getString(R.string.cancel), command(context, download.id, Command.CANCEL))
             else -> builder
                 .setContentText(download.error ?: context.getString(R.string.failed))
                 .addAction(R.drawable.ic_play, context.getString(R.string.try_again), command(context, download.id, Command.CONTINUE))
@@ -93,6 +69,12 @@ class DownloadNotices(private val context: Context, private val engine: BrowserE
         } catch (error: RuntimeException) {
             Log.w("RustBrowser", "The news about a download cannot be shown", error)
         }
+    }
+
+    /** Withdraws the news about downloads that ended with the app, as those of private tabs do. */
+    private fun forget(downloads: List<DownloadInfo>) {
+        val ids = downloads.map { it.id.toInt() }.toSet()
+        notifications.activeNotifications.filter { it.tag == TAG && it.id !in ids }.forEach { notifications.cancel(TAG, it.id) }
     }
 
     private fun withdraw(id: ULong) = notifications.cancel(TAG, id.toInt())
@@ -109,11 +91,14 @@ class DownloadNotices(private val context: Context, private val engine: BrowserE
     enum class Command { PAUSE, CONTINUE, CANCEL }
 
     companion object {
+        /** Those that are not as they were before. Progress alone is no change. */
+        internal fun changed(before: Map<ULong, DownloadState>, now: List<DownloadInfo>) = now.filter { before[it.id] != it.state }
+
         const val SHOW_LIST = "dev.rustbrowser.SHOW_DOWNLOADS"
         private const val TAG = "download"
-        private const val COMMAND = "dev.rustbrowser.DOWNLOAD"
-        private const val DOWNLOAD = "download"
-        private const val ACTION = "action"
+        internal const val COMMAND = "dev.rustbrowser.DOWNLOAD"
+        internal const val DOWNLOAD = "download"
+        internal const val ACTION = "action"
 
         /** Opens the app with the list of downloads. */
         fun showList(context: Context): PendingIntent = PendingIntent.getActivity(
@@ -122,9 +107,30 @@ class DownloadNotices(private val context: Context, private val engine: BrowserE
 
         fun command(context: Context, id: ULong, command: Command): PendingIntent = PendingIntent.getBroadcast(
             context, id.toInt() * Command.entries.size + command.ordinal,
-            Intent(COMMAND).setPackage(context.packageName).putExtra(DOWNLOAD, id.toLong()).putExtra(ACTION, command.ordinal),
+            Intent(context, DownloadCommands::class.java).setAction(COMMAND).putExtra(DOWNLOAD, id.toLong()).putExtra(ACTION, command.ordinal),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+    }
+}
+
+/**
+ * The buttons of the notifications. Android starts the app for them if it has ended it, because
+ * a download that rests can wait there for days.
+ */
+class DownloadCommands : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val id = intent.getLongExtra(DownloadNotices.DOWNLOAD, -1).takeIf { it >= 0 }?.toULong() ?: return
+        val command = DownloadNotices.Command.entries.getOrNull(intent.getIntExtra(DownloadNotices.ACTION, -1)) ?: return
+        val app = context.applicationContext as BrowserApplication
+        // Otherwise only the activity asks for them, and nothing would keep the app alive.
+        app.downloads
+        app.engine.send {
+            when (command) {
+                DownloadNotices.Command.PAUSE -> pauseDownload(id)
+                DownloadNotices.Command.CONTINUE -> resumeDownload(id)
+                DownloadNotices.Command.CANCEL -> removeDownload(id)
+            }
+        }
     }
 }
 

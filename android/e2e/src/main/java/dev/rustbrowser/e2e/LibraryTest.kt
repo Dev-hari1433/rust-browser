@@ -119,6 +119,39 @@ class LibraryTest : FeatureTest() {
         assertTrue("it went on where it stopped: $ranges", ranges.any { it != null && it != "bytes=0-" })
     }
 
+    /** Android ends apps that nobody looks at, but the notification stays. */
+    @Test
+    fun aDownloadGoesOnAfterTheAppHasEnded() {
+        val content = ByteArray(1_500_000) { (it * 13 + it / 700).toByte() }
+        site.on("/night.bin") {
+            Answer(
+                content, "application/octet-stream", bytesPerSecond = 100_000,
+                headers = listOf("Content-Disposition: attachment; filename=\"e2e-night.bin\"", "ETag: \"night\""),
+            )
+        }
+        site.page("/night", "Night", "#fff", "<h1>Night</h1><a class=big href='/night.bin'>Get night</a>")
+        app.shell("rm -f /sdcard/Download/e2e-night.bin")
+        open("/night", "Night")
+        app.tapInPage("Get night")
+        app.allowInAndroid(3_000)
+        app.menu("Downloads")
+        app.tap(By.desc("Pause"))
+        app.see(By.textContains("paused"))
+        app.device.pressHome()
+        app.waitUntil("Android has ended the app") {
+            app.shell("am kill $APP")
+            app.pid().isEmpty()
+        }
+        app.device.openNotification()
+        app.see(By.text("Download paused"))
+        app.screenshot("download-paused")
+        app.tap(By.text("Continue"))
+        app.waitUntil("the file is whole", 90_000) { sha256Of("e2e-night.bin") == sha256(content) }
+        app.see(By.textContains("Download complete"))
+        app.device.pressBack()
+        app.shell("rm -f /sdcard/Download/e2e-night.bin")
+    }
+
     /** Where a file goes, and what can be done with it afterwards. */
     @Test
     fun downloadsAreSortedFoundRenamedAndDeleted() {

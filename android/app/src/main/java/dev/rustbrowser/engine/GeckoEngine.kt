@@ -465,6 +465,8 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         val tab = core?.nextTabId() ?: return null
         val popup = adopt(tab, opener.private)
         if (address == null) popup.opener = asker
+        // A link to another app may lead through a window of its own.
+        if (touched?.link != null) popup.tap = touched
         popup.expected = address
         announce(popup, opener.tab, address, POPUP_PATIENCE)
         return popup.session

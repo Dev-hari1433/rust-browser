@@ -140,6 +140,10 @@ class BrowserEngine(
     private val _downloads = MutableStateFlow<List<DownloadInfo>>(emptyList())
     val downloads: StateFlow<List<DownloadInfo>> = _downloads.asStateFlow()
 
+    private val _knownDownloads = MutableStateFlow<List<DownloadInfo>?>(null)
+    /** The same, but null until the core has said what there is. */
+    val knownDownloads: StateFlow<List<DownloadInfo>?> = _knownDownloads.asStateFlow()
+
     private val _prompts = MutableStateFlow<List<Prompt>>(emptyList())
     /** What pages wait for the user to answer, oldest first. */
     val prompts: StateFlow<List<Prompt>> = _prompts.asStateFlow()
@@ -184,6 +188,7 @@ class BrowserEngine(
 
         override fun onDownloadsChanged(downloads: List<DownloadInfo>) {
             _downloads.value = downloads
+            _knownDownloads.value = downloads
         }
 
         override fun onSettingsChanged(settings: Settings) {

@@ -21,6 +21,7 @@ import java.io.IOException
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -36,13 +37,12 @@ class Downloads(
 ) {
     private val saving = mutableSetOf<ULong>()
 
-    private val notices = DownloadNotices(context, engine)
+    private val notices = DownloadNotices(context)
 
     fun start() {
-        notices.start()
         scope.launch {
             var active = false
-            engine.downloads.collect { downloads ->
+            engine.knownDownloads.filterNotNull().collect { downloads ->
                 val nowActive = downloads.any { it.isActive }
                 if (nowActive && !active) ForegroundWork.begin(context, DownloadService::class.java)
                 active = nowActive

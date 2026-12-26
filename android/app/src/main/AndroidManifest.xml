@@ -80,6 +80,10 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback|shortService" />
 
+        <receiver
+            android:name=".device.DownloadCommands"
+            android:exported="false" />
+
         <!-- Lives in a process of its own, because it ends all the others. -->
         <activity
             android:name=".device.RestartActivity"
