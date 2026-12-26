@@ -158,14 +158,17 @@ class LibraryTest : FeatureTest() {
 
         app.tap(By.desc("More for this file"))
         app.tap("Rename")
-        app.see(By.res("name-field"))
+        // A dialog is a window of its own, where Compose does not tell the names of its parts.
+        fun field(name: String) = By.clazz("android.widget.EditText").text(name)
         app.waitUntil("the name is typed") {
-            val field = app.device.findObject(By.res("name-field"))
-            field?.text = "e2e-high tide.txt"
-            app.find(By.res("name-field").text("e2e-high tide.txt"), 1_000) != null
+            app.find(field("e2e-tide table.txt"), 1_000)?.text = "e2e-high tide.txt"
+            app.find(field("e2e-high tide.txt"), 1_000) != null
         }
+        // The keyboard may move the dialog.
+        SystemClock.sleep(1_000)
         // The title says the same.
         app.device.findObjects(By.text("Rename")).maxBy { it.visibleCenter.y }.click()
+        app.seeNoMore(By.text("Cancel"))
         app.see("e2e-high tide.txt")
         app.waitUntil("Android calls it that, too") { remains() == listOf("e2e-beach.png", "e2e-high tide.txt") }
 
