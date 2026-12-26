@@ -20,9 +20,10 @@ All four milestones are built. The gates are decided on real phones only, and ar
 
 ## Tested
 
-57 tests use the finished release APK from outside, on emulators with Android 8, 14 and 16. On
-Android 14 it is the ARM64 file for phones itself, run by translation. The results of
-every run are under [Actions](https://github.com/Dev-hari1433/rust-browser/actions/workflows/android.yml).
+57 tests use the finished release APK from outside, on an emulator with Android 14. It is the
+ARM64 file for phones itself, run by translation. Releases and new versions of the engine are
+also tested on Android 16. The results of every run are under
+[Actions](https://github.com/Dev-hari1433/rust-browser/actions/workflows/android.yml).
 
 ## Not tested
 
@@ -33,5 +34,11 @@ every run are under [Actions](https://github.com/Dev-hari1433/rust-browser/actio
 - Speed, smooth scrolling, battery, mobile data, and changing from Wi-Fi to mobile data.
 - The Android 14 and 16 emulators show the colours of videos wrongly. Android 8 shows them right, so
   the emulators' own video decoder is suspected; a phone has to show it.
+- Android 8 to 13. The app can be installed there, and was tested on Android 8 until
+  26 December 2026.
+- A single crash of the browser during a download, once on the Android 14 emulator. It did not come
+  back in 54 more downloads, and its cause is unknown.
+- Fast typing into pages with a hardware keyboard while suggestions are on: letters changed places
+  twice on slow emulators. The keyboard on the screen takes another way into the page.
 - Signing with a real key, and Google Play. Without the key, APKs carry a debug key, and Android
   may ask to uninstall the old one first.

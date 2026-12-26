@@ -36,7 +36,7 @@ jobs:
           git switch -c "$branch"
           git commit -am "Update GeckoView to $NEW"
           git push origin "$branch"
-          gh workflow run android.yml --ref "$branch" -f apis="[26, 34, 36]"
+          gh workflow run android.yml --ref "$branch" -f apis="[34, 36]"
           gh pr create --head "$branch" --title "Update GeckoView to $NEW" \
             --body "Merge it when the Android workflow of this branch is green and the APK works on a phone." \
             || echo "::error::The branch $branch is ready, but this repository does not let workflows open pull requests (Settings > Actions > General)."

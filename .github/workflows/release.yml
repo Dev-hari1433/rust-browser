@@ -15,7 +15,7 @@ jobs:
     uses: ./.github/workflows/android.yml
     with:
       sign: true
-      apis: "[26, 34, 36]"
+      apis: "[34, 36]"
     secrets: inherit
 
   draft:

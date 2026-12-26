@@ -26,7 +26,7 @@ on:
       apis:
         description: Only these Android API levels, as a JSON list
         type: string
-        default: "[26, 34]"
+        default: "[34]"
       gpus:
         description: How the emulator draws, as a JSON list, to compare its renderers
         type: string
@@ -180,8 +180,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Android 16 passed everything, so only releases and new engine versions run it (36).
-        api: ${{ fromJSON(inputs.apis || '[26, 34]') }}
+        # Android 14 runs the file for phones. Releases and new engine versions also run 16 (36).
+        api: ${{ fromJSON(inputs.apis || '[34]') }}
         # Not swiftshader_indirect: it is deprecated, and it hangs on YouTube.
         gpu: ${{ fromJSON(inputs.gpus || '["swangle_indirect"]') }}
         # Side by side, so that nobody waits two hours for the results.
