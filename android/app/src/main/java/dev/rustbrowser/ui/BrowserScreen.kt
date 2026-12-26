@@ -5,9 +5,12 @@ import android.content.ActivityNotFoundException
 import android.content.pm.ActivityInfo
 import android.content.res.Resources
 import android.graphics.Bitmap
+import android.os.Build
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -193,6 +196,10 @@ fun BrowserScreen(
     BackHandler(enabled = tab?.readerActive == true && !tab.home) { engine.send { toggleReader() } }
     BackHandler(enabled = finding, onBack = ::stopFinding)
     BackHandler(enabled = draft != null, onBack = ::stopEditing)
+    // One step back is enough to be done with typing, whatever the keyboard makes of it.
+    val isFree = overlay == null && screen == null
+    BackBeforeKeyboard(activity, enabled = finding && isFree, onBack = ::stopFinding)
+    BackBeforeKeyboard(activity, enabled = draft != null && isFree, onBack = ::stopEditing)
     BackHandler(enabled = fullScreen, onBack = engine::exitFullScreen)
     FullScreen(engine, activity, fullScreen, small)
 
@@ -816,3 +823,18 @@ private data class Smaller(val a: WindowInsets, val b: WindowInsets) : WindowIns
 
 /** Where turning the page starts. */
 private val EDGE = 28.dp
+
+/**
+ * The keyboard asks for the step back before the app, and closes. With a real keyboard connected,
+ * only a small bar of it is there, which takes every step back and stays.
+ */
+@Composable
+private fun BackBeforeKeyboard(activity: Activity?, enabled: Boolean, onBack: () -> Unit) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || activity == null || !enabled) return
+    val action by rememberUpdatedState(onBack)
+    DisposableEffect(activity) {
+        val callback = OnBackInvokedCallback { action() }
+        activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
+        onDispose { activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback) }
+    }
+}

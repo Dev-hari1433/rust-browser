@@ -154,7 +154,6 @@ class LibraryTest : FeatureTest() {
         app.see("No downloads like that")
         app.tap("All")
         app.fill("tide")
-        app.device.pressBack()
         app.seeNoMore(By.text("e2e-beach.png"))
 
         app.tap(By.desc("More for this file"))

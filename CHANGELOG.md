@@ -2,6 +2,24 @@
 
 What is new for people who use the browser. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Added
+- Bottom bar with Home, Bookmarks, Search, Tabs and Menu, and a button of your choice next to the
+  address.
+- A menu whose entries you can move and hide, "Shred site data", recent tabs, and links copied without tracking.
+- Start page with drawn landscapes, and favorites or the sites you visit most.
+- Settings in groups, with a search.
+- Tab groups with names and colors.
+- Downloads by kind and day, with search, speed, rename and delete, and a folder of your choice.
+- Buttons to skip 10 seconds in the small video window.
+- A lock for private tabs.
+
+### Fixed
+- Letters typed fast on a real keyboard keep their order in pages.
+- Hidden bars leave no strip at the lower edge, and the keyboard no longer covers fields in sheets.
+- The black theme is black in private tabs as well.
+
 ## [0.6.0] - 2026-12-26
 
 The first public preview.

@@ -138,18 +138,20 @@ class VideoTest : FeatureTest() {
                 false
             }
         }
-        site.forget()
-        inWindow("Pause")
-        site.waitForWords("rests")
+        // They go after a moment, and a tap at that time does nothing.
+        fun press(name: String, word: String) {
+            site.forget()
+            app.waitUntil("\"$name\" works") {
+                if (!site.heard(word)) inWindow(name)
+                runCatching { site.waitForWords(word, 5_000) }.isSuccess
+            }
+        }
+        press("Pause", "rests")
         app.waitUntil("it is silent") { !app.isPlayingSound() }
         app.screenshot("picture-in-picture-paused")
-        inWindow("Forward 10 seconds")
-        site.waitForWords("moved")
-        site.forget()
-        inWindow("Back 10 seconds")
-        site.waitForWords("moved")
-        inWindow("Play")
-        site.waitForWords("plays")
+        press("Forward 10 seconds", "moved")
+        press("Back 10 seconds", "moved")
+        press("Play", "plays")
         assertItGoesOn("it plays again in the small window")
         app.shell("am start -n $APP/.MainActivity")
         app.waitUntil("it is large again") { !isSmallWindow() }
