@@ -1658,6 +1658,12 @@ impl Running {
             url: tab.url().map(ToString::to_string),
             title: tab.title().map(str::to_owned),
             host: view.as_ref().map(|view| view.host.clone()).unwrap_or_default(),
+            domain: tab
+                .url()
+                .and_then(Url::host_str)
+                .map(browser_net::registrable_domain)
+                .unwrap_or_default()
+                .to_owned(),
             state: tab.state().into(),
             loading: view.as_ref().is_some_and(|view| view.loading),
             slow: view.as_ref().is_some_and(|view| view.slow),

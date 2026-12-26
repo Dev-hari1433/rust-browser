@@ -36,6 +36,9 @@ class Page(val tab: ULong, val private: Boolean, val session: GeckoSession) {
     /** Whether it goes on playing although the app is not on screen. */
     var playsUnseen = false
 
+    /** Whether the view leaves it alone when its surface goes. */
+    var isKept = false
+
     /** What the page may do until it is left. Rust remembers the user's choice, not Gecko. */
     val granted = mutableListOf<ContentPermission>()
 

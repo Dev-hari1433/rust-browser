@@ -12,6 +12,7 @@ import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import androidx.annotation.AnyThread
 import androidx.annotation.MainThread
+import androidx.annotation.OptIn
 import androidx.annotation.WorkerThread
 import dev.rustbrowser.R
 import dev.rustbrowser.ffi.BrowserInterface
@@ -30,6 +31,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -38,6 +40,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.OrientationController
 import org.mozilla.geckoview.StorageController.ClearFlags
 
@@ -71,6 +74,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     private var core: BrowserInterface? = null
     private var extension: PageExtension? = null
     private val bodies = Bodies()
+    private val connections = GeckoWebExecutor(runtime)
     private val pages = HashMap<ULong, Page>()
     private val prompts = PagePrompts(context, ::news, host, ::forget)
     private val documents = File(context.filesDir, "documents")
@@ -155,6 +159,8 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         playing?.media?.carryOut(command)
     }
 
+    override fun preconnect(url: String) = connections.speculativeConnect(url)
+
     /** The controls belong to whatever began to play last. */
     private fun onMedia(page: Page) {
         val playback = page.media.playback
@@ -174,6 +180,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
                 show(active)
             }
         }
+        keep(page)
         host.onPlayback(playback)
     }
 
@@ -211,6 +218,22 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
             view, view, AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE,
         )
         if (visible && captures == 0 && view.session?.isOpen == true) view.capturePixels().accept({}, {})
+    }
+
+    /**
+     * GeckoView hides a page by itself as soon as its surface is gone, which happens before Rust
+     * hears that the app was left. So it has to know in advance that this one goes on.
+     */
+    @OptIn(ExperimentalGeckoViewApi::class)
+    private fun keep(page: Page) {
+        val isKept = backgroundPlayback && (page.playsUnseen || page.media.playback?.playing == true)
+        if (page.isKept == isKept) return
+        page.isKept = isKept
+        val missed = page.session.sessionPictureInPicture.setKeepActive(isKept)
+        if (missed && !visible) {
+            page.active = null
+            setActive(page, page.playsUnseen)
+        }
     }
 
     private fun setActive(page: Page, active: Boolean) {
@@ -256,6 +279,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
                     page.playsUnseen = !visible && backgroundPlayback && page === playing && page.media.playback?.playing == true
                 }
                 show(active)
+                pages.values.forEach(::keep)
             }
             is EngineCall.Load -> load(call.tab, call.url, call.options, call.state)
             is EngineCall.Reload -> pages[call.tab]?.session?.reload()
@@ -316,6 +340,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         extension?.console = settings.console
         extension?.rules = settings.pages
         backgroundPlayback = settings.backgroundPlayback
+        pages.values.forEach(::keep)
         runtime.settings.setFingerprintingProtection(settings.blockFingerprinting)
         runtime.settings.setFingerprintingProtectionPrivateBrowsing(settings.blockFingerprinting)
         if (settings.exactSites != exactSites) answerExactly(settings.exactSites)
@@ -551,11 +576,18 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         val sites = if (call.sites) ClearFlags.SITE_DATA or ClearFlags.AUTH_SESSIONS else 0L
         val cache = if (call.cache) ClearFlags.ALL_CACHES else 0L
         val flags = sites or cache
+        // Also for the history alone, as they tell the same.
+        forgetIcons()
         if (flags == 0L) return reply(call.request, EngineReply.Done)
         runtime.storageController.clearData(flags).accept(
             { reply(call.request, EngineReply.Done) },
             { error -> reply(call.request, EngineReply.Failed(error?.message ?: "The data could not be deleted")) },
         )
+    }
+
+    private fun forgetIcons() {
+        extension?.forgetIcons()
+        host.onForget()
     }
 
     private fun clearSite(call: EngineCall.ClearSite) {

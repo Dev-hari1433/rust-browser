@@ -2,13 +2,16 @@ package dev.rustbrowser
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import dev.rustbrowser.device.Crashes
 import dev.rustbrowser.device.Downloads
+import dev.rustbrowser.device.Favicons
 import dev.rustbrowser.device.MediaControls
 import dev.rustbrowser.device.NetworkMonitor
 import dev.rustbrowser.device.Uploads
+import dev.rustbrowser.device.Wallpaper
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.engine.GeckoEngine
 import dev.rustbrowser.ffi.Browser
@@ -23,7 +26,7 @@ import kotlinx.coroutines.launch
  * Owns the browser and what serves it, which have to outlive every activity.
  *
  * Android creates this object in every process of the app, and the engine has several.
- * So nothing starts before the activity asks for it.
+ * So nothing starts in those.
  */
 class BrowserApplication : Application() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -39,13 +42,26 @@ class BrowserApplication : Application() {
             scope = scope,
             startCore = { listener, engine -> Browser(options(), listener, engine) },
             startEngine = { host -> GeckoEngine(this, host) },
+            icons = Favicons(File(cacheDir, "icons"), scope),
         ).also { engine -> NetworkMonitor(this) { network -> engine.send { setNetwork(network) } }.start() }
     }
     val engine: BrowserEngine by browser
 
     val downloads by lazy { Downloads(this, engine, scope).apply { start() } }
 
+    /** Behind the start page. */
+    val wallpaper by lazy { Wallpaper(this) }
+
     val media by lazy { MediaControls(this, engine, scope).apply { start() } }
+
+    /**
+     * The engine starts while Android still prepares the activity. Its threads load the libraries,
+     * so this does not hold up the first picture.
+     */
+    override fun onCreate() {
+        super.onCreate()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && getProcessName() == packageName) engine
+    }
 
     private fun options() = BrowserOptions(
         dataDir = directory.path,

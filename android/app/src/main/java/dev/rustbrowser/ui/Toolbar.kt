@@ -1,7 +1,11 @@
 package dev.rustbrowser.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -9,7 +13,6 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -27,9 +31,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
@@ -44,7 +50,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -53,8 +58,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,26 +72,40 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rustbrowser.R
@@ -91,11 +113,13 @@ import dev.rustbrowser.device.Clipboard
 import dev.rustbrowser.device.ExternalApps
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.ffi.FindState
+import dev.rustbrowser.ffi.QuickAction
 import dev.rustbrowser.ffi.Security
 import dev.rustbrowser.ffi.Suggestion
 import dev.rustbrowser.ffi.SuggestionKind
 import dev.rustbrowser.ffi.TabHistoryEntry
 import dev.rustbrowser.ffi.TabInfo
+import dev.rustbrowser.ffi.TabSummary
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -107,55 +131,52 @@ val TabInfo?.shownUrl: String?
 val TabInfo?.canLeavePage: Boolean
     get() = this != null && (canGoBack || closesOnBack)
 
-/** What the toolbar cannot do by itself. */
+/** What the bars cannot do by themselves. */
+@Immutable
 class ToolbarActions(
     val onEdit: () -> Unit,
+    /** Starts typing with an empty field. */
+    val onSearch: () -> Unit,
+    /** Behind the padlock. */
     val onSiteInfo: () -> Unit,
+    val onShields: () -> Unit,
     val onTabs: () -> Unit,
+    val onBookmarks: () -> Unit,
     val onMenu: () -> Unit,
 )
 
-/**
- * The address and the buttons, in one row if there is space for that and else in two.
- * Swiping across it switches to the next tab.
- */
+val ADDRESS_ROW = 56.dp
+val BUTTON_ROW = 52.dp
+
+/** Whether there is space for everything in one row. */
+fun isWide(width: Dp) = width >= 600.dp
+
+/** The address, and in a [wide] window everything else next to it. */
 @Composable
-fun Toolbar(tab: TabInfo?, tabCount: Int, engine: BrowserEngine, actions: ToolbarActions) {
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().pointerInput(engine) {
-            var distance = 0f
-            detectHorizontalDragGestures(
-                onDragStart = { distance = 0f },
-                onDragEnd = {
-                    // Like turning pages: the next tab comes in from the right.
-                    if (abs(distance) > SWIPE_DISTANCE.toPx()) engine.send { switchTab(forward = distance < 0) }
-                },
-            ) { change, amount ->
-                change.consume()
-                distance += amount
-            }
-        },
-    ) {
-        val pill = @Composable { modifier: Modifier -> AddressPill(tab, engine, actions, modifier) }
-        val alignment = Alignment.CenterVertically
-        if (maxWidth >= WIDE) {
-            Row(Modifier.height(TOOLBAR_HEIGHT).padding(horizontal = 8.dp), verticalAlignment = alignment) {
-                NavigationButtons(tab, engine)
-                pill(Modifier.weight(1f).padding(horizontal = 8.dp))
-                TabButtons(tab, tabCount, engine, actions)
-            }
-        } else {
-            Column {
-                Row(Modifier.height(TOOLBAR_HEIGHT).padding(horizontal = 8.dp), verticalAlignment = alignment) {
-                    pill(Modifier.weight(1f))
-                }
-                Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, alignment) {
-                    NavigationButtons(tab, engine)
-                    TabButtons(tab, tabCount, engine, actions)
-                }
-            }
-        }
-    }
+fun AddressBar(
+    tab: TabInfo?,
+    tabs: List<TabSummary>,
+    engine: BrowserEngine,
+    quick: QuickAction,
+    wide: Boolean,
+    actions: ToolbarActions,
+) = Row(
+    Modifier.fillMaxWidth().height(ADDRESS_ROW).padding(horizontal = 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    if (wide) NavigationButtons(tab, engine)
+    SwipedAddress(tab, tabs, engine, actions, Modifier.weight(1f))
+    if (wide) TabButtons(tab, tabs.size, engine, quick, actions)
+}
+
+/** Below the page, where a thumb reaches it. */
+@Composable
+fun ButtonBar(tab: TabInfo?, tabCount: Int, engine: BrowserEngine, quick: QuickAction, actions: ToolbarActions) = Row(
+    Modifier.fillMaxWidth().height(BUTTON_ROW).padding(horizontal = 4.dp),
+    Arrangement.SpaceEvenly, Alignment.CenterVertically,
+) {
+    NavigationButtons(tab, engine)
+    TabButtons(tab, tabCount, engine, quick, actions)
 }
 
 @Composable
@@ -166,19 +187,63 @@ private fun NavigationButtons(tab: TabInfo?, engine: BrowserEngine) {
     HistoryButton(Icons.AutoMirrored.Filled.ArrowForward, R.string.forward, engine, tab?.canGoForward == true) {
         engine.send { goForward() }
     }
-    ActionButton(Icons.Default.Home, R.string.home, { engine.send { goHome() } })
 }
 
 @Composable
-private fun TabButtons(tab: TabInfo?, tabCount: Int, engine: BrowserEngine, actions: ToolbarActions) {
-    if (tab?.private == true) {
+private fun TabButtons(tab: TabInfo?, tabCount: Int, engine: BrowserEngine, quick: QuickAction, actions: ToolbarActions) {
+    val private = tab?.private == true
+    QuickButton(quick) {
+        when (quick) {
+            QuickAction.SEARCH -> actions.onSearch()
+            QuickAction.NEW_TAB -> engine.send { newTab(private) }
+            QuickAction.HOME -> engine.send { goHome() }
+            QuickAction.BOOKMARKS -> actions.onBookmarks()
+        }
+    }
+    if (private) {
         IconButton({ engine.send { burn(privateOnly = true) } }) {
             Icon(painterResource(R.drawable.ic_burn), stringResource(R.string.burn_private))
         }
     }
-    TabsButton(tabCount, actions.onTabs)
+    TabsButton(tab, tabCount, engine, actions.onTabs)
     ActionButton(Icons.Default.MoreVert, R.string.menu, actions.onMenu)
 }
+
+/** The one button that the user chooses, and the only one with a shape. */
+@Composable
+private fun QuickButton(action: QuickAction, onClick: () -> Unit) {
+    val icon = when (action) {
+        QuickAction.SEARCH -> rememberVectorPainter(Icons.Default.Search)
+        QuickAction.NEW_TAB -> rememberVectorPainter(Icons.Default.Add)
+        QuickAction.HOME -> rememberVectorPainter(Icons.Default.Home)
+        QuickAction.BOOKMARKS -> painterResource(R.drawable.ic_star)
+    }
+    val label = stringResource(action.label)
+    Box(
+        Modifier.size(width = 60.dp, height = 48.dp).clickable(
+            interactionSource = null, indication = null, role = Role.Button, onClick = onClick,
+        ).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            Modifier.size(width = 56.dp, height = 36.dp),
+            shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+@get:StringRes
+val QuickAction.label: Int
+    get() = when (this) {
+        QuickAction.SEARCH -> R.string.quick_search
+        QuickAction.NEW_TAB -> R.string.new_tab
+        QuickAction.HOME -> R.string.home
+        QuickAction.BOOKMARKS -> R.string.bookmarks
+    }
 
 /** Holding it shows where the tab has been, even if this button itself leads nowhere. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -217,10 +282,84 @@ private fun HistoryButton(icon: ImageVector, @StringRes label: Int, engine: Brow
     }
 }
 
+// --- The address ---
+
+/** Swiping across it turns to the next tab, whose address comes along with the finger. */
+@Composable
+private fun SwipedAddress(
+    tab: TabInfo?,
+    tabs: List<TabSummary>,
+    engine: BrowserEngine,
+    actions: ToolbarActions,
+    modifier: Modifier,
+) {
+    val index = tabs.indexOfFirst { it.id == tab?.id }
+    val previous = tabs.getOrNull(index - 1).takeIf { index > 0 }
+    val next = tabs.getOrNull(index + 1).takeIf { index >= 0 }
+    val scope = rememberCoroutineScope()
+    // A new one for every tab, so that its address is in place at once.
+    val offset = remember(tab?.id) { Animatable(0f) }
+    var width by remember { mutableIntStateOf(0) }
+    val haptic = LocalHapticFeedback.current
+    Box(
+        modifier.clip(CircleShape).onSizeChanged { width = it.width }
+            .pointerInput(offset, previous?.id, next?.id) {
+                fun neighbour(at: Float) = if (at > 0) previous else next
+                detectHorizontalDragGestures(
+                    onDragCancel = { scope.launch { offset.animateTo(0f) } },
+                    onDragEnd = {
+                        scope.launch {
+                            val at = offset.value
+                            if (abs(at) > SWIPE_DISTANCE.toPx() && neighbour(at) != null) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                offset.animateTo(if (at > 0) width.toFloat() else -width.toFloat(), tween(SWIPE_MS))
+                                // Like turning pages: the next tab comes in from the right.
+                                engine.send { switchTab(forward = at < 0) }
+                            } else {
+                                offset.animateTo(0f)
+                            }
+                        }
+                    },
+                ) { change, amount ->
+                    change.consume()
+                    scope.launch {
+                        val free = offset.value + amount
+                        // There is nothing on that side, and that can be felt.
+                        offset.snapTo(if (neighbour(free) != null) free.coerceIn(-width.toFloat(), width.toFloat()) else offset.value + amount / 6)
+                    }
+                }
+            },
+    ) {
+        AddressPill(tab, engine, actions, Modifier.fillMaxWidth().graphicsLayer { translationX = offset.value })
+        val isMoving by remember(offset) { derivedStateOf { offset.value != 0f } }
+        if (isMoving) {
+            if (previous != null) NeighbourPill(previous, Modifier.graphicsLayer { translationX = offset.value - width })
+            if (next != null) NeighbourPill(next, Modifier.graphicsLayer { translationX = offset.value + width })
+        }
+    }
+}
+
+@Composable
+private fun NeighbourPill(tab: TabSummary, modifier: Modifier) = Surface(
+    modifier.fillMaxWidth().height(PILL_HEIGHT).clearAndSetSemantics {},
+    shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest,
+) {
+    Row(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        SiteIcon(tab.url.takeUnless { tab.home }, tab.title.orEmpty(), 22.dp)
+        Text(nameOf(tab), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** What to call a tab. */
+@Composable
+fun nameOf(tab: TabSummary): String =
+    if (tab.home) stringResource(R.string.new_tab)
+    else tab.title?.takeIf(String::isNotBlank) ?: tab.url?.let(::shortAddress) ?: stringResource(R.string.new_tab)
+
 @Composable
 private fun AddressPill(tab: TabInfo?, engine: BrowserEngine, actions: ToolbarActions, modifier: Modifier) {
     val url = tab.shownUrl
-    Surface(modifier.height(44.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    Surface(modifier.height(PILL_HEIGHT), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (tab != null && url != null) {
                 val (icon, label) = if (tab.offline) {
@@ -233,8 +372,8 @@ private fun AddressPill(tab: TabInfo?, engine: BrowserEngine, actions: ToolbarAc
                     Icon(
                         icon,
                         contentDescription = stringResource(R.string.site_info) + ": " + stringResource(label),
-                        modifier = Modifier.size(18.dp),
-                        tint = if (tab.security.isBroken) MaterialTheme.colorScheme.error else LocalContentColor.current,
+                        modifier = Modifier.size(16.dp),
+                        tint = if (tab.security.isBroken) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -244,13 +383,19 @@ private fun AddressPill(tab: TabInfo?, engine: BrowserEngine, actions: ToolbarAc
                     .clickable(onClickLabel = stringResource(R.string.edit_address), onClick = actions.onEdit)
                     .testTag(ADDRESS_BAR)
                     .semantics { contentDescription = url ?: hint }
-                    .padding(start = if (url == null) 16.dp else 0.dp, end = 8.dp),
+                    .padding(start = if (url == null) 16.dp else 0.dp, end = 4.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Text(url?.let(::shortAddress) ?: hint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+                if (url == null) {
+                    Text(hint, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else {
+                    val text = remember(url, tab?.domain, quiet) { highlighted(url, tab?.domain.orEmpty(), quiet) }
+                    Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (tab != null && url != null) {
-                ShieldIndicator(tab, actions.onSiteInfo)
+                ShieldIndicator(tab, actions.onShields)
                 if (tab.loading) {
                     ActionButton(Icons.Default.Close, R.string.stop, { engine.send { stop() } })
                 } else {
@@ -258,6 +403,23 @@ private fun AddressPill(tab: TabInfo?, engine: BrowserEngine, actions: ToolbarAc
                 }
             }
         }
+    }
+}
+
+/**
+ * The address without what says nothing, and with the part in bold that says whose site it is:
+ * everything around that can be made to look like another site.
+ */
+internal fun highlighted(url: String, domain: String, quiet: Color): AnnotatedString {
+    val text = url.substringAfter("://").removePrefix("www.").removeSuffix("/")
+    val host = text.takeWhile { it != '/' && it != '?' && it != '#' }
+    // With its port, but without what looks like a name in front of an @.
+    val end = host.lastIndexOf(domain).takeIf { it >= 0 && domain.isNotEmpty() }?.plus(domain.length)
+        ?: return AnnotatedString(text)
+    return buildAnnotatedString {
+        withStyle(SpanStyle(color = quiet)) { append(text.substring(0, end - domain.length)) }
+        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(domain) }
+        withStyle(SpanStyle(color = quiet)) { append(text.substring(end)) }
     }
 }
 
@@ -271,14 +433,20 @@ private fun ShieldIndicator(tab: TabInfo, onClick: () -> Unit) {
         stringResource(R.string.shield_down)
     }
     Row(
-        Modifier.height(44.dp).clickable(role = Role.Button, onClick = onClick)
-            .clearAndSetSemantics { contentDescription = label }.testTag(SHIELD_INDICATOR).padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        Modifier.height(PILL_HEIGHT).widthIn(min = 40.dp).clickable(role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = label }.testTag(SHIELD_INDICATOR).padding(horizontal = 6.dp),
+        Arrangement.Center, Alignment.CenterVertically,
     ) {
-        val color = if (tab.shieldEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-        Icon(painterResource(R.drawable.ic_shield), null, Modifier.size(18.dp), tint = color)
-        if (tab.shieldEnabled && blocked > 0) {
-            Text(if (blocked > 99) "99+" else "$blocked", Modifier.padding(start = 2.dp), fontSize = 12.sp)
+        if (tab.shieldEnabled) {
+            Icon(painterResource(R.drawable.ic_shield), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            if (blocked > 0) {
+                Text(
+                    if (blocked > 99) "99+" else "$blocked", Modifier.padding(start = 3.dp),
+                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium.counting,
+                )
+            }
+        } else {
+            Icon(painterResource(R.drawable.ic_shield_off), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.outline)
         }
     }
 }
@@ -290,7 +458,7 @@ private fun securityIcon(security: Security) = when (security) {
     Security.SECURE -> Icons.Default.Lock to R.string.secure
     Security.INSECURE -> Icons.Default.Warning to R.string.not_secure
     Security.CERTIFICATE_ERROR, Security.CERTIFICATE_BYPASSED -> Icons.Default.Warning to R.string.certificate_invalid
-    Security.NONE -> Icons.AutoMirrored.Filled.List to R.string.security_unknown
+    Security.NONE -> Icons.Default.Info to R.string.security_unknown
 }
 
 /** The site's name says where you are; the rest of the address mostly does not. */
@@ -300,33 +468,67 @@ internal fun shortAddress(url: String): String {
     return host.removePrefix("www.").ifEmpty { url }
 }
 
+/** Holding it saves the way through the tab switcher. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TabsButton(count: Int, onClick: () -> Unit) {
+private fun TabsButton(tab: TabInfo?, count: Int, engine: BrowserEngine, onClick: () -> Unit) {
     val label = stringResource(R.string.show_tabs, count)
-    IconButton(onClick = onClick, modifier = Modifier.testTag(TABS_BUTTON).semantics { contentDescription = label }) {
+    var menu by remember { mutableStateOf(false) }
+
+    @Composable
+    fun Item(@StringRes text: Int, action: () -> Unit) = DropdownMenuItem(
+        text = { Text(stringResource(text)) },
+        onClick = {
+            menu = false
+            action()
+        },
+    )
+    Box(
+        Modifier.size(48.dp).clip(CircleShape)
+            .combinedClickable(
+                role = Role.Button, onClick = onClick,
+                onLongClickLabel = stringResource(R.string.tab_actions), onLongClick = { menu = true },
+            )
+            .testTag(TABS_BUTTON).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
         Surface(
             Modifier.size(22.dp),
-            shape = RoundedCornerShape(6.dp),
+            shape = RoundedCornerShape(7.dp),
             color = Color.Transparent,
-            border = BorderStroke(2.dp, LocalContentColor.current),
+            border = BorderStroke(1.8.dp, LocalContentColor.current),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Text(if (count > 99) ":D" else "$count", fontSize = 11.sp, lineHeight = 11.sp)
+                Text(
+                    if (count > 99) ":D" else "$count", fontSize = if (count > 9) 10.sp else 12.sp,
+                    lineHeight = 12.sp, fontWeight = FontWeight.SemiBold,
+                )
             }
+        }
+        DropdownMenu(menu, { menu = false }) {
+            Item(R.string.new_tab) { engine.send { newTab(false) } }
+            Item(R.string.new_private_tab) { engine.send { newTab(true) } }
+            if (tab != null) Item(R.string.close_tab) { engine.send { closeTabById(tab.id) } }
         }
     }
 }
 
+/** A line along the edge of the bar. It lies over the page, which so never moves. */
 @Composable
-fun LoadProgress(tab: TabInfo?) {
-    // The space stays reserved, so that the page does not jump.
-    Box(Modifier.fillMaxWidth().height(3.dp)) {
-        if (tab != null && tab.loading) {
-            LinearProgressIndicator(
-                progress = { tab.progress.toInt() / 100f },
-                modifier = Modifier.fillMaxWidth().testTag(PROGRESS),
-            )
-        }
+fun LoadProgress(tab: TabInfo?, modifier: Modifier = Modifier) {
+    if (tab?.loading != true) return
+    val progress by animateFloatAsState(tab.progress.toInt().coerceAtLeast(4) / 100f, label = "progress")
+    val colors = MaterialTheme.brand.ember
+    val value = tab.progress.toInt() / 100f
+    Canvas(
+        modifier.fillMaxWidth().height(2.5.dp).testTag(PROGRESS)
+            .semantics { progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f) },
+    ) {
+        val end = size.width * progress
+        drawRoundRect(
+            Brush.horizontalGradient(colors, endX = end.coerceAtLeast(1f)),
+            size = size.copy(width = end), cornerRadius = CornerRadius(size.height / 2),
+        )
     }
 }
 
@@ -344,7 +546,7 @@ fun AddressField(draft: Draft, onChange: (Draft) -> Unit, onGo: () -> Unit, onCa
     TextField(
         value = draft.text,
         onValueChange = { onChange(draft.copy(text = it)) },
-        modifier = Modifier.fillMaxWidth().height(TOOLBAR_HEIGHT).testTag(ADDRESS_BAR).focusRequester(focus),
+        modifier = Modifier.fillMaxWidth().height(ADDRESS_ROW).testTag(ADDRESS_BAR).focusRequester(focus),
         placeholder = { Text(hint, maxLines = 1) },
         trailingIcon = {
             ActionButton(Icons.Default.Close, if (text.isEmpty()) R.string.cancel else R.string.clear, {
@@ -386,6 +588,9 @@ fun Suggestions(
     var searches by remember { mutableStateOf(emptyList<String>()) }
     // A slow answer to an earlier text is cancelled, and cannot replace a newer one.
     LaunchedEffect(text) { suggestions = engine.ask(emptyList()) { this.suggestions(text, SUGGESTIONS) } }
+    // The connection is there by the time that Go is pressed. A private tab tells nobody.
+    val likely = suggestions.firstOrNull()?.url?.takeIf { text.isNotEmpty() && shortAddress(it).startsWith(text, ignoreCase = true) }
+    LaunchedEffect(likely, private) { if (likely != null && !private) engine.preconnect(likely) }
     LaunchedEffect(text, private) {
         searches = emptyList()
         // Not for every letter: this asks the search engine, if the user allowed it.
@@ -514,7 +719,7 @@ fun FindBar(engine: BrowserEngine, result: FindState?, onClose: () -> Unit) {
     var text by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    Row(Modifier.height(TOOLBAR_HEIGHT), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.height(ADDRESS_ROW), verticalAlignment = Alignment.CenterVertically) {
         TextField(
             value = text,
             onValueChange = {
@@ -548,9 +753,8 @@ val ADDRESS_KEYBOARD = KeyboardOptions(
     autoCorrectEnabled = false,
     keyboardType = KeyboardType.Uri,
 )
-private val TOOLBAR_HEIGHT = 56.dp
-/** From here on, everything fits into one row. */
-private val WIDE = 600.dp
+private val PILL_HEIGHT = 44.dp
+private const val SWIPE_MS = 160
 private const val SEARCH_DELAY_MS = 200L
 private val SWIPE_DISTANCE = 48.dp
 private const val SUGGESTIONS = 8u

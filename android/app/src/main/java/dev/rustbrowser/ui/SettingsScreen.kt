@@ -1,5 +1,6 @@
 package dev.rustbrowser.ui
 
+import android.os.Build
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,7 @@ import dev.rustbrowser.device.ExternalApps
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.ffi.ClearOptions
 import dev.rustbrowser.ffi.DohMode
+import dev.rustbrowser.ffi.QuickAction
 import dev.rustbrowser.ffi.SearchEngine
 import dev.rustbrowser.ffi.Settings
 import dev.rustbrowser.ffi.SitePermission
@@ -71,6 +73,13 @@ fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onShow: (Screen) -
                     ToolbarPosition.BOTTOM to stringResource(R.string.bottom),
                 ),
             ) { change { copy(toolbarPosition = it) } }
+            SwitchItem(
+                stringResource(R.string.hide_toolbar), settings.hideToolbar, { change { copy(hideToolbar = it) } },
+                details = stringResource(R.string.hide_toolbar_details),
+            )
+            ChoiceItem(R.string.quick_action, settings.quickAction, QuickAction.entries.map { it to stringResource(it.label) }) {
+                change { copy(quickAction = it) }
+            }
             ChoiceItem(
                 R.string.theme, settings.theme,
                 listOf(
@@ -80,6 +89,13 @@ fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onShow: (Screen) -
                     Theme.AMOLED to stringResource(R.string.theme_amoled),
                 ),
             ) { change { copy(theme = it) } }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                SwitchItem(
+                    stringResource(R.string.dynamic_colors), settings.dynamicColors, { change { copy(dynamicColors = it) } },
+                    details = stringResource(R.string.dynamic_colors_details),
+                )
+            }
+            SwitchItem(stringResource(R.string.show_statistics), settings.showStatistics, { change { copy(showStatistics = it) } })
             SwitchItem(
                 stringResource(R.string.force_dark), settings.forceDark, { change { copy(forceDark = it) } },
                 details = stringResource(R.string.force_dark_details),
@@ -104,8 +120,18 @@ fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onShow: (Screen) -
             Section(R.string.privacy)
             SwitchItem(stringResource(R.string.block_ads), settings.blockAds, { change { copy(blockAds = it) } })
             SwitchItem(
+                stringResource(R.string.aggressive_blocking), settings.aggressiveBlocking,
+                { change { copy(aggressiveBlocking = it) } }, enabled = settings.blockAds,
+                details = stringResource(R.string.blocking_aggressive_details),
+            )
+            SwitchItem(
                 stringResource(R.string.block_annoyances), settings.blockAnnoyances,
                 { change { copy(blockAnnoyances = it) } }, enabled = settings.blockAds,
+            )
+            SwitchItem(
+                stringResource(R.string.block_fingerprinting), settings.blockFingerprinting,
+                { change { copy(blockFingerprinting = it) } },
+                details = stringResource(R.string.block_fingerprinting_details),
             )
             SwitchItem(
                 stringResource(R.string.strip_tracking), settings.stripTracking, { change { copy(stripTracking = it) } },
@@ -136,6 +162,18 @@ fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onShow: (Screen) -
             }
             SwitchItem(stringResource(R.string.save_history), settings.saveHistory, { change { copy(saveHistory = it) } })
             SheetItem(stringResource(R.string.clear_browsing_data), onClearData)
+
+            Section(R.string.media)
+            SwitchItem(
+                stringResource(R.string.background_playback), settings.backgroundPlayback,
+                { change { copy(backgroundPlayback = it) } },
+                details = stringResource(R.string.background_playback_details),
+            )
+            SwitchItem(stringResource(R.string.hide_shorts), settings.hideShorts, { change { copy(hideShorts = it) } })
+            SwitchItem(stringResource(R.string.hide_promoted), settings.hidePromoted, { change { copy(hidePromoted = it) } })
+            SwitchItem(
+                stringResource(R.string.hide_members_only), settings.hideMembersOnly, { change { copy(hideMembersOnly = it) } },
+            )
 
             Section(R.string.tabs)
             SwitchItem(

@@ -153,6 +153,8 @@ pub struct TabInfo {
     pub title: Option<String>,
     /// For the address bar and for errors.
     pub host: String,
+    /// The part of the host in the address that says whose site it is.
+    pub domain: String,
     pub state: LoadState,
     /// Whether to show the progress bar and offer Stop instead of Reload.
     pub loading: bool,

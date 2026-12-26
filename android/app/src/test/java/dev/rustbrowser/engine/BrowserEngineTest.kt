@@ -2,6 +2,7 @@ package dev.rustbrowser.engine
 
 import android.content.Context
 import android.view.View
+import dev.rustbrowser.device.Favicons
 import dev.rustbrowser.ffi.AppFacts
 import dev.rustbrowser.ffi.BrowserException
 import dev.rustbrowser.ffi.BrowserInterface
@@ -11,6 +12,7 @@ import dev.rustbrowser.ffi.InternalException
 import dev.rustbrowser.ffi.Prompt
 import dev.rustbrowser.ffi.PromptAnswer
 import dev.rustbrowser.ffi.PromptKind
+import java.io.File
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +42,9 @@ class BrowserEngineTest {
         override fun releaseView(view: View) = Unit
         override fun control(command: MediaCommand) {
             calls += command.toString()
+        }
+        override fun preconnect(url: String) {
+            calls += "preconnect $url"
         }
         override fun exitFullScreen() {
             fault?.let { throw it }
@@ -77,8 +82,9 @@ class BrowserEngineTest {
         startEngine: () -> Engine = { engine },
     ): BrowserEngine {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val scope = CoroutineScope(backgroundScope.coroutineContext + dispatcher)
         return BrowserEngine(
-            CoroutineScope(backgroundScope.coroutineContext + dispatcher),
+            scope,
             { listener, _ ->
                 rust = listener
                 startCore()
@@ -87,6 +93,7 @@ class BrowserEngineTest {
                 host = it
                 startEngine()
             },
+            Favicons(File("none"), scope),
             dispatcher,
         )
     }

@@ -95,6 +95,9 @@ async function receive(message) {
       rules = message.rules;
       await changeYouTube();
       break;
+    case "forget":
+      icons.clear();
+      break;
     case "cookies":
       tell({ type: "answer", id: message.id, value: await cookies(message).catch(() => null) });
       break;
@@ -234,8 +237,43 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
     // The page may be gone by now.
     if (css) await browser.tabs.insertCSS(tab, style(css, frameId)).catch(() => {});
   }
+  // Nothing may stay of a private page, so it keeps its letter.
+  if (message.type === "icon" && !sender.tab.incognito) await sendIcon(hostOf(sender.url), message.icon).catch(() => {});
   return null;
 });
+
+/** The icon that the app has for each host, by its address. */
+const icons = new Map();
+
+async function sendIcon(host, url) {
+  if (icons.get(host) === url) return;
+  icons.set(host, url);
+  // Without cookies, and without a second copy in the engine's cache.
+  const response = await fetch(url, { credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" });
+  if (!response.ok) return;
+  const file = await response.blob();
+  if (!file.size || file.size > 500_000) return;
+  tell({ type: "icon", host, picture: await draw(file) });
+}
+
+/** Whatever format it has, as a PNG that Android can read. */
+async function draw(file) {
+  const image = new Image();
+  image.src = URL.createObjectURL(file);
+  try {
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    // A picture without a size of its own fills it.
+    const size = Math.min(Math.max(image.naturalWidth, image.naturalHeight) || 144, 144);
+    canvas.width = canvas.height = size;
+    const scale = Math.min(size / (image.naturalWidth || size), size / (image.naturalHeight || size));
+    const [width, height] = [(image.naturalWidth || size) * scale, (image.naturalHeight || size) * scale];
+    canvas.getContext("2d").drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
+    return canvas.toDataURL("image/png").split(",")[1];
+  } finally {
+    URL.revokeObjectURL(image.src);
+  }
+}
 
 async function addTo(tab, frameId, url) {
   const additions = await ask({ type: "additions", tab, url }, 10000);

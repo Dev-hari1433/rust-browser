@@ -2,6 +2,7 @@ package dev.rustbrowser.engine
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
 import androidx.annotation.MainThread
 import androidx.annotation.WorkerThread
@@ -170,6 +171,10 @@ class PageExtension(
                 if (status in 100..999) news(message, PageEvent.Response(status.toUShort(), message.text("server")))
             }
             "failed" -> news(message, PageEvent.RequestFailed(message.getString("error")))
+            "icon" -> {
+                val picture = Base64.decode(message.getString("picture"), Base64.DEFAULT)
+                host.onIcon(message.getString("host"), picture)
+            }
             "fault" -> host.onMessage(Message.Resource(R.string.blocker_fault))
             "answer" -> waiting.remove(id)?.invoke(message.opt("value").takeUnless { it == JSONObject.NULL })
         }
@@ -237,6 +242,9 @@ class PageExtension(
         val tab = page.extensionTab ?: return
         tell(JSONObject().put("type", "zoom").put("tab", tab).put("zoom", page.zoom.toDouble()))
     }
+
+    /** Icons that the app no longer has are to be sent again. */
+    fun forgetIcons() = tell(JSONObject().put("type", "forget"))
 
     /** Asks for the value of the header `Cookie`. Null if it could not be found out. */
     fun cookies(url: String, private: Boolean, answer: (String?) -> Unit) {

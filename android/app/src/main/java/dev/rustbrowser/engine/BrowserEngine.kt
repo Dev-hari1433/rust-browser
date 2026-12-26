@@ -6,6 +6,7 @@ import android.view.View
 import androidx.annotation.MainThread
 import androidx.annotation.StringRes
 import dev.rustbrowser.R
+import dev.rustbrowser.device.Favicons
 import dev.rustbrowser.ffi.AppFacts
 import dev.rustbrowser.ffi.BrowserException
 import dev.rustbrowser.ffi.BrowserInterface
@@ -59,6 +60,9 @@ interface Engine : EnginePort {
 
     /** Does something with what plays. */
     fun control(command: MediaCommand)
+
+    /** Connects to a site that is likely to be opened next. Nothing is sent to it yet. */
+    fun preconnect(url: String)
 }
 
 /** What the engine tells the app rather than Rust. */
@@ -73,6 +77,12 @@ interface EngineHost {
     fun onPlayback(playback: Playback?)
 
     fun onAndroidPermissions(request: PermissionRequest)
+
+    /** The icon of a site, as a PNG file. */
+    fun onIcon(host: String, picture: ByteArray)
+
+    /** Stored data of sites is about to go, and what the app keeps about them has to go too. */
+    fun onForget()
 
     fun onMessage(message: Message)
 
@@ -93,6 +103,7 @@ class BrowserEngine(
     private val scope: CoroutineScope,
     startCore: (BrowserListener, EnginePort) -> BrowserInterface,
     startEngine: (EngineHost) -> Engine,
+    val icons: Favicons,
     private val background: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val waiting = ArrayDeque<BrowserInterface.() -> Unit>()
@@ -192,6 +203,10 @@ class BrowserEngine(
         }
 
         override fun onAndroidPermissions(request: PermissionRequest) = _permissions.update { it + request }
+
+        override fun onIcon(host: String, picture: ByteArray) = icons.store(host, picture)
+
+        override fun onForget() = icons.clear()
 
         override fun onMessage(message: Message) = show(message)
 
@@ -300,6 +315,10 @@ class BrowserEngine(
     }
 
     fun control(command: MediaCommand) = onEngine { control(command) }
+
+    fun preconnect(url: String) {
+        if (url.startsWith("https://")) onEngine { preconnect(url) }
+    }
 
     fun createView(context: Context, engine: Engine): View = engine.createView(context)
 

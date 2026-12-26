@@ -16,6 +16,7 @@ pub mod doh;
 pub mod download;
 pub mod filters;
 mod log;
+mod names;
 pub mod policy;
 pub mod probe;
 pub mod request;
@@ -37,6 +38,7 @@ pub use doh::{DohConfig, DohError};
 pub use download::{DownloadError, Transfer, Validator, file_name};
 pub use filters::{FilterError, FilterStore, ListInfo, UpdateReport};
 pub use log::{LoggedRequest, RequestLog, RequestOutcome};
+pub use names::registrable_domain;
 pub use policy::{
     BlockReason, Decision, HostBlocklist, HttpsUpgrade, PolicyEngine, PrivateNetworkGuard,
     RequestPolicy,

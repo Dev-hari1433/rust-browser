@@ -1,15 +1,20 @@
 package dev.rustbrowser.ui
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.pm.ActivityInfo
 import android.content.res.Resources
 import android.view.View
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -18,11 +23,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -32,7 +40,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,9 +51,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +66,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -61,12 +77,18 @@ import androidx.core.view.WindowInsetsControllerCompat
 import dev.rustbrowser.BrowserApplication
 import dev.rustbrowser.R
 import dev.rustbrowser.device.VideoWindow
+import dev.rustbrowser.device.Wallpaper
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.engine.Engine
 import dev.rustbrowser.engine.Message
+import dev.rustbrowser.engine.PageTouches
+import dev.rustbrowser.engine.PageView
 import dev.rustbrowser.engine.PermissionRequest
 import dev.rustbrowser.ffi.Bookmark
 import dev.rustbrowser.ffi.InternalPage
+import dev.rustbrowser.ffi.QuickAction
+import dev.rustbrowser.ffi.Settings
+import dev.rustbrowser.ffi.TabInfo
 import dev.rustbrowser.ffi.ToolbarPosition
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -78,7 +100,7 @@ enum class Screen {
 }
 
 /** What opens over all of that. */
-private enum class Overlay { MENU, SITE_INFO, PAGE_DETAILS, EDIT_BOOKMARK, CLEAR_DATA }
+private enum class Overlay { MENU, SITE_INFO, SHIELDS, CUSTOMIZE, PAGE_DETAILS, EDIT_BOOKMARK, CLEAR_DATA }
 
 @Composable
 fun BrowserScreen(engine: BrowserEngine) {
@@ -89,6 +111,8 @@ fun BrowserScreen(engine: BrowserEngine) {
     val fullScreen by engine.fullScreen.collectOnMainThread()
     val context = LocalContext.current
     val resources = LocalResources.current
+    val app = context.applicationContext as BrowserApplication
+    val wallpaper by app.wallpaper.picture.collectOnMainThread()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var page by remember { mutableStateOf<View?>(null) }
@@ -113,6 +137,7 @@ fun BrowserScreen(engine: BrowserEngine) {
         // A new message replaces an older one, instead of waiting behind it.
         engine.messages.collectLatest { snackbar.showSnackbar(it.text(resources)) }
     }
+    LaunchedEffect(app) { app.wallpaper.load() }
     LaunchedEffect(engine) { engine.internalPages.collect { show(it.screen) } }
     failure?.let { reason ->
         FailureScreen(reason) { scope.launch { copyFailure(context, engine, reason) } }
@@ -152,8 +177,24 @@ fun BrowserScreen(engine: BrowserEngine) {
     BackHandler(enabled = fullScreen, onBack = engine::exitFullScreen)
     FullScreen(engine, activity, fullScreen)
 
-    val atBottom = settings?.toolbarPosition == ToolbarPosition.BOTTOM
-    val toolbar = @Composable {
+    val gestures = rememberPageGestures()
+    BarsFollow(gestures, tab, engine, canHide = settings?.hideToolbar != false && screen == null && draft == null && !finding)
+    val quick = settings?.quickAction ?: QuickAction.SEARCH
+    val actions = ToolbarActions(
+        onEdit = { draft = Draft(editable(tab.shownUrl.orEmpty(), selectAll = true)) },
+        onSearch = { draft = Draft(TextFieldValue()) },
+        onSiteInfo = { overlay = Overlay.SITE_INFO },
+        onShields = { overlay = Overlay.SHIELDS },
+        onTabs = {
+            engine.send { updateThumbnail() }
+            privateTabs = tab?.private == true
+            show(Screen.TABS)
+        },
+        onBookmarks = { show(Screen.BOOKMARKS) },
+        onMenu = { overlay = Overlay.MENU },
+    )
+    val siblings = remember(state.tabs, tab?.private) { state.tabs.filter { it.private == (tab?.private == true) } }
+    val addressRow = @Composable { wide: Boolean ->
         val typed = draft
         when {
             typed != null -> AddressField(
@@ -163,21 +204,7 @@ fun BrowserScreen(engine: BrowserEngine) {
                 ::stopEditing,
             )
             finding -> FindBar(engine, state.find, ::stopFinding)
-            else -> Toolbar(
-                tab,
-                state.tabs.count { it.private == (tab?.private ?: false) },
-                engine,
-                ToolbarActions(
-                    onEdit = { draft = Draft(editable(tab.shownUrl.orEmpty(), selectAll = true)) },
-                    onSiteInfo = { overlay = Overlay.SITE_INFO },
-                    onTabs = {
-                        engine.send { updateThumbnail() }
-                        privateTabs = tab?.private == true
-                        show(Screen.TABS)
-                    },
-                    onMenu = { overlay = Overlay.MENU },
-                ),
-            )
+            else -> AddressBar(tab, siblings, engine, quick, wide, actions)
         }
     }
 
@@ -188,53 +215,60 @@ fun BrowserScreen(engine: BrowserEngine) {
             SystemBars(if (screen == null) MaterialTheme.colorScheme.surface else themeColor)
             // What a screen covers is not there for screen readers either.
             Surface(if (screen == null) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
-                Column(if (fullScreen) Modifier else Modifier.windowInsetsPadding(pageInsets())) {
-                    if (!atBottom && !fullScreen) {
-                        toolbar()
-                        LoadProgress(tab)
-                    }
-                    val status = tab?.takeUnless { it.home || fullScreen }?.httpError
-                    if (tab != null && status != null) {
-                        HttpNotice(tab, status.toInt()) { overlay = Overlay.PAGE_DETAILS }
-                    }
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                BarsAroundPage(
+                    gestures,
+                    fullScreen = fullScreen,
+                    atBottom = settings?.toolbarPosition == ToolbarPosition.BOTTOM,
+                    canHide = settings?.hideToolbar != false,
+                    // While typing, the keyboard takes the place of the buttons.
+                    typing = draft != null || finding,
+                    tab = tab,
+                    address = addressRow,
+                    buttons = { ButtonBar(tab, siblings.size, engine, quick, actions) },
+                    notice = {
+                        val status = tab?.takeUnless { it.home || fullScreen }?.httpError
+                        if (tab != null && status != null) {
+                            HttpNotice(tab, status.toInt()) { overlay = Overlay.PAGE_DETAILS }
+                        }
+                    },
+                    page = { modifier, behind ->
                         // Stays while something covers it, because a new surface takes time.
-                        pages?.let { PageView(it, engine, typing = draft != null) { view -> page = view } }
-                        val error = tab?.error
-                        when {
-                            // The suggestions cover it.
-                            tab?.home == true -> if (draft == null) StartPage(
-                                engine, state,
-                                onOpen = ::openAddress,
-                                onSearch = { draft = Draft(TextFieldValue(), searchEngine = it) },
-                                onShow = ::show,
-                            )
-                            tab == null || draft != null -> Unit
-                            error != null -> ErrorPage(tab, error, engine) {
-                                scope.launch { copyErrorReport(context, engine) }
-                            }
-                            tab.slow -> SlowNotice(
-                                tab, { engine.send { stop() } }, { overlay = Overlay.PAGE_DETAILS },
-                                Modifier.align(Alignment.BottomCenter),
-                            )
+                        pages?.let {
+                            EngineView(it, engine, modifier.keepSize(typing = draft != null), gestures, behind) { view -> page = view }
                         }
-                        draft?.let { typed ->
-                            Suggestions(
-                                typed, tab, engine,
-                                nearBottom = atBottom,
-                                onChange = { draft = it },
-                                onSubmit = ::open,
-                                onDismiss = ::stopEditing,
-                            )
+                    },
+                ) {
+                    val error = tab?.error
+                    when {
+                        // The suggestions cover it.
+                        tab?.home == true -> if (draft == null) StartPage(
+                            engine, state, settings, wallpaper,
+                            onOpen = ::openAddress,
+                            onSearch = { draft = Draft(TextFieldValue(), searchEngine = it) },
+                            onSearchEngines = { show(Screen.SEARCH_ENGINES) },
+                            onCustomize = { overlay = Overlay.CUSTOMIZE },
+                        )
+                        tab == null || draft != null -> Unit
+                        error != null -> ErrorPage(tab, error, engine) {
+                            scope.launch { copyErrorReport(context, engine) }
                         }
-                        // Inside the page, so that it never covers the toolbar, nor what is there
-                        // to choose from while typing.
-                        if (screen == null && draft == null) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+                        tab.slow -> SlowNotice(
+                            tab, { engine.send { stop() } }, { overlay = Overlay.PAGE_DETAILS },
+                            Modifier.align(Alignment.BottomCenter),
+                        )
                     }
-                    if (atBottom && !fullScreen) {
-                        LoadProgress(tab)
-                        toolbar()
+                    draft?.let { typed ->
+                        Suggestions(
+                            typed, tab, engine,
+                            nearBottom = settings?.toolbarPosition == ToolbarPosition.BOTTOM,
+                            onChange = { draft = it },
+                            onSubmit = ::open,
+                            onDismiss = ::stopEditing,
+                        )
                     }
+                    // Between the bars, so that it never covers them, nor what is there to
+                    // choose from while typing.
+                    if (screen == null && draft == null) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
                 }
             }
         }
@@ -265,7 +299,7 @@ fun BrowserScreen(engine: BrowserEngine) {
     val close = { overlay = null }
     when (overlay) {
         Overlay.MENU -> MenuSheet(
-            engine, tab, close,
+            engine, tab, settings, close,
             MenuActions(
                 onShow = ::show,
                 onFind = { finding = true },
@@ -274,7 +308,9 @@ fun BrowserScreen(engine: BrowserEngine) {
                 onClearData = { overlay = Overlay.CLEAR_DATA },
             ),
         )
-        Overlay.SITE_INFO -> if (tab != null) SiteInfoSheet(engine, tab, onDismiss = close)
+        Overlay.SITE_INFO -> if (tab != null) SiteInfoSheet(engine, tab, close) { overlay = Overlay.SHIELDS }
+        Overlay.SHIELDS -> if (tab != null) ShieldsSheet(engine, tab, close)
+        Overlay.CUSTOMIZE -> settings?.let { StartPageChoices(engine, it, app.wallpaper, wallpaper != null, close) }
         Overlay.PAGE_DETAILS -> DetailsDialog(engine, tab, close)
         Overlay.EDIT_BOOKMARK -> tab.shownUrl?.let { EditBookmark(engine, it, close) }
         Overlay.CLEAR_DATA -> ClearDataDialog(engine, close)
@@ -284,6 +320,28 @@ fun BrowserScreen(engine: BrowserEngine) {
     DownloadPermissions(engine)
     PagePermissions(engine)
     CrashNotice(engine, onView = { show(Screen.CRASH_REPORTS) })
+}
+
+/** The sheet behind the start page's own button. Android's picture picker needs no permission. */
+@Composable
+private fun StartPageChoices(engine: BrowserEngine, settings: Settings, wallpaper: Wallpaper, hasWallpaper: Boolean, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch { if (!wallpaper.choose(uri)) engine.show(Message.Resource(R.string.file_unreadable)) }
+    }
+    CustomizeSheet(
+        settings, hasWallpaper,
+        onChange = { edit -> engine.change { updateSettings(settings().edit()) } },
+        onPick = {
+            try {
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            } catch (_: ActivityNotFoundException) {
+                engine.show(Message.Resource(R.string.no_file_picker))
+            }
+        },
+        onRemove = { scope.launch { wallpaper.remove() } },
+        onDismiss = onDismiss,
+    )
 }
 
 private val InternalPage.screen
@@ -342,18 +400,145 @@ private fun HidePrivateTabs(private: Boolean) {
     }
 }
 
+/**
+ * Lays out the page and the bars. The page is as high as it is without them and lies behind them,
+ * so that hiding them only moves it: a page that changed its size with every pixel would jump.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BarsAroundPage(
+    gestures: PageGestures,
+    fullScreen: Boolean,
+    atBottom: Boolean,
+    canHide: Boolean,
+    typing: Boolean,
+    tab: TabInfo?,
+    address: @Composable (wide: Boolean) -> Unit,
+    buttons: @Composable () -> Unit,
+    notice: @Composable () -> Unit,
+    page: @Composable (Modifier, behind: Boolean) -> Unit,
+    content: @Composable BoxScope.() -> Unit,
+) = BoxWithConstraints(
+    // Before Android 10, a SurfaceView makes everything transparent that it is not kept from.
+    (if (fullScreen) Modifier else Modifier.windowInsetsPadding(pageInsets())).fillMaxSize().clipToBounds(),
+) {
+    val bars = gestures.bars
+    val density = LocalDensity.current
+    val wide = isWide(maxWidth)
+    // What is typed into a page needs the space more than the buttons do.
+    val keyboard = WindowInsets.imeAnimationTarget.getBottom(density) > 0
+    val hasButtons = !wide && !fullScreen && !typing && !keyboard
+    var noticeHeight by remember { mutableIntStateOf(0) }
+    with(density) {
+        val row = if (fullScreen) 0 else ADDRESS_ROW.roundToPx()
+        bars.top = if (fullScreen) 0 else noticeHeight + if (atBottom) 0 else row
+        // Typing an address leaves the page as it is, which comes back soon.
+        val lower = if (wide || fullScreen || keyboard && !typing) 0 else BUTTON_ROW.roundToPx()
+        bars.bottom = lower + if (atBottom) row else 0
+    }
+    page(Modifier.pageBetween(bars, canHide && !fullScreen), canHide && !fullScreen)
+    GestureSigns(gestures, Modifier.padding(top = with(density) { bars.top.toDp() }))
+    val lowerEdge = when {
+        fullScreen -> 0.dp
+        hasButtons -> with(density) { bars.bottom.toDp() }
+        atBottom -> ADDRESS_ROW
+        else -> 0.dp
+    }
+    Box(Modifier.fillMaxSize().padding(top = with(density) { bars.top.toDp() }, bottom = lowerEdge), content = content)
+    if (fullScreen) return@BoxWithConstraints
+    val line = if (tab?.home == true) Color.Transparent else MaterialTheme.colorScheme.outlineVariant
+    Column(Modifier.align(Alignment.TopCenter).offset { IntOffset(0, -bars.hiddenTop) }) {
+        if (!atBottom) {
+            Bar { address(wide) }
+            Box {
+                HorizontalDivider(color = line)
+                LoadProgress(tab)
+            }
+        }
+        Box(Modifier.onSizeChanged { noticeHeight = it.height }) { notice() }
+    }
+    Column(Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, bars.hiddenBottom) }) {
+        if (!atBottom && !hasButtons) return@Column
+        Box {
+            HorizontalDivider(color = line)
+            if (atBottom) LoadProgress(tab)
+        }
+        Bar {
+            Column {
+                if (atBottom) address(wide)
+                if (hasButtons) buttons()
+            }
+        }
+    }
+}
+
+/** Takes the touches that would otherwise reach the page behind it. */
+@Composable
+private fun Bar(content: @Composable () -> Unit) = Surface(Modifier.fillMaxWidth().pointerInput(Unit) {}, content = content)
+
+/** Puts the page below the top bar, and tells it how much of it the bars cover. */
+private fun Modifier.pageBetween(bars: Bars, canHide: Boolean) = layout { measurable, room ->
+    val height = if (canHide) room.maxHeight else room.maxHeight - bars.top - bars.bottom
+    val page = measurable.measure(Constraints.fixed(room.maxWidth, height.coerceAtLeast(0)))
+    layout(room.maxWidth, room.maxHeight) { page.place(0, if (canHide) 0 else bars.top) }
+}
+
+/** Brings the bars back whenever there is something new to see, and says what gestures can do. */
+@Composable
+private fun BarsFollow(gestures: PageGestures, tab: TabInfo?, engine: BrowserEngine, canHide: Boolean) {
+    val context = LocalContext.current
+    // Whoever cannot see the page scroll would not find the bars again.
+    val explores = remember { context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true }
+    val hasPage = tab != null && !tab.home && tab.error == null
+    SideEffect {
+        gestures.canHide = canHide && hasPage && !explores
+        gestures.canGoBack = hasPage && tab.canGoBack
+        gestures.canGoForward = hasPage && tab.canGoForward
+        gestures.onReload = { engine.send { reload() } }
+        gestures.onGo = { back -> engine.send { if (back) goBack() else goForward() } }
+    }
+    LaunchedEffect(tab?.id, tab?.url, tab?.loading, hasPage, canHide) { gestures.bars.show() }
+}
+
 /** Where the engine draws the page of the active tab. */
 @Composable
-private fun PageView(pages: Engine, engine: BrowserEngine, typing: Boolean, onView: (View?) -> Unit) = AndroidView(
-    factory = { context -> engine.createView(context, pages).also(onView) },
-    // Before Android 10, a SurfaceView makes everything transparent that it is not kept
-    // from, including the toolbar.
-    modifier = Modifier.fillMaxSize().clipToBounds().keepSize(typing),
-    onRelease = {
-        onView(null)
-        pages.releaseView(it)
-    },
-)
+private fun EngineView(
+    pages: Engine,
+    engine: BrowserEngine,
+    modifier: Modifier,
+    gestures: PageGestures,
+    /** Whether the bars lie over the page, and not next to it. */
+    behind: Boolean,
+    onView: (View?) -> Unit,
+) {
+    var shown by remember { mutableStateOf<PageView?>(null) }
+    val slop = LocalViewConfiguration.current.touchSlop
+    val edge = with(LocalDensity.current) { EDGE.toPx() }
+    LaunchedEffect(shown, gestures) { shown?.touches = PageTouches(slop, edge, gestures) }
+    AndroidView(
+        factory = { context ->
+            engine.createView(context, pages).also {
+                onView(it)
+                shown = it as? PageView
+            }
+        },
+        modifier = modifier.fillMaxSize().layout { measurable, room ->
+            val page = measurable.measure(room)
+            layout(page.width, page.height) {
+                page.place(0, 0)
+                // In the same step as the bars, or a gap would open between them and the page.
+                val bars = gestures.bars
+                if (behind) shown?.placeBars(bars.top - bars.hiddenTop, bars.hiddenTop + bars.hiddenBottom, bars.top + bars.bottom)
+                else shown?.placeBars(0, 0, 0)
+            }
+        },
+        onRelease = {
+            onView(null)
+            shown = null
+            pages.releaseView(it)
+        },
+    )
+}
 
 /**
  * Lets the page keep its size while the user types an address, until the keyboard is gone. The
@@ -452,3 +637,6 @@ private data class Smaller(val a: WindowInsets, val b: WindowInsets) : WindowIns
 
     override fun getBottom(density: Density) = minOf(a.getBottom(density), b.getBottom(density))
 }
+
+/** Where turning the page starts. */
+private val EDGE = 28.dp

@@ -23,7 +23,6 @@
     <string name="address">Address</string>
     <string name="failed">Failed</string>
     <string name="percent">%1$d%%</string>
-    <string name="link">link</string>
 
     <!-- Address bar -->
     <string name="edit_address">Edit the address</string>
@@ -384,4 +383,60 @@
     <string name="media_pause">Pause</string>
     <string name="media_next">Next</string>
     <string name="media_previous">Previous</string>
+    <!-- Shields -->
+    <string name="shields">Shields</string>
+    <string name="shields_up">Shields are up</string>
+    <string name="shields_down">Shields are down</string>
+    <string name="blocked_items">Blocked items</string>
+    <string name="blocking_aggressive">Aggressive</string>
+    <string name="blocking_standard">Standard</string>
+    <string name="blocking_off">Off</string>
+    <string name="blocking_aggressive_details">Blocks more, and hides what is left of ads. Can break a few sites.</string>
+    <string name="blocking_standard_details">Blocks ads and trackers without breaking sites.</string>
+    <string name="blocking_off_details">Lets all ads and trackers through.</string>
+    <string name="https_upgrade">Upgrade to HTTPS</string>
+    <string name="block_scripts">Block scripts</string>
+    <string name="block_scripts_details">Many sites do not work without them.</string>
+    <string name="block_fingerprinting">Block fingerprinting</string>
+    <string name="block_fingerprinting_details">Gives sites less exact answers about this phone, so that they cannot recognize it.</string>
+    <string name="only_this_site">These choices apply to this site only, and are remembered.</string>
+    <plurals name="blocked_on_site">
+        <item quantity="one">%,d tracker or ad blocked on this site</item>
+        <item quantity="other">%,d trackers and ads blocked on this site</item>
+    </plurals>
+
+    <!-- Bars, start page and tabs -->
+    <string name="quick_search">Start a search</string>
+    <string name="quick_action">Button in the middle</string>
+    <string name="hide_toolbar">Hide the bars while scrolling</string>
+    <string name="hide_toolbar_details">They come back when you scroll up</string>
+    <string name="tab_actions">Tab actions</string>
+    <string name="tab_closed">Tab closed</string>
+    <string name="reopen_tab">Reopen closed tab</string>
+    <string name="reload_page">Reload page</string>
+    <string name="shred_site">Delete this site’s data</string>
+    <string name="shred_private">Burn this private session</string>
+    <string name="customize_start_page">Customize the start page</string>
+    <string name="show_statistics">Show what was blocked</string>
+    <string name="show_statistics_details">Counts requests, data and time on the start page</string>
+    <string name="choose_wallpaper">Choose a background picture</string>
+    <string name="change_wallpaper">Change the background picture</string>
+    <string name="remove_wallpaper">Remove the background picture</string>
+    <string name="custom_search_engine">Custom</string>
+    <string name="pin_to_front">Pin to the front</string>
+    <string name="saved_time">Time saved (estimate)</string>
+    <string name="seconds_short">%1$d s</string>
+    <string name="minutes_short">%1$d min</string>
+    <string name="hours_short">%1$.1f h</string>
+
+    <!-- Settings for looks and videos -->
+    <string name="dynamic_colors">Colors from your wallpaper</string>
+    <string name="dynamic_colors_details">Uses the colors that Android picked for the phone</string>
+    <string name="aggressive_blocking">Aggressive blocking</string>
+    <string name="media">Videos</string>
+    <string name="background_playback">Play videos in the background</string>
+    <string name="background_playback_details">Sound goes on when you leave the app or lock the phone</string>
+    <string name="hide_shorts">Hide YouTube Shorts</string>
+    <string name="hide_promoted">Hide promoted videos on YouTube</string>
+    <string name="hide_members_only">Hide members-only videos and Playables on YouTube</string>
 </resources>

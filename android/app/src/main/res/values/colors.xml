@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="launcher_background">#B7410E</color>
+    <!-- The same as the background in BrowserTheme.kt, so that nothing flashes at the start. -->
+    <color name="night">#0F111A</color>
+    <color name="day">#FFFFFF</color>
+    <color name="like_system">@color/day</color>
 </resources>

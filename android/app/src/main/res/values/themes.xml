@@ -1,4 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.RustBrowser" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- Compose draws everything. This is only seen before that. -->
+    <style name="Theme.RustBrowser" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/night</item>
+    </style>
+
+    <!-- The start screen. Dark like the browser itself, until the user chooses another theme. -->
+    <style name="Theme.RustBrowser.Start" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/night</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.RustBrowser</item>
+    </style>
+    <style name="Theme.RustBrowser.Start.Light">
+        <item name="windowSplashScreenBackground">@color/day</item>
+    </style>
+    <style name="Theme.RustBrowser.Start.LikeSystem">
+        <item name="windowSplashScreenBackground">@color/like_system</item>
+    </style>
 </resources>

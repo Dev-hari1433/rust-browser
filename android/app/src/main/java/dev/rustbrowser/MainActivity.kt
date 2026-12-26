@@ -2,11 +2,15 @@ package dev.rustbrowser
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import dev.rustbrowser.device.VideoWindow
@@ -16,6 +20,7 @@ import dev.rustbrowser.engine.MediaCommand
 import dev.rustbrowser.ffi.Theme
 import dev.rustbrowser.ui.BrowserScreen
 import dev.rustbrowser.ui.BrowserTheme
+import dev.rustbrowser.ui.LocalFavicons
 import dev.rustbrowser.ui.collectOnMainThread
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -26,7 +31,10 @@ class MainActivity : ComponentActivity() {
     private val videoWindow by lazy { VideoWindow(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val start = installSplashScreen()
         super.onCreate(savedInstanceState)
+        // The first thing to see is already in the user's colors.
+        start.setKeepOnScreenCondition { engine.settings.value == null && engine.failure.value == null }
         enableEdgeToEdge()
         (application as BrowserApplication).media
         lifecycleScope.launch {
@@ -38,9 +46,24 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) receive(intent)
         setContent {
             val settings by engine.settings.collectOnMainThread()
-            val theme = settings?.theme ?: Theme.SYSTEM
-            BrowserTheme(theme) { BrowserScreen(engine) }
+            val theme = settings?.theme ?: Theme.DARK
+            LaunchedEffect(settings?.theme) { settings?.theme?.let(::rememberForStart) }
+            BrowserTheme(theme, dynamic = settings?.dynamicColors == true) {
+                CompositionLocalProvider(LocalFavicons provides engine.icons) { BrowserScreen(engine) }
+            }
         }
+    }
+
+    /** Android draws the next start screen before the app can say anything. */
+    private fun rememberForStart(theme: Theme) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        splashScreen.setSplashScreenTheme(
+            when (theme) {
+                Theme.DARK, Theme.AMOLED -> R.style.Theme_RustBrowser_Start
+                Theme.LIGHT -> R.style.Theme_RustBrowser_Start_Light
+                Theme.SYSTEM -> R.style.Theme_RustBrowser_Start_LikeSystem
+            },
+        )
     }
 
     /** The home button, but not when another app comes up by itself. */

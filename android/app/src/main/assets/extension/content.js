@@ -89,6 +89,29 @@ if (document.readyState === "loading") {
   watch();
 }
 
+// --- The site's icon ---
+
+/** The best picture for a small tile: one made for home screens, or else the largest. */
+function icon() {
+  const links = [...document.querySelectorAll("link[rel~='icon' i], link[rel='apple-touch-icon' i], link[rel='apple-touch-icon-precomposed' i]")];
+  const size = (link) => {
+    if (/apple/i.test(link.rel)) return 180;
+    if (link.type === "image/svg+xml" || link.sizes?.contains("any")) return 128;
+    return Math.max(16, ...[...(link.sizes ?? [])].map((it) => parseInt(it, 10) || 0));
+  };
+  // Beyond what a tile shows, larger only means slower.
+  const worth = (link) => { const it = size(link); return it > 256 ? 100 : it; };
+  const best = links.filter((link) => /^https?:/.test(link.href)).sort((a, b) => worth(b) - worth(a))[0];
+  return best?.href ?? new URL("/favicon.ico", location.href).href;
+}
+
+if (isTop) {
+  // Not before the page itself is there.
+  const report = () => browser.runtime.sendMessage({ type: "icon", icon: icon() }).catch(() => {});
+  if (document.readyState === "complete") report();
+  else addEventListener("load", report, { once: true });
+}
+
 // --- For console.js ---
 
 globalThis.reportToApp = (level, message) => tell({ type: "console", level, message: message.slice(0, 4000) });
