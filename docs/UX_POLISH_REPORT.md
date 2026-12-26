@@ -3,7 +3,7 @@
 26 December 2026, on top of version 0.6.0. What was asked for: an interface as easy and fast as that of
 the best Android browsers, under our own brand, and nothing that worked may break.
 
-**In short:** everything on the list is built. The last run of the 83 tests on the finished APK is still going,
+**In short:** everything on the list is built. The last run of the 86 tests on the finished APK is still going,
 and its results and checksum follow here.
 
 ## Before and after
@@ -17,9 +17,11 @@ and its results and checksum follow here.
 | Start page | Statistics, sites, own picture | Six landscapes drawn by code, statistics, favorites or frequent sites on pages, each with a menu, and a sheet to change all of it | `BarsTest.theStartPageIsMadeToMeasure` |
 | Settings | One long list | Fourteen screens and a search that leads to the setting | `SettingsTest.everyGroupOpensAndTheSearchLeadsThere` |
 | Tabs | Pictures or a list, with undo | Also groups with names and colors, made by dragging or from a menu, a strip of the group under the page, and closed tabs that come back | `TabsTest.tabsLiveInGroups` |
+| Ads | Eight lists that come with the app, one rule for windows: only after a tap | Two more lists, against boxes over pages and "open our app" bars. The scripts, stand-ins and text rules that the lists ask for work too. A window or another app opens only if the tap was meant for it, and nobody is asked | `PagesTest.adsOpenNoWindowsAndAskNothing` |
+| Notifications | Downloads had a plain one; playing in the background needed a permission nobody asked for | Downloads show how far they are and how fast, with Pause and Cancel, and a second one says when they are done. Android asks once, when the first video or download starts | `LibraryTest.downloads`, `VideoTest` |
 | Downloads | A list | Kinds, search, days, speed, free space, rename, delete with or without the file, a folder and a name of one's choice | `LibraryTest.downloadsAreSortedFoundRenamedAndDeleted` |
 | Shields | Switches for a site | Whose site it is always shows, and one tap resets it. "Shred site data" deletes what one site stored | `PrivacyTest.aSiteKeepsItsOwnShields` |
-| Small video window | Only from full screen, play and pause | Also for a video that plays in its page, grows out of the video, skips 10 seconds, and survives another theme or letter size | `VideoTest.fullScreenTakesTheWholePhone`, `VideoTest.aVideoInThePageBecomesASmallWindow` |
+| Small video window | Only from full screen, play and pause | Also for a video that plays in its page, opens by itself on leaving the app, grows out of the video, skips 10 seconds, and survives another theme or letter size | `VideoTest.fullScreenTakesTheWholePhone`, `VideoTest.aVideoInThePageBecomesASmallWindow` |
 | Private tabs | Violet start page | Their colors in every sheet and dialog, and a lock with the screen lock of the phone | `SettingsTest.privateTabsCanBeLocked` |
 
 Name, icon, landscapes and colors are our own. Nothing was taken from Brave: no name, logo, picture or code.
@@ -57,6 +59,7 @@ even 0.6.0 drops nearly every frame. The numbers only compare the two versions. 
 |---|---|
 | Letters typed fast on a real keyboard changed places | Gecko puts a letter where it believes the cursor to be, and learns that late. A letter now waits until the page has confirmed the one before, for a second at most, and not at all on pages that never answer (`TypedKeys`). `PagesTest.aRealKeyboardTypesInOrder` types 126 letters at once |
 | A strip of the hidden bar stayed above Android's gesture line | Found by the tests of stage 1. The bars are cut off where Android's begin |
+| Videos on YouTube start after up to 20 seconds | YouTube's servers hold a video back for as long as the ad would have run that a blocker removed. The app now asks for the video in a way that carries no such wait. The first video after opening YouTube may still wait. Only a phone can show how well this works |
 | The keyboard could cover fields in a sheet | Sheets move above it |
 | Black theme: private tabs and the start page were not black | They are. A landscape shows there only if one was chosen |
 | With a real keyboard connected, Back did not leave the address field | Android's small keyboard bar took every step back. The app now hears of it first |
