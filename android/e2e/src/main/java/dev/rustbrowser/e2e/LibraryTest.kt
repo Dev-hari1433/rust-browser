@@ -4,6 +4,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.StaleObjectException
 import java.security.MessageDigest
 import java.util.regex.Pattern
 import org.junit.Assert.assertEquals
@@ -102,6 +104,108 @@ class LibraryTest : FeatureTest() {
         assertTrue("it went on where it stopped: $ranges", ranges.any { it != null && it != "bytes=0-" })
     }
 
+    /**
+     * Files that are finished in a moment, one after the other. Each of them starts and ends
+     * the service that keeps the app alive, and Android ends apps that mix up the two.
+     */
+    @Test
+    fun manySmallDownloadsInARow() {
+        val count = 25
+        val content = ByteArray(5_000) { it.toByte() }
+        site.on("/small.bin") { request ->
+            val name = "e2e-small-${request.target.substringAfter('=')}.bin"
+            Answer(content, "application/octet-stream", headers = listOf("Content-Disposition: attachment; filename=\"$name\""))
+        }
+        site.page(
+            "/many", "Many files", "#fff",
+            """<h1>Many files</h1><a id=link></a><button onclick="next(0)">Get them all</button><script>
+               function next(number) {
+                 if (number == $count) return say('all asked for');
+                 link.href = '/small.bin?number=' + number;
+                 link.click();
+                 // At every distance, to meet the moment in which the service ends.
+                 setTimeout(next, 100 + number % 9 * 90, number + 1);
+               }</script>""",
+        )
+        app.shell("rm -f /sdcard/Download/e2e-small-*")
+        open("/many", "Many files")
+        val pid = app.pid()
+        app.tapInPage("Get them all")
+        app.allowInAndroid()
+        site.waitForWords("all asked for", 90_000)
+        val sum = sha256(content)
+        app.waitUntil("every file is there and whole", 90_000) {
+            val sums = app.shell("sha256sum /sdcard/Download/e2e-small-*").lines().filter(String::isNotBlank)
+            sums.size == count && sums.all { it.startsWith(sum) }
+        }
+        // Android says so only ten seconds after a promise that was not kept.
+        SystemClock.sleep(12_000)
+        assertEquals("the app never ended", pid, app.pid())
+    }
+
+    /** Someone who cannot decide, with several files at once, and without notifications. */
+    @Test
+    fun downloadsSurviveRapidTaps() {
+        val files = (1..5).associateWith { file -> ByteArray(1_500_000) { (it * file + it / 1000).toByte() } }
+        for ((number, content) in files) {
+            val headers = listOf("Content-Disposition: attachment; filename=\"e2e-rapid-$number.bin\"", "ETag: \"$number\"")
+            site.on("/rapid-$number.bin") { Answer(content, "application/octet-stream", headers = headers, bytesPerSecond = 60_000) }
+        }
+        site.page(
+            "/rapid", "Several files", "#fff",
+            "<h1>Several files</h1>" + files.keys.joinToString("") { "<a class=big href='/rapid-$it.bin'>File $it</a>" },
+        )
+        app.shell("rm -f /sdcard/Download/e2e-rapid-*")
+        open("/rapid", "Several files")
+        val pid = app.pid()
+        app.tapInPage("File 1")
+        app.refuseInAndroid()
+        for (number in 2..5) app.tapInPage("File $number")
+        app.menu("Downloads")
+        app.waitUntil("all are in the list") { files.keys.all { app.find(By.text("e2e-rapid-$it.bin"), 0) != null } }
+
+        fun buttons(name: String) = app.device.findObjects(By.desc(name))
+        fun touch(name: String, index: Int) = try {
+            buttons(name).getOrNull(index)?.click()
+        } catch (error: StaleObjectException) {
+            Log.i("E2E", "It changed in that moment")
+        }
+        repeat(12) { round ->
+            for (index in 4 downTo 0) touch("Pause", index)
+            for (index in 4 downTo 0) touch("Continue", index)
+            // Two taps on the same place, faster than anything can answer.
+            buttons(if (round % 2 == 0) "Pause" else "Continue").firstOrNull()?.visibleCenter?.let {
+                app.device.click(it.x, it.y)
+                app.device.click(it.x, it.y)
+            }
+            if (round == 5) {
+                app.device.pressHome()
+                SystemClock.sleep(1_000)
+                app.shell("am start -n $APP/.MainActivity")
+                app.see("Downloads")
+            }
+        }
+        app.screenshot("downloads-rapid")
+        // Two of them are not wanted any more, while they run.
+        repeat(2) { gone ->
+            app.waitUntil("${4 - gone} are left") {
+                if (app.device.findObjects(REMOVE).size > 4 - gone) app.device.findObjects(REMOVE).first().click()
+                SystemClock.sleep(500)
+                app.device.findObjects(REMOVE).size == 4 - gone
+            }
+        }
+        val left = files.keys.filter { app.find(By.text("e2e-rapid-$it.bin"), 0) != null }
+        assertEquals("three are left", 3, left.size)
+        app.waitUntil("they are whole", 150_000) {
+            touch("Continue", 0)
+            left.all { sha256Of("e2e-rapid-$it.bin") == sha256(files.getValue(it)) }
+        }
+        assertEquals("the app never ended", pid, app.pid())
+        for (gone in files.keys - left.toSet()) {
+            assertEquals("nothing of it is left", "", app.shell("ls /sdcard/Download").lines().filter { "e2e-rapid-$gone" in it }.joinToString())
+        }
+    }
+
     @Test
     fun savedPagesOpenWithoutTheSite() {
         site.on("/picture.svg") { Answer("<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300'><rect width='300' height='300' fill='#0000ff'/></svg>".toByteArray(), "image/svg+xml") }
@@ -182,5 +286,10 @@ class LibraryTest : FeatureTest() {
         app.tap(By.clazz("android.widget.Button").text(Pattern.compile("(?i)add automatically|add to home screen|add")))
         app.waitUntil("Android knows the icon") { "Worth sharing" in app.shell("dumpsys shortcut") && site.url("/share") in app.shell("dumpsys shortcut") }
         app.screenshot("home-screen")
+    }
+
+    private companion object {
+        /** What it is called depends on whether the download still runs. */
+        val REMOVE: BySelector = By.desc(Pattern.compile("Cancel|Remove from the list"))
     }
 }

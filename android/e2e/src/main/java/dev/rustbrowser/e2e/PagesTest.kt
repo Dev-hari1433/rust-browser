@@ -41,7 +41,7 @@ class PagesTest : FeatureTest() {
         app.tap("Page three")
         app.seeInPage("Page three")
 
-        app.tap(By.desc("Home page"))
+        app.menu("Home page")
         app.see(By.res("start-page"))
     }
 
@@ -240,6 +240,45 @@ class PagesTest : FeatureTest() {
         repeat(8) { app.swipeUp() }
         app.tapInPage("The end")
         app.seeInPage("Arrived")
+    }
+
+    /** The page gets the whole screen while someone reads, and everything is back with one pull. */
+    @Test
+    fun theBarsMakeRoom() {
+        site.page(
+            "/long", "Long page", "#0f0",
+            """<h1>Long page</h1><div style='height:6000px'></div><h1>The end</h1>
+               <script>say('loaded'); addEventListener('scroll', () => { if (scrollY > 300) say('scrolled') }, { once: true })</script>""",
+        )
+        open("/long", "Long page")
+        val (bar, menu) = listOf(App.address, By.desc("Menu")).map { app.see(it).visibleBounds }
+        app.swipeUp()
+        site.waitForWords("scrolled")
+        app.seeNoMore(App.address)
+        app.seeNoMore(By.desc("Menu"))
+        // The page is where they were, and nothing is left of them.
+        val height = app.screenshot("bars-hidden").height.toFloat()
+        app.waitForColor(GREEN, 0.5f, bar.exactCenterY() / height)
+        app.waitForColor(GREEN, 0.5f, menu.exactCenterY() / height)
+        app.swipeDown()
+        assertEquals("the bar is where it was", bar.centerY(), app.see(App.address).visibleBounds.centerY())
+        app.see(By.desc("Menu"))
+
+        // Pulling down at the top loads the page again, and nowhere else.
+        assertEquals(1, site.hits("/long"))
+        repeat(3) { app.swipeDown() }
+        app.waitUntil("the page is asked for again") { site.hits("/long") >= 2 }
+        app.see(By.desc("Reload"))
+        app.seeInPage("Long page")
+
+        // Those who do not like it turn it off.
+        app.openSettings()
+        app.tapInList("Hide the bars while scrolling")
+        app.back()
+        app.swipeUp()
+        app.see(App.address, 3_000)
+        app.see(By.desc("Menu"), 3_000)
+        app.screenshot("bars-fixed")
     }
 
     companion object {

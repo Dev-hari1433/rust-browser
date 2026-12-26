@@ -136,6 +136,43 @@ test("the scripts for YouTube follow the settings", async () => {
   assert.equal(extension.registered.size, 0);
 });
 
+// --- content.js ---
+
+/** What the script tells about the icons of a page that is there already. */
+async function iconOf(links) {
+  const sent = [];
+  const window = {};
+  window.top = window;
+  const elements = links.map(({ sizes, ...link }) => ({
+    type: "", ...link, sizes: sizes && Object.assign(sizes.split(" "), { contains: (name) => sizes.split(" ").includes(name) }),
+  }));
+  const element = { id: "", classList: [], querySelectorAll: () => [] };
+  vm.runInNewContext(source("content.js"), {
+    window, URL, setTimeout, console,
+    location: { href: "https://news.example/today" },
+    MutationObserver: class { observe() {} },
+    document: { readyState: "complete", documentElement: element, querySelectorAll: () => elements },
+    browser: {
+      runtime: {
+        connectNative: () => ({ onMessage: { addListener() {} }, postMessage() {} }),
+        sendMessage: async (message) => { sent.push(message); },
+      },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return sent.find(({ type }) => type === "icon")?.icon;
+}
+
+test("the app hears of the icon that looks best on a tile", async () => {
+  const icon = (href, rel = "icon", sizes) => ({ href, rel, sizes });
+  assert.equal(await iconOf([]), "https://news.example/favicon.ico");
+  assert.equal(await iconOf([icon("https://x.test/16", "icon", "16x16"), icon("https://x.test/64", "icon", "64x64")]), "https://x.test/64");
+  assert.equal(await iconOf([icon("https://x.test/64", "icon", "64x64"), icon("https://x.test/a", "apple-touch-icon")]), "https://x.test/a");
+  assert.equal(await iconOf([icon("https://x.test/huge", "icon", "1024x1024"), icon("https://x.test/a", "apple-touch-icon")]), "https://x.test/a");
+  // Data in the page itself is no address that the app could load.
+  assert.equal(await iconOf([icon("data:image/png,x")]), "https://news.example/favicon.ico");
+});
+
 // --- youtube/ads.js ---
 
 function youtube() {

@@ -158,7 +158,7 @@ class SettingsTest : FeatureTest() {
         app.screenshot("start-page")
         app.tap("Harbor")
         app.seeInPage("My own home")
-        app.tap(By.desc("Home page"))
+        app.menu("Home page")
         app.see("Harbor").longClick()
         app.tap("Remove")
         app.seeNoMore(By.text("Harbor"))
@@ -169,7 +169,7 @@ class SettingsTest : FeatureTest() {
         app.fill(site.url("/home"))
         app.tap("Save")
         leaveSettings()
-        app.tap(By.desc("Home page"))
+        app.menu("Home page")
         app.seeInPage("My own home")
         // New tabs still offer everything that the start page has.
         app.menu("New tab")

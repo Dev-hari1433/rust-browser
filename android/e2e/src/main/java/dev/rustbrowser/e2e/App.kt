@@ -173,6 +173,13 @@ class App {
         Int.MAX_VALUE
     }
 
+    /** Pulls the page down, which also brings the bars back. */
+    fun swipeDown() {
+        val middle = device.displayWidth / 2
+        device.swipe(middle, device.displayHeight * 35 / 100, middle, device.displayHeight * 7 / 10, 25)
+        SystemClock.sleep(500)
+    }
+
     fun swipeUp() {
         val middle = device.displayWidth / 2
         device.swipe(middle, device.displayHeight * 7 / 10, middle, device.displayHeight * 35 / 100, 25)
@@ -189,6 +196,17 @@ class App {
         tap(By.desc("Menu"))
         see("New private tab")
         tapInList(item)
+    }
+
+    /** Opens what the shield in the address bar is for, and turns its large switch. */
+    fun turnShield() {
+        openShields()
+        tap(By.desc("Block ads and trackers on this site"))
+    }
+
+    fun openShields() {
+        tap(By.res("shield-indicator"))
+        see(By.desc("Block ads and trackers on this site"))
     }
 
     fun openSettings() {
@@ -273,18 +291,21 @@ class App {
     }
 
     /** Answers Android's own question, if this version asks one. */
-    fun allowInAndroid(timeout: Long = 8_000) {
-        val allow = By.res(Pattern.compile(".*:id/permission_allow.*button"))
-        if (find(allow, timeout) == null) return
+    fun allowInAndroid(timeout: Long = 8_000) = answerAndroid(ALLOW, timeout)
+
+    fun refuseInAndroid(timeout: Long = 8_000) = answerAndroid(REFUSE, timeout)
+
+    private fun answerAndroid(answer: BySelector, timeout: Long) {
+        if (find(answer, timeout) == null) return
         // It ignores touches while it opens.
         waitUntil("Android has its answer") {
             SystemClock.sleep(1_000)
             try {
-                find(allow, 0)?.click()
+                find(answer, 0)?.click()
             } catch (error: StaleObjectException) {
                 Log.i(TAG, "The question just went away")
             }
-            find(allow, 1_000) == null
+            find(answer, 1_000) == null
         }
     }
 
@@ -325,6 +346,11 @@ class App {
             "u/pid:$uid/" in line && "state:started" in line
         }
     }
+
+    /** Whether Android would show and use the controls of what the app plays. */
+    fun mediaState(): String? = shell("dumpsys media_session").lineSequence()
+        .dropWhile { "package=$APP" !in it }.take(20)
+        .firstNotNullOfOrNull { Regex("state=PlaybackState \\{state=(\\w+)").find(it)?.groupValues?.get(1) }
 
     fun tap(text: String) = tap(By.text(text))
 
@@ -606,6 +632,9 @@ class App {
     }
 
     companion object {
+        private val ALLOW = By.res(Pattern.compile(".*:id/permission_allow.*button"))
+        private val REFUSE = By.res(Pattern.compile(".*:id/permission_deny.*button"))
+
         private const val PATIENCE = 75_000L
 
         private val LOG_TAGS = listOf("Gecko", "RustBrowser", "AndroidRuntime", "JavaScript")

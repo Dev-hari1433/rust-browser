@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
 import java.util.regex.Pattern
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,15 +35,77 @@ class PrivacyTest : FeatureTest() {
         app.tap(By.descStartsWith("About this site"))
         app.see(By.textContains("The connection is not encrypted"))
         app.screenshot("site-info")
-        app.tap("Block ads and trackers on this site")
+        app.tap("Shields")
+        app.see("Shields are up")
+        app.see("2 trackers and ads blocked on this site")
+        // Who it was, by name.
+        app.tap("Blocked items")
+        app.see("ad.doubleclick.net")
+        app.see("www.google-analytics.com")
+        app.screenshot("shields")
+        app.tap(By.desc("Block ads and trackers on this site"))
         // The page loads again, and now the script comes from the internet.
         site.waitForWords("loaded https://www.google-analytics.com/analytics.js")
+        app.see("Shields are down")
+        app.screenshot("shields-down")
         app.back()
         app.see(By.desc("Ads and trackers are allowed on this site"))
         site.forget()
-        app.tap(By.descStartsWith("About this site"))
-        app.tap("Block ads and trackers on this site")
+        app.turnShield()
         site.waitForWords("failed https://www.google-analytics.com/analytics.js")
+    }
+
+    /** What is chosen in the panel counts for this site, also after a restart. */
+    @Test
+    fun aSiteKeepsItsOwnShields() {
+        site.page(
+            "/scripts", "Scripts", "#fff",
+            "<h1>Scripts</h1><noscript>It rests</noscript><script>say('a script ran')</script>",
+        )
+        open("/scripts", "Scripts")
+        site.waitForWords("a script ran")
+        site.forget()
+        app.openShields()
+        app.tapInList("Block scripts")
+        app.waitUntil("the page loads again") { site.hits("/scripts") == 1 }
+        app.back()
+        app.seeInPage("It rests")
+        assertFalse(site.heard("a script ran"))
+        SystemClock.sleep(3_000)
+
+        app.start()
+        site.forget()
+        app.type(site.url("/scripts"))
+        app.seeInPage("It rests")
+        assertFalse(site.heard("a script ran"))
+        app.openShields()
+        app.tapInList("Block scripts")
+        site.waitForWords("a script ran")
+    }
+
+    /** The numbers on the start page are what was really blocked, and they stay. */
+    @Test
+    fun theStartPageCountsWhatWasBlocked() {
+        fun counted(): List<String> {
+            // The counters run up to their value.
+            app.see(By.res("shield-card"))
+            SystemClock.sleep(1_500)
+            return app.see(By.res("shield-card")).findObjects(By.pkg(APP)).mapNotNull { it.text }
+        }
+        app.see(By.res("start-page"))
+        assertTrue("${counted()}", "0" in counted())
+        onAds()
+        open("/ads", "Ads")
+        app.see(By.desc("2 requests blocked on this page"))
+        app.menu("Home page")
+        app.see(By.res("start-page"))
+        app.waitUntil("both are counted") { "2" in counted() }
+        app.screenshot("start-page-counts")
+        // Written a little later.
+        SystemClock.sleep(3_000)
+        app.start()
+        app.menu("Home page")
+        app.waitUntil("they are still counted") { "2" in counted() }
     }
 
     @Test

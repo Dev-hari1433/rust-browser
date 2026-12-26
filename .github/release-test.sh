@@ -63,6 +63,8 @@ for class in $CLASSES; do
     tail -n 60 "results/logcat-$class.txt" | cut -c1-200
     grep -m1 -B60 -E 'DeadSystemException|FATAL EXCEPTION IN SYSTEM|WATCHDOG KILLING' "results/logcat-$class.txt" | cut -c1-220 || true
   fi
+  # Skipped is not passed. `-r` would tell, but nobody could read the rest of the report.
+  grep -o 'NOT PROVEN: .*' "results/logcat-$class.txt" | sort -u | while read -r line; do echo "::warning::$class: $line"; done || true
   echo "=== What $class saw"
   grep ' E2E ' "results/logcat-$class.txt" | cut -c1-700 || true
   echo "=== Faults during $class"

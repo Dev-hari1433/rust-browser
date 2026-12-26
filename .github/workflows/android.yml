@@ -10,7 +10,7 @@ on:
   workflow_call:
     inputs:
       sign:
-        description: Sign with the key in the repository's secrets, and build a bundle for Google Play
+        description: Sign with the key in the repository's secrets
         type: boolean
       apis:
         description: Only these Android API levels, as a JSON list
@@ -21,7 +21,7 @@ on:
         description: Print the emulator's screenshots into its log, as base64
         type: boolean
       tests:
-        description: Only these release test classes, such as "TabsTest FaultsTest"
+        description: Only these release tests, such as "TabsTest LibraryTest#downloads"
         type: string
       apis:
         description: Only these Android API levels, as a JSON list
@@ -35,7 +35,8 @@ on:
         type: string
 
 concurrency:
-  group: android-${{ github.ref }}
+  # Tests of an older APK may run beside those of the new one.
+  group: android-${{ github.ref }}-${{ inputs.apk_run }}
   cancel-in-progress: true
 
 permissions:
@@ -57,6 +58,16 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Test the extension's scripts
+        run: node --test android/extension-tests/*.mjs
+      - name: Look for secrets
+        run: |
+          # Keys belong into the repository's secrets, see RELEASE.md.
+          if git ls-files | grep -iE '\.(keystore|jks|p12|pfx|pem|key)$|(^|/)\.env' ||
+             git grep -nIE -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' -e 'gh[pousr]_[A-Za-z0-9]{36}'; then
+            echo "::error::This looks like a secret"
+            exit 1
+          fi
 
   apk:
     name: Release APK
@@ -117,26 +128,24 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ inputs.sign && secrets.RELEASE_STORE_PASSWORD || '' }}
           RELEASE_KEY_ALIAS: ${{ inputs.sign && secrets.RELEASE_KEY_ALIAS || '' }}
           RELEASE_KEY_PASSWORD: ${{ inputs.sign && secrets.RELEASE_KEY_PASSWORD || '' }}
-          SIGN: ${{ inputs.sign }}
         run: |
           mkdir -p "$RUNNER_TEMP/apk"
           for abi in x86_64 arm64-v8a; do
             ./gradlew --no-daemon -Pabi=$abi -Pcommit=${GITHUB_SHA::7} :app:assembleRelease
             cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/apk/rust-browser-$abi.apk"
           done
-          if [ "$SIGN" = true ]; then
-            ./gradlew --no-daemon -Pabi=arm64-v8a -Pcommit=${GITHUB_SHA::7} :app:bundleRelease
-            cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/apk/rust-browser.aab"
-          fi
+          ./gradlew --no-daemon -Pabi=arm64-v8a -Pcommit=${GITHUB_SHA::7} :app:bundleRelease
+          cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/apk/rust-browser.aab"
           cp e2e/build/outputs/apk/debug/e2e-debug.apk "$RUNNER_TEMP/apk/e2e.apk"
       - name: Check it
         if: ${{ !inputs.apk_run }}
         run: |
           apk=$RUNNER_TEMP/apk/rust-browser-arm64-v8a.apk
           bash .github/check-alignment.sh "$apk"
+          bash .github/check-alignment.sh "$RUNNER_TEMP/apk/rust-browser.aab"
           # The names that native code and reflection look for must have survived R8.
           mapping=android/app/build/outputs/mapping/release/mapping.txt
-          for name in dev.rustbrowser.ffi.UniffiLib com.sun.jna.Native org.mozilla.geckoview.GeckoSession org.mozilla.gecko.GeckoThread; do
+          for name in dev.rustbrowser.ffi.UniffiLib com.sun.jna.Native dev.rustbrowser.ffi.UniffiCallbackInterfaceEnginePortMethod0 org.mozilla.geckoview.GeckoSession org.mozilla.geckoview.GeckoInputStream org.mozilla.gecko.GeckoThread; do
             grep -q "^$name -> $name:" "$mapping" || { echo "::error::R8 renamed or removed $name"; exit 1; }
           done
           # And R8 must really have run.
@@ -185,7 +194,7 @@ jobs:
         # Not swiftshader_indirect: it is deprecated, and it hangs on YouTube.
         gpu: ${{ fromJSON(inputs.gpus || '["swangle_indirect"]') }}
         # Side by side, so that nobody waits two hours for the results.
-        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["PagesTest TabsTest PrivacyTest", "PromptsTest LibraryTest SettingsTest MicrophoneTest", "FaultsTest LiveSitesTest YouTubeTest"]') }}
+        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["PagesTest TabsTest PrivacyTest", "PromptsTest LibraryTest MicrophoneTest", "SettingsTest VideoTest", "FaultsTest LiveSitesTest YouTubeTest"]') }}
     steps:
       # Now and then one of GitHub's machines has no way out for some minutes.
       - uses: actions/checkout@v6
