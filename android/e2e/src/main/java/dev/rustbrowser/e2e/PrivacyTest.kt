@@ -21,8 +21,13 @@ class PrivacyTest : FeatureTest() {
            const wanted = { ad: 'https://ad.doubleclick.net/ad.js', tracker: 'https://www.google-analytics.com/analytics.js' };
            for (const [name, url] of Object.entries(wanted)) {
              const script = document.createElement('script');
-             script.onload = () => say('loaded ' + name); script.onerror = () => say('failed ' + name);
+             script.onload = () => say((name == 'tracker' && isStandIn() ? 'replaced ' : 'loaded ') + name); script.onerror = () => say('failed ' + name);
              script.src = url; document.head.append(script);
+           }
+           // The lists have the app answer in place of this tracker, because pages wait for it.
+           // The real one remembers what it is told.
+           function isStandIn() {
+             return ga.create('UA-1-1', 'none').get('trackingId') !== 'UA-1-1';
            }</script>""",
     )
 
@@ -31,7 +36,7 @@ class PrivacyTest : FeatureTest() {
         onAds()
         open("/ads", "Ads")
         site.waitForWords("failed ad")
-        site.waitForWords("failed tracker")
+        site.waitForWords("replaced tracker")
         app.see(By.desc("2 requests blocked on this page"))
         site.forget()
         app.tap(By.descStartsWith("About this site"))
@@ -54,7 +59,7 @@ class PrivacyTest : FeatureTest() {
         app.see(By.desc("Ads and trackers are allowed on this site"))
         site.forget()
         app.turnShield()
-        site.waitForWords("failed tracker")
+        site.waitForWords("replaced tracker")
     }
 
     /** What is chosen in the panel counts for this site, also after a restart. */
@@ -132,7 +137,7 @@ class PrivacyTest : FeatureTest() {
         app.back()
         onAds()
         open("/ads", "Ads")
-        site.waitForWords("failed tracker")
+        site.waitForWords("replaced tracker")
     }
 
     @Test

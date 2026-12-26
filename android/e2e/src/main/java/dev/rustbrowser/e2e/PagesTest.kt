@@ -138,11 +138,11 @@ class PagesTest : FeatureTest() {
         site.page(
             "/trap", "Trap", "#fff",
             """<h1>Trap</h1><p id=text style='padding:30px;background:#eee'>Only a text</p>
-               <a class=big href='/next' onclick="fetch('/say?' + encodeURIComponent('link: ' + open('$elsewhere/ad')), { keepalive: true })">Next page</a>
-               <button onclick="say('window: ' + !!open('$elsewhere/sign-in'))">Sign in</button>
+               <a class=big href='/next' onclick="fetch('/say?' + encodeURIComponent('link: ' + window.open('$elsewhere/ad')), { keepalive: true })">Next page</a>
+               <button onclick="say('window: ' + !!window.open('$elsewhere/sign-in'))">Sign in</button>
                <p>Rust Browser self-check</p>
                <script>
-                 text.onclick = () => say('text: ' + open('$elsewhere/ad'));
+                 text.onclick = () => say('text: ' + window.open('$elsewhere/ad'));
                  say('scripts: ' + window.rustBrowserSelfCheck);
                  setTimeout(() => { location = 'market://details?id=com.example.game'; say('asked') }, 500);
                </script>""",
