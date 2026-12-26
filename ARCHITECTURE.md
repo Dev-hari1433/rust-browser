@@ -27,7 +27,8 @@ the block lists: allow, cancel, or another address, for HTTPS and cleaned links.
 styles and scripts into pages, and reports HTTP status, Gecko's names for errors and the console.
 
 A request waits 50 ms at most and then goes on as if there were no rules. The answer still counts
-when it comes later: what had to be stopped is cancelled before its data reaches the page. Whole
+when it comes later: the answer of the server waits up to a second for it, so what had to be stopped is cancelled before
+its data reaches the page. Whole
 pages wait longer, because their answer can be to use HTTPS instead. After five requests in a row
 without an answer, nothing is asked for 30 seconds, and the user is told.
 

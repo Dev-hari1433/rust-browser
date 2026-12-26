@@ -25,7 +25,7 @@ All four milestones and the stage after them are built. The gates are decided on
 
 ## Tested
 
-@N@ tests use the finished release APK from outside, on an emulator with Android 14. It is the
+67 tests use the finished release APK from outside, on an emulator with Android 14. It is the
 ARM64 file for phones itself, run by translation. Releases and new versions of the engine are
 also tested on Android 16. The results of every run are under
 [Actions](https://github.com/Dev-hari1433/rust-browser/actions/workflows/android.yml).
@@ -43,6 +43,8 @@ also tested on Android 16. The results of every run are under
   26 December 2026.
 - A single crash of the browser during a download, once on the Android 14 emulator. It did not come
   back in 54 more downloads, and its cause is unknown.
+- Two crashes in the memory of Gecko's JavaScript compiler, on one Android 14 emulator on
+  26 December 2026, not repeated since. The translation of ARM64 code is suspected.
 - Fast typing into pages with a hardware keyboard while suggestions are on: letters changed places
   twice on slow emulators. The keyboard on the screen takes another way into the page.
 - Signing with a real key, and Google Play. Without the key, APKs carry a debug key, and Android
