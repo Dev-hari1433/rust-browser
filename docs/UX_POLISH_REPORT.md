@@ -47,8 +47,16 @@ Measured by `SpeedTest` on the same kind of emulator, once with the APK of 0.6.0
 | Opening the tabs, half of the frames within | 300 ms (one run) | 150 and 300 ms |
 | Scrolling the settings, half of the frames within | 150 ms (one run) | 150 and 300 ms |
 
-GitHub gives every run another machine, and the same version differs from run to run by more than the
+Three later runs of this version had cold starts of 1,297, 1,307 and 1,862 ms. GitHub gives every run another machine, and the same version differs from run to run by more than the
 two versions do. **So these numbers show no loss, and prove no gain either.**
+
+Loading many parts of a page did get faster. Each of them asks the blocker, and that way is shorter now.
+A page with 200 parts, three times in each run:
+
+| | Before that change, one run | After it, three runs |
+|---|---|---|
+| All 200 parts | 2.5 to 3.8 s | 1.7 to 2.5 s |
+| One part, median | 37 to 101 ms | 15 to 31 ms |
 
 **Not proven: 5 % dropped frames at most.** GitHub's emulators draw without a graphics card, and there
 even 0.6.0 drops nearly every frame. The numbers only compare the two versions. Smoothness has to be judged on a phone.
@@ -63,6 +71,8 @@ even 0.6.0 drops nearly every frame. The numbers only compare the two versions. 
 | The keyboard could cover fields in a sheet | Sheets move above it |
 | Black theme: private tabs and the start page were not black | They are. A landscape shows there only if one was chosen |
 | With a real keyboard connected, Back did not leave the address field | Android's small keyboard bar took every step back. The app now hears of it first |
+| Right after the first start, a slow phone showed a page before the scripts against ads were ready | The page waited 0.3 seconds for them, and now up to 2, together with the check of its address |
+| Going back to a page let it ask to open another app | A tap now only counts for the page it was on |
 | Entries of the menu could only be hidden with the small switch | The whole row takes the tap |
 
 ## Checks
