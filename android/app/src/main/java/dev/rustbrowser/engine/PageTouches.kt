@@ -69,7 +69,8 @@ class PageTouches(private val slop: Float, private val edge: Float, private val 
     fun move(x: Float, y: Float) {
         if (kind == Kind.UNKNOWN && isKnown) kind = kindOf(x - startX, y - startY)
         when (kind) {
-            Kind.UNKNOWN -> return
+            // Nor is it made up for later, or the bars would jump.
+            Kind.UNKNOWN -> Unit
             Kind.SCROLL -> host.onScroll(y - lastY)
             Kind.PULL -> host.onPull((y - startY - slop).coerceAtLeast(0f))
             Kind.TURN_BACK -> host.onTurn(true, (x - startX - slop).coerceAtLeast(0f))

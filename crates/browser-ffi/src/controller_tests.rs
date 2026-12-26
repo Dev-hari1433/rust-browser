@@ -1072,6 +1072,132 @@ fn downloads_run_and_are_recorded() {
     assert!(fixture.note().contains("web"));
 }
 
+/// Whoever pauses and continues quickly must not see the end of the first connection as the
+/// failure of the second.
+#[test]
+fn late_news_of_an_earlier_attempt_change_nothing() {
+    // Takes connections and never answers.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    let fixture = Fixture::started();
+    fixture.send(Input::StartDownload(format!("http://{address}/slow.bin")));
+    // Changes that follow each other quickly arrive as one.
+    let wait_for = |state| loop {
+        let downloads = fixture.downloads.recv_timeout(TIMEOUT).unwrap();
+        if let Some(download) = downloads.first() {
+            if download.state == state {
+                return DownloadId(download.id as i64);
+            }
+            assert_ne!(download.state, DownloadState::Failed);
+        }
+    };
+    let id = wait_for(DownloadState::Running);
+    fixture.send(Input::PauseDownload(id));
+    wait_for(DownloadState::Paused);
+    fixture.send(Input::ResumeDownload(id));
+    wait_for(DownloadState::Running);
+    let ended = |attempt| Input::Download(id, attempt, Report::Ended(Err("cut off".into())));
+    fixture.send(ended(1));
+    // A failed download could not be paused.
+    fixture.send(Input::PauseDownload(id));
+    wait_for(DownloadState::Paused);
+    fixture.send(Input::ResumeDownload(id));
+    wait_for(DownloadState::Running);
+    fixture.send(ended(3));
+    wait_for(DownloadState::Failed);
+}
+
+/// Every order of taps has to lead to the whole file, and nothing may end the controller.
+#[test]
+fn many_downloads_survive_rapid_taps() {
+    use std::io::{Read, Write};
+    const SIZE: usize = 400_000;
+    let content: Vec<u8> = (0..SIZE).map(|at| (at * 31 + at / 1000) as u8).collect();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    let served = content.clone();
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let (mut stream, content) = (stream.unwrap(), served.clone());
+            std::thread::spawn(move || {
+                let mut head = [0; 4096];
+                let length = stream.read(&mut head).unwrap_or(0);
+                let head = String::from_utf8_lossy(&head[..length]).to_lowercase();
+                let start = head
+                    .split_once("range: bytes=")
+                    .and_then(|(_, rest)| rest.split('-').next()?.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let status = if start == 0 {
+                    "200 OK".to_owned()
+                } else {
+                    format!("206 Partial\r\nContent-Range: bytes {start}-{}/{SIZE}", SIZE - 1)
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nETag: \"1\"\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n",
+                    SIZE - start
+                );
+                for part in content[start..].chunks(20_000) {
+                    if stream.write_all(part).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+        }
+    });
+    let fixture = Fixture::started();
+    const FILES: i64 = 8;
+    for number in 0..FILES {
+        fixture.send(Input::StartDownload(format!("http://{address}/{number}.bin")));
+    }
+    // From several threads, as notifications, the list and the network act at the same time.
+    std::thread::scope(|scope| {
+        for thread in 0..4_i64 {
+            let inputs = fixture.inputs.clone();
+            scope.spawn(move || {
+                for round in 0..150_i64 {
+                    let id = DownloadId(1 + (round * 7 + thread) % FILES);
+                    let input = match (round + thread) % 5 {
+                        0 | 1 => Input::PauseDownload(id),
+                        // The last two are taken away in the middle.
+                        4 if id.0 > FILES - 2 && round > 100 => Input::RemoveDownload(id),
+                        _ => Input::ResumeDownload(id),
+                    };
+                    let _ = inputs.send(input);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+        }
+    });
+    for id in [FILES - 1, FILES] {
+        fixture.send(Input::RemoveDownload(DownloadId(id)));
+    }
+    for id in 1..=FILES - 2 {
+        fixture.send(Input::ResumeDownload(DownloadId(id)));
+    }
+    let done = loop {
+        let downloads = fixture.downloads.recv_timeout(TIMEOUT).unwrap();
+        assert!(
+            downloads.iter().all(|it| it.state != DownloadState::Failed),
+            "taps are no failure: {downloads:?}"
+        );
+        if downloads.len() == FILES as usize - 2
+            && downloads.iter().all(|it| it.state == DownloadState::Finished)
+        {
+            break downloads;
+        }
+    };
+    for download in done {
+        assert!(
+            std::fs::read(&download.path).unwrap() == content,
+            "{} differs",
+            download.file_name
+        );
+    }
+}
+
 #[test]
 fn answers_that_are_files_are_kept_by_the_engine() {
     let fixture = Fixture::at_home();
@@ -1083,7 +1209,7 @@ fn answers_that_are_files_are_kept_by_the_engine() {
         mime: Some("application/pdf".into()),
         total: Some(15),
         tag: Some("\"v1\"".into()),
-        body,
+        body: Some(body),
     };
     fixture.page(1, PageEvent::Started { url: "https://a.test/file".into() });
     fixture.engine(file(1, 7));
@@ -1107,6 +1233,29 @@ fn answers_that_are_files_are_kept_by_the_engine() {
     fixture.expect_commands(&["close tab-2", "activate tab-1", "save 8"]);
     fixture.engine(file(2, 9));
     fixture.expect_commands(&["DropBody"]);
+}
+
+/// The engine can have the head of an answer only.
+#[test]
+fn files_without_an_answer_are_asked_for_again() {
+    let fixture = Fixture::at_home();
+    fixture.open(1, "https://a.test/");
+    let file = |url: &str| EngineEvent::DownloadRequested {
+        tab: TabId(1),
+        url: Url::parse(url).unwrap(),
+        file_name: "report.pdf".into(),
+        mime: None,
+        total: None,
+        tag: None,
+        body: None,
+    };
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fixture.engine(file(&format!("http://{}/report.pdf", server.local_addr().unwrap())));
+    assert_eq!(fixture.note(), "Downloading report.pdf");
+    server.accept().unwrap();
+    // Nobody can be asked for what a page made itself, so the user hears of it.
+    fixture.engine(file("blob:https://a.test/1"));
+    assert!(fixture.note().contains("web"));
 }
 
 #[test]

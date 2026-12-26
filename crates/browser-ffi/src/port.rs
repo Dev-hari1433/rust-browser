@@ -240,7 +240,8 @@ pub enum EngineNews {
         mime: Option<String>,
         total: Option<u64>,
         tag: Option<String>,
-        body: u64,
+        /// `None` if the engine has only the head of the answer.
+        body: Option<u64>,
     },
     Received {
         body: u64,

@@ -115,7 +115,6 @@ class PageEvents(
     }
 
     override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-        val body = response.body ?: return
         fun header(name: String) = response.headers.entries.find { it.key.equals(name, ignoreCase = true) }?.value
         // The length is that of what was sent, which Gecko has unpacked already.
         val isPacked = header("Content-Encoding").let { it != null && it != "identity" }
@@ -127,7 +126,8 @@ class PageEvents(
                 mime = header("Content-Type")?.substringBefore(';')?.trim()?.ifEmpty { null },
                 total = header("Content-Length")?.toULongOrNull().takeUnless { isPacked },
                 tag = header("ETag"),
-                body = bodies.keep(body),
+                // Without one, Rust asks for the file itself.
+                body = response.body?.let(bodies::keep),
             ),
         )
     }

@@ -66,6 +66,9 @@ pub(crate) struct Downloads {
     /// Answers of the engine that wait to be written, or are being written.
     bodies: HashMap<DownloadId, Body>,
     created_at: HashMap<DownloadId, i64>,
+    /// Counts the starts of each download. What an earlier attempt still reports, such as that
+    /// its connection was closed, says nothing about the one that runs now.
+    attempts: HashMap<DownloadId, u64>,
 }
 
 impl Downloads {
@@ -90,6 +93,7 @@ impl Downloads {
             tasks: HashMap::new(),
             bodies: HashMap::new(),
             created_at: HashMap::new(),
+            attempts: HashMap::new(),
         };
         downloads.restore();
         downloads
@@ -117,6 +121,16 @@ impl Downloads {
 
     /// Returns the name of the file, for a message to the user.
     pub async fn add(&mut self, request: Request) -> Result<String, String> {
+        let body = request.body.as_ref().map(|body| body.id);
+        let added = self.try_add(request).await;
+        if let (Err(_), Some(body)) = (&added, body) {
+            // Otherwise its connection stays open for nobody.
+            let _ = self.engine.send(EngineCommand::DropBody(body));
+        }
+        added
+    }
+
+    async fn try_add(&mut self, request: Request) -> Result<String, String> {
         // What a page made itself has no other address, but the engine has the data.
         if request.body.is_none() && !matches!(request.url.scheme(), "http" | "https") {
             return Err("Only files from the web can be downloaded.".to_owned());
@@ -174,6 +188,7 @@ impl Downloads {
         let actions = self.manager.cancel(id).or_else(|_| self.manager.remove(id));
         self.referrers.remove(&id);
         self.created_at.remove(&id);
+        self.attempts.remove(&id);
         if let Err(error) = self.services.storage.delete_download(id.0) {
             tracing::error!(%error, "could not delete a download");
         }
@@ -195,7 +210,11 @@ impl Downloads {
         }
     }
 
-    pub async fn report(&mut self, id: DownloadId, report: Report) {
+    pub async fn report(&mut self, id: DownloadId, attempt: u64, report: Report) {
+        if self.attempts.get(&id) != Some(&attempt) {
+            tracing::debug!("ignored a report of an earlier attempt");
+            return;
+        }
         if matches!(report, Report::Ended(_)) {
             self.bodies.remove(&id);
         }
@@ -280,10 +299,12 @@ impl Downloads {
 
     fn start(&mut self, id: DownloadId) {
         let Some(download) = self.manager.get(id) else { return };
+        let attempt = self.attempts.get(&id).map_or(1, |last| last + 1);
+        self.attempts.insert(id, attempt);
         let inputs = self.inputs.clone();
         let report = move |report| {
             if let Some(inputs) = inputs.upgrade() {
-                let _ = inputs.send(Input::Download(id, report));
+                let _ = inputs.send(Input::Download(id, attempt, report));
             }
         };
         if let Some(body) = self.bodies.get(&id) {

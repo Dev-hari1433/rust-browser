@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -380,8 +381,12 @@ fun DownloadPermissions(engine: BrowserEngine) {
         engine.downloads.value.filter { it.state == DownloadState.FINISHED }.forEach(app.downloads::save)
     }
     val waiting = downloads.any { it.isActive || it.state == DownloadState.FINISHED }
+    var asked by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(waiting) {
-        if (!waiting) return@LaunchedEffect
+        // Once is enough: many small files would otherwise ask again for each of them, even
+        // while the first question is still open.
+        if (!waiting || asked) return@LaunchedEffect
+        asked = true
         if (!Downloads.canSave(context)) {
             launcher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else if (android.os.Build.VERSION.SDK_INT >= 33) {

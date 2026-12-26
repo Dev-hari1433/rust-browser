@@ -143,7 +143,8 @@ pub(crate) enum Input {
     ResumeDownload(DownloadId),
     RemoveDownload(DownloadId),
     DownloadSaved(DownloadId, String),
-    Download(DownloadId, Report),
+    /// With the number of the attempt that it is from.
+    Download(DownloadId, u64, Report),
     TrimMemory(MemoryPressure),
     Engine(EngineEvent),
 }
@@ -595,7 +596,9 @@ impl Running {
                     self.downloads.end_private_session().await;
                 }
             }
-            Input::Download(id, report) => self.downloads.report(id, report).await,
+            Input::Download(id, attempt, report) => {
+                self.downloads.report(id, attempt, report).await;
+            }
             Input::TrimMemory(pressure) => {
                 let tabs = self.session.for_pressure(pressure);
                 self.hibernate(tabs);
@@ -686,10 +689,14 @@ impl Running {
             },
             EngineEvent::DownloadRequested { tab: id, url, file_name, mime, total, tag, body } => {
                 let Some(tab) = self.tab(id) else {
-                    return self.send(EngineCommand::DropBody(body));
+                    if let Some(body) = body {
+                        self.send(EngineCommand::DropBody(body));
+                    }
+                    return;
                 };
                 let (page, private) = (tab.url().cloned(), tab.is_private());
-                let (file_name, body) = (Some(file_name), Some(Body { id: body, total, tag }));
+                let file_name = Some(file_name);
+                let body = body.map(|id| Body { id, total, tag });
                 self.page_event(id, PageEvent::Download);
                 self.download(Request { url, file_name, mime, page, private, body }).await;
             }

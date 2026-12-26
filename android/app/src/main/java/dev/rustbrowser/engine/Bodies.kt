@@ -27,14 +27,14 @@ class Bodies {
             onDone(
                 runCatching {
                     val input = streams[id] ?: throw IOException("The download is gone")
-                    input.use { copy(it, File(path), onProgress) }
+                    input.use { copy(id, it, File(path), onProgress) }
                 },
             )
             streams.remove(id)
         }
     }
 
-    private fun copy(input: InputStream, file: File, onProgress: (ULong) -> Unit): ULong {
+    private fun copy(id: ULong, input: InputStream, file: File, onProgress: (ULong) -> Unit): ULong {
         val part = ByteArray(1 shl 16)
         var size = 0L
         var reported = System.nanoTime()
@@ -42,6 +42,8 @@ class Bodies {
             while (true) {
                 val length = input.read(part)
                 if (length < 0) break
+                // Someone else may be writing into the file already, after a pause.
+                if (!streams.containsKey(id)) throw IOException("The download was stopped")
                 output.write(part, 0, length)
                 size += length
                 val now = System.nanoTime()

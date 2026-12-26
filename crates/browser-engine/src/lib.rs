@@ -288,8 +288,8 @@ pub enum EngineEvent {
         /// The `ETag` that the server gave the file.
         tag: Option<String>,
         /// For [`EngineCommand::SaveBody`]: the engine keeps the answer until it is told
-        /// what to do with it.
-        body: u64,
+        /// what to do with it. Without one, the file has to be asked for once more.
+        body: Option<u64>,
     },
     /// How much of an answer has been written so far.
     Received {
