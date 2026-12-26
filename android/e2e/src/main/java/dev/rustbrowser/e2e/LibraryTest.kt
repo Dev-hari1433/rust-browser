@@ -118,11 +118,13 @@ class LibraryTest : FeatureTest() {
         }
         site.page(
             "/many", "Many files", "#fff",
-            """<h1>Many files</h1><a id=link></a><button onclick="next(0)">Get them all</button><script>
+            """<h1>Many files</h1><button onclick="next(0)">Get them all</button><script>
                function next(number) {
                  if (number == $count) return say('all asked for');
-                 link.href = '/small.bin?number=' + number;
-                 link.click();
+                 // In a frame of its own, because another page to go to would replace the one before.
+                 const frame = document.createElement('iframe');
+                 frame.src = '/small.bin?number=' + number;
+                 document.body.append(frame);
                  // At every distance, to meet the moment in which the service ends.
                  setTimeout(next, 100 + number % 9 * 90, number + 1);
                }</script>""",
@@ -146,10 +148,11 @@ class LibraryTest : FeatureTest() {
     /** Someone who cannot decide, with several files at once, and without notifications. */
     @Test
     fun downloadsSurviveRapidTaps() {
-        val files = (1..5).associateWith { file -> ByteArray(1_500_000) { (it * file + it / 1000).toByte() } }
+        val files = (1..5).associateWith { file -> ByteArray(4_000_000) { (it * file + it / 1000).toByte() } }
+        // Slow, so that none of them is done before the tapping is.
         for ((number, content) in files) {
             val headers = listOf("Content-Disposition: attachment; filename=\"e2e-rapid-$number.bin\"", "ETag: \"$number\"")
-            site.on("/rapid-$number.bin") { Answer(content, "application/octet-stream", headers = headers, bytesPerSecond = 60_000) }
+            site.on("/rapid-$number.bin") { Answer(content, "application/octet-stream", headers = headers, bytesPerSecond = 40_000) }
         }
         site.page(
             "/rapid", "Several files", "#fff",
@@ -196,7 +199,7 @@ class LibraryTest : FeatureTest() {
         }
         val left = files.keys.filter { app.find(By.text("e2e-rapid-$it.bin"), 0) != null }
         assertEquals("three are left", 3, left.size)
-        app.waitUntil("they are whole", 150_000) {
+        app.waitUntil("they are whole", 300_000) {
             touch("Continue", 0)
             left.all { sha256Of("e2e-rapid-$it.bin") == sha256(files.getValue(it)) }
         }

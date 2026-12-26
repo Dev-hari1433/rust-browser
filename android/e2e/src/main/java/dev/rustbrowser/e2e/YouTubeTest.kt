@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -29,6 +30,7 @@ class YouTubeTest {
         val outcome = app.load("https://m.youtube.com", Regex("YouTube|Search"), "youtube.com")
         Log.i("E2E", "RESULT online youtube.com: $outcome")
         assertFalse(outcome.toString(), outcome is Outcome.Failed)
+        assumeTrue("NOT PROVEN: YouTube wants to see a person", outcome is Outcome.Loaded)
     }
 
     /** Plays a video and asks Android whether the app is making sound. */
@@ -106,5 +108,17 @@ class YouTubeTest {
         app.back()
         app.waitUntil("without the shield they are there", 75_000) { "fields: adPlacements,playerAds,adSlots,videoDetails" in app.pageTexts() }
         app.turnShield()
+    }
+
+    /** The proof that the first test can fail. */
+    @Test
+    fun d_nothingLoadsInAirplaneMode() {
+        app.setAirplaneMode(true)
+        try {
+            val outcome = app.load("https://m.youtube.com/?fresh=${System.nanoTime()}", Regex("YouTube|Search"), "youtube.com", "youtube-offline")
+            assertEquals(Outcome.Failed("LoadError Offline"), outcome)
+        } finally {
+            app.setAirplaneMode(false)
+        }
     }
 }

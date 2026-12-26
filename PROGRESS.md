@@ -3,7 +3,7 @@
 The plan and its gates are in [PRODUCTION_PLAN.md](PRODUCTION_PLAN.md). The first attempt, on
 Servo, is in the history of `main` and in pull request 3.
 
-All four milestones are built. The gates are decided on real phones only, and are still open.
+All four milestones and the stage after them are built. The gates are decided on real phones only, and are still open.
 
 ## Built
 
@@ -18,9 +18,14 @@ All four milestones are built. The gates are decided on real phones only, and ar
 - [x] **Milestone 4:** `about:net` and the other pages for testing, crash reports, signed releases
       from a tag, a monthly proposal of the new engine
 
+- [x] **Flagship stage:** new icon, start screen and interface with bars that make room; Shields per
+      site; three layers against ads, also on YouTube; media controls, videos in the background and
+      in a small window; the download fixes. See
+      [PRODUCTION_REVIEW_REPORT.md](PRODUCTION_REVIEW_REPORT.md)
+
 ## Tested
 
-57 tests use the finished release APK from outside, on an emulator with Android 14. It is the
+@N@ tests use the finished release APK from outside, on an emulator with Android 14. It is the
 ARM64 file for phones itself, run by translation. Releases and new versions of the engine are
 also tested on Android 16. The results of every run are under
 [Actions](https://github.com/Dev-hari1433/rust-browser/actions/workflows/android.yml).

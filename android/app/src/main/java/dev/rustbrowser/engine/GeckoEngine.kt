@@ -350,6 +350,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
      * Sites that get exact answers about this device although others do not. Only in memory, as
      * some may have been visited in a private tab.
      */
+    @OptIn(ExperimentalGeckoViewApi::class)
     private fun answerExactly(sites: List<String>) {
         exactSites = sites
         val rules = JSONArray(

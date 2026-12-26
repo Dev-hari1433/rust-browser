@@ -26,10 +26,32 @@ GeckoView leaves requests, cookies and changes to pages to extensions. The built
 the block lists: allow, cancel, or another address, for HTTPS and cleaned links. It also puts
 styles and scripts into pages, and reports HTTP status, Gecko's names for errors and the console.
 
-If there is no answer within 2 seconds, the request goes on as if there were no rules. The plan
-says 50 ms, but at the start of the app and on slow phones that would let ads through all the
-time; normal answers take a few milliseconds. After five requests in a row without an answer,
-nothing is asked for 30 seconds, and the user is told.
+A request waits 50 ms at most and then goes on as if there were no rules. The answer still counts
+when it comes later: what had to be stopped is cancelled before its data reaches the page. Whole
+pages wait longer, because their answer can be to use HTTPS instead. After five requests in a row
+without an answer, nothing is asked for 30 seconds, and the user is told.
+
+## Ads
+
+| Layer | Where | What |
+|---|---|---|
+| Network | `browser-net`, asked by `background.js` | Nine lists that come with the app and are updated. Standard spares what is needed by pages; Aggressive also blocks first-party ads and hides more |
+| Scripts | `extension/youtube/ads.js`, in YouTube's own world before its scripts | Takes the ads out of the answers that describe a video, passes what still gets through, removes the complaint about ad blockers |
+| Looks | Rules of the lists, `extension/youtube/*.css` | Hides empty places, and on request Shorts, promoted videos, members-only videos and Playables |
+
+YouTube sends ads and video in the same answers from the same servers, so its requests are never
+blocked for their address alone. What is chosen in the Shields panel is kept per site in
+`browser-storage`; the numbers are counted in Rust, those of private tabs only in memory. Data and
+time saved are estimates from the number of requests.
+
+## Bars, videos and touches
+
+- The page always has the full height and lies behind the bars. GeckoView is told how much of it they
+  cover (`setDynamicToolbarMaxHeight`, `setVerticalClipping`), so nothing is laid out while they
+  move. `PageTouches` asks GeckoView what a touch meant to the page before it scrolls the bars,
+  reloads or turns the page.
+- `PageMedia` follows what a page plays. `MediaControls` shows it to Android as a media session, and
+  `MediaService` keeps it alive in the background. `VideoWindow` makes the small window.
 
 ## Every load ends
 
@@ -63,6 +85,13 @@ by itself.
 
 Native crashes are read from Android at the next start, with their stack from Android 12 on
 (`tombstone.rs`).
+
+## Services
+
+Android ends the whole app for small mistakes with foreground services, so both services go
+through `ForegroundWork`, which says what the rules are. A service ends itself, and only with the
+number of the latest start. Each attempt of a download has a number, too: what an earlier one
+still reports is ignored.
 
 ## Error reports
 
