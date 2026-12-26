@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/banner.png" alt="Rust Browser for Android" width="100%">
+<img src="docs/images/banner.webp" alt="Rust Browser for Android" width="100%">
 
 <br><br>
 
@@ -44,9 +44,21 @@ Android 8 or newer and a 64-bit ARM phone, which nearly all current ones are.
 
 ## Screenshots
 
-@SHOTS@
+<table>
+<tr>
+<td align="center" width="33%"><img src="docs/images/start.webp" alt="Start page: Your sites and what was blocked" width="250"><br><b>Start page</b><br><sub>Your sites and what was blocked</sub></td>
+<td align="center" width="33%"><img src="docs/images/shields.webp" alt="Shields: See and choose what a site may do" width="250"><br><b>Shields</b><br><sub>See and choose what a site may do</sub></td>
+<td align="center" width="33%"><img src="docs/images/tabs.webp" alt="Tabs: Pictures of every page" width="250"><br><b>Tabs</b><br><sub>Pictures of every page</sub></td>
+</tr>
+<tr>
+<td align="center" width="33%"><img src="docs/images/reader.webp" alt="Reader mode: Only the article" width="250"><br><b>Reader mode</b><br><sub>Only the article</sub></td>
+<td align="center" width="33%"><img src="docs/images/menu.webp" alt="Menu: What you need most on top" width="250"><br><b>Menu</b><br><sub>What you need most on top</sub></td>
+<td align="center" width="33%"><img src="docs/images/settings.webp" alt="Settings: Make it yours" width="250"><br><b>Settings</b><br><sub>Make it yours</sub></td>
+</tr>
+</table>
 
-<sub>Taken from the release APK on an Android 14 emulator. Wikipedia's text is under CC BY-SA 4.0.</sub>
+<sub>Taken from the release APK on an Android 14 emulator. Text and photo in the reader are from Wikipedia's article
+<a href="https://en.wikipedia.org/wiki/Lighthouse">Lighthouse</a>, which names authors and licences.</sub>
 
 ## Features
 
