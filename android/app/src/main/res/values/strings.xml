@@ -640,4 +640,66 @@
     <string name="background_downloads">Downloads go on when you leave the app, and can be continued after a break.</string>
     <string name="crash_reports_summary">Read and share them</string>
     <string name="folder_missing">The chosen folder is not there. The file goes to Downloads.</string>
+
+    <!-- Groups of tabs -->
+    <string name="groups_count">Groups (%1$d)</string>
+    <plurals name="tabs_in_group">
+        <item quantity="one">%1$d tab</item>
+        <item quantity="other">%1$d tabs</item>
+    </plurals>
+    <string name="no_groups">No groups yet. Hold a tab to add it to a group, or drag it onto another tab.</string>
+    <string name="group_closed">Group closed</string>
+    <string name="close_group">Close group</string>
+    <string name="dissolve_group">Ungroup the tabs</string>
+    <string name="group_actions">More for this group</string>
+    <string name="group_name">Name of the group</string>
+    <string name="add_to_group">Add to group</string>
+    <string name="add_to_other_group">Move to another group</string>
+    <string name="remove_from_group">Remove from group</string>
+    <string name="new_group">New group</string>
+    <string name="create_group">Create group</string>
+    <string name="new_tab_in_group">New tab in this group</string>
+    <string name="open_group">Group: %1$s</string>
+    <string name="more_tabs">+%1$d</string>
+    <string name="color_blue">Blue</string>
+    <string name="color_orange">Orange</string>
+    <string name="color_green">Green</string>
+    <string name="color_pink">Pink</string>
+    <string name="color_yellow">Yellow</string>
+    <string name="color_teal">Teal</string>
+    <string name="color_violet">Violet</string>
+    <string name="color_red">Red</string>
+
+    <!-- Downloads -->
+    <string name="kind_all">All</string>
+    <string name="kind_video">Video</string>
+    <string name="kind_audio">Audio</string>
+    <string name="kind_images">Images</string>
+    <string name="kind_documents">Documents</string>
+    <string name="kind_pages">Pages</string>
+    <string name="kind_other">Other</string>
+    <string name="today">Today</string>
+    <string name="yesterday">Yesterday</string>
+    <string name="earlier">Earlier</string>
+    <string name="search_downloads">Search downloads</string>
+    <string name="no_such_downloads">No downloads like that</string>
+    <string name="downloads_take">Downloads: %1$s</string>
+    <string name="space_free">%1$s free</string>
+    <string name="open_folder">Open folder</string>
+    <string name="no_file_manager">There is no app that shows folders</string>
+    <string name="file_actions">More for this file</string>
+    <string name="file_gone">The file is no longer on this phone</string>
+    <string name="rename">Rename</string>
+    <string name="not_renamed">The file could not be renamed</string>
+    <string name="delete_download_question">Remove this download?</string>
+    <string name="delete_file_too">Delete the file from this phone, too</string>
+    <string name="not_deleted">The file could not be deleted</string>
+    <string name="with_state">%1$s, %2$s</string>
+    <string name="queued">waiting for its turn</string>
+    <string name="speed">%1$s/s</string>
+    <string name="time_left">%1$s left</string>
+    <string name="media_back">Back 10 seconds</string>
+    <string name="media_forward">Forward 10 seconds</string>
+    <string name="reset_shields">Clear blocked items and reset</string>
+    <string name="reset_shields_details">This site follows your general settings again and is loaded anew</string>
 </resources>

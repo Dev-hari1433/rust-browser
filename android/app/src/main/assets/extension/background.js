@@ -91,6 +91,10 @@ async function receive(message) {
     case "zoom":
       await zoom(message.tab, message.zoom);
       break;
+    case "skip":
+      // Also to the frames, where most videos are.
+      await browser.tabs.sendMessage(message.tab, { type: "skip", seconds: message.seconds }).catch(() => {});
+      break;
     case "console":
       consoleOn = message.on;
       await changeScripts();

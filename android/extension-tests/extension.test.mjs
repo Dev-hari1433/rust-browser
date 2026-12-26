@@ -189,6 +189,7 @@ async function iconOf(links) {
     document: { readyState: "complete", documentElement: element, querySelectorAll: (what) => what === "p" ? [] : elements },
     browser: {
       runtime: {
+        onMessage: { addListener() {} },
         connectNative: () => ({ onMessage: { addListener() {} }, postMessage() {} }),
         sendMessage: async (message) => { sent.push(message); },
       },
@@ -223,6 +224,7 @@ async function findsArticle(lengths, pathname = "/story", closest = null) {
     document: { readyState: "complete", documentElement: element, querySelectorAll: (what) => what === "p" ? paragraphs : [] },
     browser: {
       runtime: {
+        onMessage: { addListener() {} },
         connectNative: () => ({ onMessage: { addListener(listener) { hear = listener; } }, postMessage: (message) => sent.push(message) }),
         sendMessage: async () => {},
       },
@@ -239,6 +241,37 @@ test("the reader mode is offered for articles only", async () => {
   assert.equal(await findsArticle(Array(100).fill(60)), false, "many short texts are a list");
   assert.equal(await findsArticle([500, 600, 700, 800], "/"), false, "a first page only leads to articles");
   assert.equal(await findsArticle([500, 600, 700, 800], "/story", {}), false, "not in what surrounds the article");
+});
+
+test("skipping moves the video that fills the screen, and stays inside of it", async () => {
+  let listener;
+  const video = (at, duration, paused) => ({ readyState: 4, currentTime: at, duration, paused });
+  const [clip, film, live] = [video(5, 30, false), video(55, 60, true), video(500, Infinity, false)];
+  const element = { id: "", classList: [], querySelectorAll: () => [] };
+  const document = {
+    readyState: "loading", documentElement: element, addEventListener() {}, fullscreenElement: null,
+    querySelectorAll: () => [clip, film],
+  };
+  const window = {};
+  window.top = {};
+  vm.runInNewContext(source("content.js"), {
+    window, URL, setTimeout, console, document, location: { href: "https://news.example/" }, MutationObserver: class { observe() {} },
+    browser: { runtime: { onMessage: { addListener(added) { listener = added; } }, sendMessage: async () => {} } },
+  });
+  const skip = (seconds) => listener({ type: "skip", seconds });
+  skip(10);
+  assert.deepEqual([clip.currentTime, film.currentTime], [15, 55]);
+  document.fullscreenElement = { contains: (it) => it === film };
+  skip(10);
+  assert.equal(film.currentTime, 60);
+  skip(-10);
+  assert.equal(film.currentTime, 50);
+  document.fullscreenElement = null;
+  document.querySelectorAll = () => [live];
+  skip(-600);
+  assert.equal(live.currentTime, 0);
+  document.querySelectorAll = () => [];
+  skip(10);
 });
 
 // --- youtube/ads.js ---

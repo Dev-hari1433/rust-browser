@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -97,6 +98,7 @@ import dev.rustbrowser.ffi.InternalPage
 import dev.rustbrowser.ffi.Settings
 import dev.rustbrowser.ffi.TabInfo
 import dev.rustbrowser.ffi.ToolbarPosition
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -107,10 +109,15 @@ enum class Screen {
 }
 
 /** What opens over all of that. */
-private enum class Overlay { MENU, SITE_INFO, SHIELDS, CUSTOMIZE, PAGE_DETAILS, EDIT_BOOKMARK, CLEAR_DATA, SHRED_SITE, SCANNER }
+private enum class Overlay { MENU, SITE_INFO, SHIELDS, CUSTOMIZE, PAGE_DETAILS, EDIT_BOOKMARK, CLEAR_DATA, SHRED_SITE, SCANNER, GROUP, CHOOSE_GROUP }
 
 @Composable
-fun BrowserScreen(engine: BrowserEngine) {
+fun BrowserScreen(
+    engine: BrowserEngine,
+    /** Whether the app is only the small window of a video. */
+    smallWindow: StateFlow<Boolean>,
+) {
+    val small by smallWindow.collectOnMainThread()
     val state by engine.state.collectOnMainThread()
     val settings by engine.settings.collectOnMainThread()
     val failure by engine.failure.collectOnMainThread()
@@ -129,7 +136,7 @@ fun BrowserScreen(engine: BrowserEngine) {
     /** What is being typed into the address bar, if anything. */
     var draft by remember { mutableStateOf<Draft?>(null) }
     /** Which kind of tabs the tab switcher shows. */
-    var privateTabs by rememberSaveable { mutableStateOf(false) }
+    var tabKind by rememberSaveable { mutableStateOf(TabKind.NORMAL) }
     var finding by remember { mutableStateOf(false) }
     val tab = state.activeTab
     val screen = screens.lastOrNull()
@@ -153,7 +160,7 @@ fun BrowserScreen(engine: BrowserEngine) {
         FailureScreen(reason) { scope.launch { copyFailure(context, engine, reason) } }
         return
     }
-    val showsPrivate = tab?.private == true || (screen == Screen.TABS && privateTabs)
+    val showsPrivate = tab?.private == true || (screen == Screen.TABS && tabKind == TabKind.PRIVATE)
     HidePrivateTabs(showsPrivate && settings?.privateScreenshotsBlocked != false)
     val lock = rememberPrivateLock(engine, enabled = settings?.lockPrivateTabs == true, hasPrivateTabs = state.tabs.any { it.private })
 
@@ -187,7 +194,7 @@ fun BrowserScreen(engine: BrowserEngine) {
     BackHandler(enabled = finding, onBack = ::stopFinding)
     BackHandler(enabled = draft != null, onBack = ::stopEditing)
     BackHandler(enabled = fullScreen, onBack = engine::exitFullScreen)
-    FullScreen(engine, activity, fullScreen)
+    FullScreen(engine, activity, fullScreen, small)
 
     // They tell of the page as well.
     LaunchedEffect(lock.closed) { if (lock.closed) overlay = null }
@@ -220,7 +227,7 @@ fun BrowserScreen(engine: BrowserEngine) {
         onShields = { overlay = Overlay.SHIELDS },
         onTabs = {
             engine.send { updateThumbnail() }
-            privateTabs = tab?.private == true
+            tabKind = if (tab?.private == true) TabKind.PRIVATE else TabKind.NORMAL
             show(Screen.TABS)
         },
         onBookmarks = { show(Screen.BOOKMARKS) },
@@ -230,6 +237,10 @@ fun BrowserScreen(engine: BrowserEngine) {
         onMenu = { overlay = Overlay.MENU },
     )
     val siblings = remember(state.tabs, tab?.private) { state.tabs.filter { it.private == (tab?.private == true) } }
+    val group = remember(state.tabs, state.groups, tab?.id, settings?.tabGroups) {
+        val id = state.tabs.find { it.id == tab?.id }?.group
+        state.groups.find { it.id == id }?.takeIf { settings?.tabGroups != false }
+    }
     val addressRow = @Composable { wide: Boolean ->
         val typed = draft
         when {
@@ -256,7 +267,8 @@ fun BrowserScreen(engine: BrowserEngine) {
             Surface(if (screen == null && !(showsPrivate && lock.closed)) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
                 BarsAroundPage(
                     gestures,
-                    fullScreen = fullScreen,
+                    // There is no space for bars, even if the page has left the full screen.
+                    fullScreen = fullScreen || small,
                     atBottom = settings?.toolbarPosition == ToolbarPosition.BOTTOM,
                     canHide = settings?.hideToolbar != false,
                     // While typing, the keyboard takes the place of the buttons.
@@ -267,6 +279,9 @@ fun BrowserScreen(engine: BrowserEngine) {
                         if (tab?.home == true) StartBackground(tab, settings, wallpaper, dimmed = draft != null)
                     },
                     address = addressRow,
+                    strip = if (group == null || tab == null) null else ({
+                        GroupStrip(engine, tab.id, group, siblings.filter { it.group == group.id }) { overlay = Overlay.GROUP }
+                    }),
                     buttons = { ButtonBar(tab, siblings.size, engine, choices, actions) },
                     notice = {
                         val status = tab?.takeUnless { it.home || fullScreen }?.httpError
@@ -309,7 +324,7 @@ fun BrowserScreen(engine: BrowserEngine) {
                     }
                     // Between the bars, so that it never covers them, nor what is there to
                     // choose from while typing.
-                    if (screen == null && draft == null) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+                    if (screen == null && draft == null && !small) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
                 }
             }
         }
@@ -317,7 +332,14 @@ fun BrowserScreen(engine: BrowserEngine) {
         if (screen != null) BackHandler(onBack = back)
         if (screen != null) places.SaveableStateProvider(screen) {
             when (screen) {
-                Screen.TABS -> TabsScreen(engine, state, privateTabs, { privateTabs = it }, back)
+                Screen.TABS -> TabsScreen(
+                    engine, state, settings, tabKind,
+                    locked = showsPrivate && lock.closed,
+                    onKind = { tabKind = it },
+                    onClearData = { overlay = Overlay.CLEAR_DATA },
+                    onShow = ::show,
+                    onBack = back,
+                )
                 Screen.BOOKMARKS -> BookmarksScreen(engine, back, ::openAddress)
                 Screen.HISTORY -> HistoryScreen(engine, back, ::openAddress)
                 Screen.DOWNLOADS -> DownloadsScreen(engine, back)
@@ -338,7 +360,7 @@ fun BrowserScreen(engine: BrowserEngine) {
         if (showsPrivate && lock.closed) {
             // The page behind it neither shows nor says anything, and gets no touches.
             LockedTabs(lock) {
-                privateTabs = false
+                tabKind = TabKind.NORMAL
                 toPage()
                 val normal = state.tabs.lastOrNull { !it.private }
                 engine.send { if (normal != null) activateTab(normal.id) else newTab(false) }
@@ -350,6 +372,24 @@ fun BrowserScreen(engine: BrowserEngine) {
     }
 
     val close = { overlay = null }
+    /** The tab that is to go into another group. */
+    var groupedTab by remember { mutableStateOf<ULong?>(null) }
+    val groupActions = remember(engine) {
+        TileActions(
+            onOpen = {
+                engine.send { activateTab(it.id) }
+                overlay = null
+            },
+            onClose = { engine.send { closeTabById(it.id) } },
+            onOpenGroup = {},
+            onCloseGroup = { engine.send { closeGroup(it.id) } },
+            onChooseGroup = {
+                groupedTab = it.id
+                overlay = Overlay.CHOOSE_GROUP
+            },
+            onLeaveGroup = { engine.send { leaveGroup(it.id) } },
+        )
+    }
     when (overlay) {
         Overlay.MENU -> MenuSheet(
             engine, tab, settings, close,
@@ -374,6 +414,14 @@ fun BrowserScreen(engine: BrowserEngine) {
             ConfirmDialog(stringResource(R.string.shred_site_question, shortAddress(url)), R.string.shred, close) {
                 engine.send { clearSiteData() }
             }
+        }
+        Overlay.GROUP -> if (group != null) PrivateColors(tab?.private == true) {
+            CompositionLocalProvider(LocalPictures provides remember { Pictures(engine) }) {
+                GroupSheet(engine, state, group, groupActions, onNewTab = {}, onDismiss = close)
+            }
+        }
+        Overlay.CHOOSE_GROUP -> state.tabs.find { it.id == groupedTab }?.let { chosen ->
+            PrivateColors(chosen.private) { ChooseGroupSheet(engine, state, chosen, close) }
         }
         Overlay.SCANNER -> Scanner(engine, close) { code ->
             overlay = null
@@ -511,6 +559,8 @@ private fun BarsAroundPage(
     /** Between the page and the bars, and as large as the window. */
     background: @Composable () -> Unit,
     address: @Composable (wide: Boolean) -> Unit,
+    /** The other tabs of the group, if the page is in one. */
+    strip: (@Composable () -> Unit)?,
     buttons: @Composable () -> Unit,
     notice: @Composable () -> Unit,
     page: @Composable (Modifier, behind: Boolean) -> Unit,
@@ -533,9 +583,10 @@ private fun BarsAroundPage(
             bars.top = if (fullScreen) 0 else noticeHeight + if (atBottom) 0 else row
             // Typing an address leaves the page as it is, which comes back soon.
             val lower = if (!hasButtonBar || wide || fullScreen || keyboard && !typing) 0 else BUTTON_ROW.roundToPx()
-            bars.bottom = lower + if (atBottom) row else 0
+            val group = if (strip == null || fullScreen || keyboard && !typing) 0 else GROUP_ROW.roundToPx()
+            bars.bottom = lower + group + if (atBottom) row else 0
         }
-        return BarPlan(wide, hasButtons)
+        return BarPlan(wide, hasButtons, hasStrip = strip != null && !fullScreen && !typing && !keyboard)
     }
     // Before Android 10, a SurfaceView makes everything transparent that it is not kept from.
     BoxWithConstraints(free.clipToBounds()) {
@@ -545,13 +596,11 @@ private fun BarsAroundPage(
     }
     background()
     BoxWithConstraints(free) {
-        val (wide, hasButtons) = plan(maxWidth)
-        val lowerEdge = when {
-            fullScreen -> 0.dp
-            hasButtons -> with(density) { bars.bottom.toDp() }
-            atBottom -> ADDRESS_ROW
-            else -> 0.dp
-        }
+        val (wide, hasButtons, hasStrip) = plan(maxWidth)
+        var lowerEdge = 0.dp
+        if (hasButtons) lowerEdge += BUTTON_ROW
+        if (hasStrip) lowerEdge += GROUP_ROW
+        if (atBottom && !fullScreen) lowerEdge += ADDRESS_ROW
         Box(Modifier.fillMaxSize().padding(top = with(density) { bars.top.toDp() }, bottom = lowerEdge), content = content)
         if (fullScreen) return@BoxWithConstraints
         val home = tab?.home == true
@@ -567,13 +616,14 @@ private fun BarsAroundPage(
             Box(Modifier.onSizeChanged { noticeHeight = it.height }) { notice() }
         }
         Column(Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, bars.hiddenBottom) }) {
-            if (!atBottom && !hasButtons) return@Column
+            if (!atBottom && !hasButtons && !hasStrip) return@Column
             Box {
                 HorizontalDivider(color = line)
                 if (atBottom) LoadProgress(tab)
             }
             Bar(home) {
                 Column {
+                    if (hasStrip) strip?.invoke()
                     if (atBottom) address(wide)
                     if (hasButtons) buttons()
                 }
@@ -582,7 +632,7 @@ private fun BarsAroundPage(
     }
 }
 
-private data class BarPlan(val wide: Boolean, val hasButtons: Boolean)
+private data class BarPlan(val wide: Boolean, val hasButtons: Boolean, val hasStrip: Boolean)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -688,7 +738,7 @@ private class KeptSize {
 
 /** What changes around the app while a page, mostly a video, covers the screen. */
 @Composable
-private fun FullScreen(engine: BrowserEngine, activity: Activity?, on: Boolean) {
+private fun FullScreen(engine: BrowserEngine, activity: Activity?, on: Boolean, small: Boolean) {
     if (!on || activity == null) return
     DisposableEffect(activity) {
         val window = activity.window
@@ -705,8 +755,10 @@ private fun FullScreen(engine: BrowserEngine, activity: Activity?, on: Boolean) 
     val wanted by engine.orientation.collectOnMainThread()
     val playback by engine.playback.collectOnMainThread()
     val video = playback?.fullScreen
-    LaunchedEffect(activity, wanted, video) {
-        activity.requestedOrientation = VideoWindow.orientation(wanted, video)
+    LaunchedEffect(activity, wanted, video, small) {
+        // The small window has no way up. Asking for one there would turn the phone behind it,
+        // and a video that has not said its size yet would turn it twice.
+        if (!small) activity.requestedOrientation = VideoWindow.orientation(wanted, video)
     }
 }
 

@@ -130,6 +130,25 @@ if (isTop) {
   else addEventListener("load", report, { once: true });
 }
 
+// --- Skipping in a video ---
+
+/** The video that fills the screen, or else one that plays, or the longest of those that rest. */
+function currentVideo() {
+  const videos = [...document.querySelectorAll("video, audio")].filter((it) => it.readyState > 0);
+  const full = document.fullscreenElement;
+  const inFull = videos.filter((it) => full && (it === full || full.contains(it)));
+  const among = inFull.length ? inFull : videos;
+  return among.find((it) => !it.paused) ?? among.filter((it) => it.currentTime > 0).sort((a, b) => b.duration - a.duration)[0];
+}
+
+browser.runtime.onMessage.addListener((message) => {
+  if (message.type !== "skip") return;
+  const video = currentVideo();
+  if (!video) return;
+  const end = Number.isFinite(video.duration) ? video.duration : Infinity;
+  video.currentTime = Math.min(end, Math.max(0, video.currentTime + message.seconds));
+});
+
 // --- Offering the reader mode ---
 
 /** Whether most of the page is one long text, as in an article. */

@@ -25,5 +25,13 @@ const val SHIELDS = "shields"
 const val REPORT = "report"
 const val CHECK_FIELD = "check-field"
 const val SOURCE_FIELD = "source-field"
+const val GROUP_SHEET = "group-sheet"
+const val GROUP_NAME = "group-name"
+const val GROUP_STRIP = "group-strip"
+const val DOWNLOADS_SEARCH = "downloads-search"
 
 fun tabTag(index: Int) = "tab-$index"
+
+fun groupTag(index: Int) = "group-$index"
+
+fun groupTabTag(index: Int) = "group-tab-$index"

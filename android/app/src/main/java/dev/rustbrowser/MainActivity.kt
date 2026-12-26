@@ -43,6 +43,9 @@ class MainActivity : ComponentActivity() {
                 videoWindow.update(settings?.pictureInPicture != false, fullScreen, playback)
             }.collect()
         }
+        window.decorView.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            videoWindow.onLayout(right - left, bottom - top)
+        }
         // When recreated, the link was already opened the first time.
         if (savedInstanceState == null) receive(intent)
         setContent {
@@ -50,7 +53,7 @@ class MainActivity : ComponentActivity() {
             val theme = settings?.theme ?: Theme.DARK
             LaunchedEffect(settings?.theme) { settings?.theme?.let(::rememberForStart) }
             BrowserTheme(theme, dynamic = settings?.dynamicColors == true) {
-                CompositionLocalProvider(LocalFavicons provides engine.icons) { BrowserScreen(engine) }
+                CompositionLocalProvider(LocalFavicons provides engine.icons) { BrowserScreen(engine, videoWindow.small) }
             }
         }
     }
@@ -75,6 +78,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        videoWindow.onChanged(isInPictureInPictureMode)
         // Closing the window stops the video, while making it large again does not.
         if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             engine.control(MediaCommand.Do(MediaAction.PAUSE))

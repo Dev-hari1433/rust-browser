@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -70,14 +71,15 @@ import kotlinx.coroutines.launch
 /** A sheet that opens completely, so that everything in it is in reach at once. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun BottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, scrolls: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     ModalBottomSheet(
         onDismiss,
         Modifier.semantics { testTagsAsResourceId = true },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column(modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) { content() }
+        val scroll = if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier
+        Column(modifier.then(scroll).padding(bottom = 16.dp), content = content)
     }
 }
 

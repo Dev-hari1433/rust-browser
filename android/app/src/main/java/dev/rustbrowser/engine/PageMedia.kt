@@ -37,6 +37,9 @@ sealed interface MediaCommand {
 
     data class SeekTo(val seconds: Double) : MediaCommand
 
+    /** Forward, or back if it is less than zero. Works in every video, whatever the page offers. */
+    data class Skip(val seconds: Int) : MediaCommand
+
     /** Another app makes sound, and has said whether that is over soon. */
     data class Interrupted(val shortly: Boolean) : MediaCommand
 
@@ -66,6 +69,8 @@ class PageMedia(private val page: Page, private val onChange: (Page) -> Unit) : 
                 MediaAction.SEEK -> Unit
             }
             is MediaCommand.SeekTo -> session.seekTo(command.seconds, false)
+            // Only without the extension, which knows any video.
+            is MediaCommand.Skip -> if (command.seconds > 0) session.seekForward() else session.seekBackward()
             is MediaCommand.Interrupted -> session.notifySystemAudioFocusChange(
                 if (command.shortly) MediaSession.SYSTEM_AUDIO_FOCUS_TRANSIENT_LOSS else MediaSession.SYSTEM_AUDIO_FOCUS_PERMANENT_LOSS,
             )

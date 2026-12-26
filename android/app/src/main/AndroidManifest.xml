@@ -36,10 +36,11 @@
         android:theme="@style/Theme.RustBrowser"
         android:usesCleartextTraffic="true">
 
-        <!-- Handles configuration changes itself, so that rotating keeps the page. -->
+        <!-- Handles configuration changes itself, so that rotating keeps the page, and another theme or
+             size of the letters the small window of a video. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|colorMode|layoutDirection|locale"
             android:exported="true"
             android:launchMode="singleTask"
             android:supportsPictureInPicture="true"

@@ -83,6 +83,15 @@ class PrivacyTest : FeatureTest() {
         app.openShields()
         app.tapInList("Block scripts")
         site.waitForWords("a script ran")
+
+        // One tap forgets all of it.
+        site.forget()
+        app.tapInList("Block scripts")
+        app.waitUntil("the page loads without scripts") { site.hits("/scripts") == 1 }
+        SystemClock.sleep(1_000)
+        assertFalse(site.heard("a script ran"))
+        app.tapInList("Clear blocked items and reset")
+        site.waitForWords("a script ran")
     }
 
     /** The numbers on the start page are what was really blocked, and they stay. */

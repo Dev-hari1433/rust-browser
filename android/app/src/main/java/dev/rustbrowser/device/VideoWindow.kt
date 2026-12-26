@@ -2,37 +2,98 @@ package dev.rustbrowser.device
 
 import android.app.Activity
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Rect
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.util.Log
 import android.util.Rational
+import dev.rustbrowser.R
+import dev.rustbrowser.engine.MediaAction
 import dev.rustbrowser.engine.Playback
 import dev.rustbrowser.engine.VideoSize
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** The small window that a video in full screen moves into when the app is left. */
 class VideoWindow(private val activity: Activity) {
     private val isPossible = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-    private var video: VideoSize? = null
+    private val _small = MutableStateFlow(false)
+
+    /** Whether the app is that window right now. */
+    val small: StateFlow<Boolean> = _small.asStateFlow()
+
+    private data class Plan(val video: VideoSize, val playing: Boolean, val allowed: Boolean, val area: Rect?) {
+        /** A video that rests does not follow the user out of the app. */
+        val opens get() = playing && allowed
+    }
+
+    private var plan: Plan? = null
+    private var sent: Plan? = null
 
     /** Has to know in advance: with gestures, Android 12 and later open the window themselves. */
     fun update(allowed: Boolean, fullScreen: Boolean, playback: Playback?) {
-        val next = playback?.takeIf { allowed && fullScreen && it.playing }?.fullScreen
-        if (next == video) return
-        video = next
-        if (!isPossible || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        attempt { activity.setPictureInPictureParams(params(next).setAutoEnterEnabled(next != null).build()) }
+        val video = playback?.fullScreen?.takeIf { fullScreen }
+        plan = video?.let { Plan(it, playback.playing, allowed, plan?.area) }
+        send()
+    }
+
+    /** The window has another size, so the video is elsewhere in it. */
+    fun onLayout(width: Int, height: Int) {
+        val now = plan ?: return
+        if (_small.value || width <= 0 || height <= 0) return
+        val (left, top, right, bottom) = place(now.video, width, height)
+        plan = now.copy(area = Rect(left, top, right, bottom))
+        send()
+    }
+
+    fun onChanged(small: Boolean) {
+        _small.value = small
+    }
+
+    private fun send() {
+        val now = plan
+        if (now == sent || !isPossible) return
+        // Before Android 12, only the window itself needs to hear of changes.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !_small.value) return
+        sent = now
+        attempt { activity.setPictureInPictureParams(params(now)) }
     }
 
     /** The user presses the home button. */
     fun onLeaving() {
-        val video = video ?: return
+        val now = plan?.takeIf { it.opens } ?: return
         if (!isPossible || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || activity.isInPictureInPictureMode) return
-        attempt { activity.enterPictureInPictureMode(params(video).build()) }
+        attempt { activity.enterPictureInPictureMode(params(now)) }
     }
 
-    private fun params(video: VideoSize?) = PictureInPictureParams.Builder().apply {
-        if (video != null) setAspectRatio(shape(video))
+    private fun params(plan: Plan?): PictureInPictureParams = PictureInPictureParams.Builder().apply {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            setAutoEnterEnabled(plan?.opens == true)
+            // The picture grows and shrinks with the window, without a black moment.
+            setSeamlessResizeEnabled(true)
+        }
+        if (plan == null) return@apply
+        setAspectRatio(shape(plan.video))
+        setSourceRectHint(plan.area)
+        // Android adds a button to close it, and one to make it large again.
+        setActions(
+            listOf(
+                action(R.drawable.ic_back_10, R.string.media_back, MediaAction.BACK),
+                if (plan.playing) action(R.drawable.ic_pause, R.string.media_pause, MediaAction.PAUSE)
+                else action(R.drawable.ic_play, R.string.media_play, MediaAction.PLAY),
+                action(R.drawable.ic_forward_10, R.string.media_forward, MediaAction.FORWARD),
+            ),
+        )
+    }.build()
+
+    private fun action(icon: Int, label: Int, action: MediaAction): RemoteAction {
+        val name = activity.getString(label)
+        return RemoteAction(Icon.createWithResource(activity, icon), name, name, MediaControls.command(activity, action))
     }
 
     /** Refused for example while the screen is locked, or by the user's choice for this app. */
@@ -55,6 +116,14 @@ class VideoWindow(private val activity: Activity) {
                 ratio < 1 / WIDEST -> Rational(100, 239)
                 else -> Rational(video.width, video.height)
             }
+        }
+
+        /** Left, top, right and bottom of the video in the middle of a window. */
+        internal fun place(video: VideoSize, width: Int, height: Int): List<Int> {
+            val scale = minOf(width.toDouble() / video.width, height.toDouble() / video.height)
+            val left = ((width - video.width * scale) / 2).roundToInt()
+            val top = ((height - video.height * scale) / 2).roundToInt()
+            return listOf(left, top, width - left, height - top)
         }
 
         /** How to hold the phone for a page in full screen. */

@@ -245,6 +245,14 @@ class PageExtension(
         tell(JSONObject().put("type", "zoom").put("tab", tab).put("zoom", page.zoom.toDouble()))
     }
 
+    /** Moves the video of a page by this much. Returns whether the page could be asked. */
+    fun skip(page: Page, seconds: Int): Boolean {
+        val tab = page.extensionTab ?: return false
+        if (background == null) return false
+        tell(JSONObject().put("type", "skip").put("tab", tab).put("seconds", seconds))
+        return true
+    }
+
     /** Icons that the app no longer has are to be sent again. */
     fun forgetIcons() = tell(JSONObject().put("type", "forget"))
 

@@ -1,11 +1,14 @@
 package dev.rustbrowser.e2e
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.StaleObjectException
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.regex.Pattern
 import org.junit.Assert.assertEquals
@@ -102,6 +105,90 @@ class LibraryTest : FeatureTest() {
         val ranges = site.requests.filter { it.path == "/waves.bin" }.map { it.headers["range"] }
         Log.i("E2E", "RESULT download ranges: $ranges")
         assertTrue("it went on where it stopped: $ranges", ranges.any { it != null && it != "bytes=0-" })
+    }
+
+    /** Where a file goes, and what can be done with it afterwards. */
+    @Test
+    fun downloadsAreSortedFoundRenamedAndDeleted() {
+        val picture = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        val notes = "High water at noon".toByteArray()
+        fun attachment(name: String) = listOf("Content-Disposition: attachment; filename=\"$name\"")
+        site.on("/beach.png") { Answer(picture, "image/png", headers = attachment("e2e-beach.png")) }
+        site.on("/notes.pdf") { Answer(notes, "application/pdf", headers = attachment("e2e-notes.pdf")) }
+        site.page(
+            "/things", "Things", "#fff",
+            "<h1>Things</h1><a class=big href='/beach.png'>Get picture</a><a class=big href='/notes.pdf'>Get notes</a>",
+        )
+        val names = listOf("e2e-beach.png", "e2e-notes.pdf", "e2e-tide table.pdf", "e2e-high tide.pdf")
+        fun remains() = app.shell("ls /sdcard/Download").lines().filter { it in names }.sorted()
+        app.shell("rm -f /sdcard/Download/e2e-beach.png /sdcard/Download/e2e-notes.pdf")
+        open("/things", "Things")
+        app.tapInPage("Get picture")
+        app.allowInAndroid()
+        app.waitUntil("the picture is saved") { "e2e-beach.png" in remains() }
+
+        // Asked first, the user gives it another name.
+        app.openSettings()
+        app.setting("Ask where to save")
+        app.leaveSettings()
+        app.tapInPage("Get notes")
+        app.see("Folder")
+        app.screenshot("ask-where-to-save")
+        app.fill("e2e-tide table.pdf")
+        app.tap("Download")
+        app.waitUntil("the notes are saved") { "e2e-tide table.pdf" in remains() }
+
+        app.menu("Downloads")
+        app.see("Today")
+        app.see(By.textContains(" free"))
+        app.see("e2e-beach.png")
+        app.see("e2e-tide table.pdf")
+        SystemClock.sleep(1_000)
+        app.screenshot("downloads-sorted")
+        app.tap("Images")
+        app.seeNoMore(By.text("e2e-tide table.pdf"))
+        app.see("e2e-beach.png")
+        app.tap("Audio")
+        app.see("No downloads like that")
+        app.tap("All")
+        app.fill("tide")
+        app.device.pressBack()
+        app.seeNoMore(By.text("e2e-beach.png"))
+
+        app.tap(By.desc("More for this file"))
+        app.tap("Rename")
+        app.see(By.res("name-field"))
+        app.waitUntil("the name is typed") {
+            val field = app.device.findObject(By.res("name-field"))
+            field?.text = "e2e-high tide.pdf"
+            app.find(By.res("name-field").text("e2e-high tide.pdf"), 1_000) != null
+        }
+        // The title says the same.
+        app.device.findObjects(By.text("Rename")).maxBy { it.visibleCenter.y }.click()
+        app.see("e2e-high tide.pdf")
+        app.waitUntil("Android calls it that, too") { remains() == listOf("e2e-beach.png", "e2e-high tide.pdf") }
+
+        app.tap(By.desc("More for this file"))
+        app.tap("Delete")
+        app.see("Remove this download?")
+        app.tap("Delete the file from this phone, too")
+        app.tap("Delete")
+        app.see("No downloads like that")
+        app.waitUntil("the file is gone") { remains() == listOf("e2e-beach.png") }
+
+        // The other one only leaves the list.
+        app.tap(By.desc("Clear"))
+        app.see("e2e-beach.png")
+        app.tap(By.desc("More for this file"))
+        app.tap("Delete")
+        app.see("Remove this download?")
+        app.tap("Delete")
+        app.see("No downloads")
+        SystemClock.sleep(2_000)
+        assertEquals(listOf("e2e-beach.png"), remains())
+        app.shell("rm -f /sdcard/Download/e2e-beach.png")
     }
 
     /**

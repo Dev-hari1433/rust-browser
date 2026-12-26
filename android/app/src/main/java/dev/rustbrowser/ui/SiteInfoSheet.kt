@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -50,7 +52,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.rustbrowser.R
@@ -76,7 +77,7 @@ fun SiteInfoSheet(engine: BrowserEngine, tab: TabInfo, onDismiss: () -> Unit, on
         permissions = engine.ask(emptyList()) { sitePermissions() }.filter { it.host.removePrefix("www.") == host }
     }
     BottomSheet(onDismiss) {
-        SiteTitle(url, tab.title.orEmpty())
+        SiteTitle(tab, url)
         Text(stringResource(explanation(tab.security)), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         if (url.startsWith("https:")) {
             if (showCertificate) Certificate(engine, url) else SheetItem(stringResource(R.string.show_certificate)) {
@@ -98,14 +99,17 @@ fun SiteInfoSheet(engine: BrowserEngine, tab: TabInfo, onDismiss: () -> Unit, on
 }
 
 @Composable
-private fun SiteTitle(url: String, title: String) = Row(
+private fun SiteTitle(tab: TabInfo, url: String) = Row(
     Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
-    SiteIcon(url, title, 32.dp)
-    Text(
-        shortAddress(url), Modifier.padding(start = 12.dp), style = MaterialTheme.typography.titleLarge,
-        maxLines = 1, overflow = TextOverflow.Ellipsis,
-    )
+    SiteIcon(url, tab.title.orEmpty(), 32.dp)
+    val host = shortAddress(url)
+    // Who the site belongs to is never cut off: long names of hosts are made to hide it.
+    val isPart = host != tab.domain && tab.domain.isNotEmpty() && host.endsWith("." + tab.domain)
+    Column(Modifier.padding(start = 12.dp)) {
+        Text(if (isPart) tab.domain else host, style = MaterialTheme.typography.titleLarge)
+        if (isPart) Text(host, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 /** What is blocked on this site, and how much of it there was. */
@@ -116,7 +120,7 @@ fun ShieldsSheet(engine: BrowserEngine, tab: TabInfo, onDismiss: () -> Unit) {
     fun change(edit: ShieldChoices.() -> ShieldChoices) = engine.send { setShields(choices.edit()) }
 
     BottomSheet(onDismiss, Modifier.testTag(SHIELDS)) {
-        SiteTitle(url, tab.title.orEmpty())
+        SiteTitle(tab, url)
         MasterSwitch(choices.up, tab.blockedOnPage.toInt()) { up -> change { copy(up = up) } }
         if (choices.up) {
             BlockedItems(engine, tab)
@@ -131,6 +135,13 @@ fun ShieldsSheet(engine: BrowserEngine, tab: TabInfo, onDismiss: () -> Unit) {
             SwitchItem(stringResource(R.string.block_fingerprinting), choices.blockFingerprinting, { on -> change { copy(blockFingerprinting = on) } })
             SwitchItem(stringResource(R.string.block_annoyances), choices.blockNotices, { on -> change { copy(blockNotices = on) } })
         }
+        ListItem(
+            headlineContent = { Text(stringResource(R.string.reset_shields)) },
+            supportingContent = { Text(stringResource(R.string.reset_shields_details)) },
+            leadingContent = { Icon(Icons.Default.Refresh, null) },
+            modifier = Modifier.clickable(role = Role.Button) { engine.send { resetShields() } },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
         Text(
             stringResource(R.string.only_this_site), Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -330,6 +330,12 @@ impl DownloadManager {
         id: DownloadId,
         public_uri: String,
     ) -> Result<Vec<Action>, DownloadError> {
+        if self.find(id)?.state == DownloadState::Saved {
+            // It got another name or place.
+            self.find(id)?.public_uri = Some(public_uri);
+            self.changed(id);
+            return Ok(Vec::new());
+        }
         self.transition(id, "be saved", &[DownloadState::Finished], DownloadState::Saved)?;
         let download = self.find(id)?;
         download.public_uri = Some(public_uri);
@@ -543,6 +549,11 @@ mod tests {
         assert_eq!((download.state, download.received), (DownloadState::Saved, 10));
         assert_eq!((download.file_name.as_str(), download.total), ("file", Some(10)));
         assert_eq!(download.public_uri.as_deref(), Some("content://media/1"));
+        manager.rename(id, "other".into()).unwrap();
+        assert!(manager.saved(id, "content://media/2".into()).unwrap().is_empty());
+        let moved = manager.get(id).unwrap();
+        assert_eq!(moved.public_uri.as_deref(), Some("content://media/2"));
+        assert_eq!((moved.state, moved.file_name.as_str()), (DownloadState::Saved, "other"));
         assert!(manager.remove(id).unwrap().is_empty(), "the user's copy stays");
         assert!(manager.downloads().is_empty());
         assert_eq!(drain(&mut events).last(), Some(&BrowserEvent::DownloadRemoved(id)));

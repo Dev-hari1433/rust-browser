@@ -29,6 +29,7 @@ class VideoTest : FeatureTest() {
                  navigator.mediaSession.setActionHandler('nexttrack', () => say('next one'));
                  film.onplay = () => say('plays');
                  film.onpause = () => say('rests');
+                 film.onseeked = () => { if (film.paused) say('moved') };
                  // Shows that time goes on, whoever looks.
                  let seconds = 0;
                  film.ontimeupdate = () => {
@@ -113,6 +114,43 @@ class VideoTest : FeatureTest() {
         assertItGoesOn("it plays in the small window")
         SystemClock.sleep(1_500)
         app.screenshot("picture-in-picture")
+
+        // Another theme or size of the letters leaves it alone.
+        val pid = app.pid()
+        try {
+            app.shell("cmd uimode night no")
+            app.shell("settings put system font_scale 1.15")
+            SystemClock.sleep(3_000)
+            assertTrue("it is still small", isSmallWindow())
+            assertItGoesOn("it plays with another theme")
+        } finally {
+            app.shell("cmd uimode night yes")
+            app.shell("settings put system font_scale 1.0")
+        }
+        assertEquals(pid, app.pid())
+
+        // Its own buttons, which come with a touch and go again.
+        fun inWindow(name: String) = app.waitUntil("the window has \"$name\"") {
+            app.find(By.desc(name), 1_000)?.let {
+                runCatching { it.click() }.isSuccess
+            } ?: run {
+                app.find(By.pkg(APP), 1_000)?.let { runCatching { it.visibleCenter.let { at -> app.device.click(at.x, at.y) } } }
+                false
+            }
+        }
+        site.forget()
+        inWindow("Pause")
+        site.waitForWords("rests")
+        app.waitUntil("it is silent") { !app.isPlayingSound() }
+        app.screenshot("picture-in-picture-paused")
+        inWindow("Forward 10 seconds")
+        site.waitForWords("moved")
+        site.forget()
+        inWindow("Back 10 seconds")
+        site.waitForWords("moved")
+        inWindow("Play")
+        site.waitForWords("plays")
+        assertItGoesOn("it plays again in the small window")
         app.shell("am start -n $APP/.MainActivity")
         app.waitUntil("it is large again") { !isSmallWindow() }
         assertItGoesOn("it plays in the large window")

@@ -161,7 +161,9 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     }
 
     override fun control(command: MediaCommand) {
-        playing?.media?.carryOut(command)
+        val page = playing ?: return
+        if (command is MediaCommand.Skip && extension?.skip(page, command.seconds) == true) return
+        page.media.carryOut(command)
     }
 
     override fun onIntent(intent: Intent) = notifications.open(intent)

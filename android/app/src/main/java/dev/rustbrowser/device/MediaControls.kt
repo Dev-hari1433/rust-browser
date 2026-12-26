@@ -62,7 +62,13 @@ class MediaControls(
                 override fun onReceive(context: Context, intent: Intent) {
                     val action = MediaAction.entries.getOrNull(intent.getIntExtra(ACTION, -1))
                     // Also when headphones are pulled out: nobody wants the loudspeaker then.
-                    engine.control(MediaCommand.Do(action ?: MediaAction.PAUSE))
+                    engine.control(
+                        when (action) {
+                            MediaAction.FORWARD -> MediaCommand.Skip(SKIP)
+                            MediaAction.BACK -> MediaCommand.Skip(-SKIP)
+                            else -> MediaCommand.Do(action ?: MediaAction.PAUSE)
+                        },
+                    )
                 }
             },
             IntentFilter(COMMAND).apply { addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY) },
@@ -201,24 +207,25 @@ class MediaControls(
             .build()
     }
 
-    private fun button(icon: Int, label: Int, action: MediaAction): Notification.Action {
-        val command = Intent(COMMAND).setPackage(context.packageName).putExtra(ACTION, action.ordinal)
-        return Notification.Action.Builder(
-            Icon.createWithResource(context, icon),
-            context.getString(label),
-            PendingIntent.getBroadcast(
-                context, action.ordinal, command, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            ),
-        ).build()
-    }
+    private fun button(icon: Int, label: Int, action: MediaAction): Notification.Action =
+        Notification.Action.Builder(Icon.createWithResource(context, icon), context.getString(label), command(context, action)).build()
 
-    private companion object {
-        const val TAG = "RustBrowser"
-        const val CHANNEL = NotificationChannels.MEDIA
-        const val COMMAND = "dev.rustbrowser.MEDIA"
-        const val ACTION = "action"
+    companion object {
+        /** How far the buttons of the small window skip, in seconds. */
+        const val SKIP = 10
 
-        val ACTIONS = mapOf(
+        /** What a button outside of the app sends to have something done. */
+        fun command(context: Context, action: MediaAction): PendingIntent = PendingIntent.getBroadcast(
+            context, action.ordinal, Intent(COMMAND).setPackage(context.packageName).putExtra(ACTION, action.ordinal),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        private const val TAG = "RustBrowser"
+        private const val CHANNEL = NotificationChannels.MEDIA
+        private const val COMMAND = "dev.rustbrowser.MEDIA"
+        private const val ACTION = "action"
+
+        private val ACTIONS = mapOf(
             MediaAction.STOP to PlaybackState.ACTION_STOP,
             MediaAction.NEXT to PlaybackState.ACTION_SKIP_TO_NEXT,
             MediaAction.PREVIOUS to PlaybackState.ACTION_SKIP_TO_PREVIOUS,

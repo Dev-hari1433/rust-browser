@@ -17,4 +17,11 @@ class VideoWindowTest {
         val portrait = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         assertEquals(portrait, VideoWindow.orientation(portrait, wide))
     }
+
+    @Test
+    fun theSmallWindowGrowsOutOfTheVideo() {
+        val wide = VideoSize(1920, 1080)
+        assertEquals("black at the sides", listOf(210, 0, 2190, 1114), VideoWindow.place(wide, 2400, 1114).map { it })
+        assertEquals("black above and below", listOf(0, 896, 1080, 1504), VideoWindow.place(wide, 1080, 2400))
+    }
 }
