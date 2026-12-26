@@ -9,8 +9,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
 import dev.rustbrowser.BrowserApplication
 import dev.rustbrowser.MainActivity
 import dev.rustbrowser.R
@@ -28,6 +28,7 @@ class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
     private var updates: Job? = null
+    private var latestStart = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -36,18 +37,24 @@ class DownloadService : Service() {
         notifications.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.downloads), NotificationManager.IMPORTANCE_LOW),
         )
+        latestStart = startId
         val type =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
         // Has to happen at once, even if the download is already over.
-        ServiceCompat.startForeground(this, ID, notification(downloads.value.filter { it.isActive }), type)
+        if (!ForegroundWork.stay(this, ID, notification(downloads.value.filter { it.isActive }), type)) {
+            // The downloads go on while the app lives.
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         updates?.cancel()
         updates = scope.launch {
             downloads.collect { all ->
                 val active = all.filter { it.isActive }
                 if (active.isEmpty()) {
-                    stopSelf()
+                    // Not if another download has just asked for the service again.
+                    stopSelfResult(latestStart)
                 } else {
-                    notifications.notify(ID, notification(active))
+                    show(active)
                     // Android drops notifications that change more often than that.
                     delay(UPDATE_MS)
                 }
@@ -57,7 +64,24 @@ class DownloadService : Service() {
     }
 
     /** Android 15 allows six hours a day. */
-    override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
+    override fun onTimeout(startId: Int, fgsType: Int) = expire()
+
+    /** The few minutes that are left once those hours are used up. */
+    override fun onTimeout(startId: Int) = expire()
+
+    private fun expire() {
+        updates?.cancel()
+        stopSelfResult(latestStart)
+    }
+
+    private fun show(active: List<DownloadInfo>) {
+        try {
+            notifications.notify(ID, notification(active))
+        } catch (error: RuntimeException) {
+            // Some phones throw if there are too many of them. The download does not need it.
+            Log.w("RustBrowser", "The progress of downloads cannot be shown", error)
+        }
+    }
 
     override fun onDestroy() {
         scope.cancel()

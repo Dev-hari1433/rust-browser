@@ -3,7 +3,6 @@ package dev.rustbrowser.device
 import android.Manifest.permission.WRITE_EXTERNAL_STORAGE
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -12,7 +11,6 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.RequiresApi
-import androidx.core.content.ContextCompat
 import dev.rustbrowser.R
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.ffi.DownloadInfo
@@ -42,7 +40,7 @@ class Downloads(
             var active = false
             engine.downloads.collect { downloads ->
                 val nowActive = downloads.any { it.isActive }
-                if (nowActive && !active) startService()
+                if (nowActive && !active) ForegroundWork.begin(context, DownloadService::class.java)
                 active = nowActive
                 downloads.filter { it.state == DownloadState.FINISHED }.forEach(::save)
             }
@@ -58,8 +56,8 @@ class Downloads(
             } catch (error: IOException) {
                 Log.w(TAG, "Could not save a download", error)
                 null
-            } catch (error: IllegalStateException) {
-                // What MediaStore throws when it cannot find a free name.
+            } catch (error: RuntimeException) {
+                // MediaStore throws many kinds: without a free name, access or a card.
                 Log.w(TAG, "Could not save a download", error)
                 null
             }
@@ -70,15 +68,6 @@ class Downloads(
                 saving.remove(download.id)
                 engine.showMessage(context.getString(R.string.download_not_saved, download.fileName))
             }
-        }
-    }
-
-    private fun startService() {
-        try {
-            ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java))
-        } catch (error: IllegalStateException) {
-            // Not allowed in the background. The download goes on while the app lives.
-            Log.w(TAG, "Downloading without a notification", error)
         }
     }
 
@@ -103,11 +92,12 @@ class Downloads(
         try {
             val output = resolver.openOutputStream(uri) ?: throw IOException("No access to $uri")
             output.use { file.inputStream().use { input -> input.copyTo(it) } }
-        } catch (error: IOException) {
-            resolver.delete(uri, null, null)
+            resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+        } catch (error: Exception) {
+            // Otherwise half a file stays behind, which nobody sees or deletes.
+            runCatching { resolver.delete(uri, null, null) }
             throw error
         }
-        resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
         return uri
     }
 

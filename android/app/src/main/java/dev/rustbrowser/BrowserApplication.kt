@@ -6,6 +6,7 @@ import android.os.Process
 import android.os.SystemClock
 import dev.rustbrowser.device.Crashes
 import dev.rustbrowser.device.Downloads
+import dev.rustbrowser.device.MediaControls
 import dev.rustbrowser.device.NetworkMonitor
 import dev.rustbrowser.device.Uploads
 import dev.rustbrowser.engine.BrowserEngine
@@ -43,6 +44,8 @@ class BrowserApplication : Application() {
     val engine: BrowserEngine by browser
 
     val downloads by lazy { Downloads(this, engine, scope).apply { start() } }
+
+    val media by lazy { MediaControls(this, engine, scope).apply { start() } }
 
     private fun options() = BrowserOptions(
         dataDir = directory.path,

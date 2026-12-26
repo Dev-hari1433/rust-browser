@@ -1,8 +1,9 @@
 package dev.rustbrowser.ui
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.content.res.Resources
 import android.view.View
-import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -59,6 +60,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.rustbrowser.BrowserApplication
 import dev.rustbrowser.R
+import dev.rustbrowser.device.VideoWindow
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.engine.Engine
 import dev.rustbrowser.engine.Message
@@ -148,7 +150,7 @@ fun BrowserScreen(engine: BrowserEngine) {
     BackHandler(enabled = finding, onBack = ::stopFinding)
     BackHandler(enabled = draft != null, onBack = ::stopEditing)
     BackHandler(enabled = fullScreen, onBack = engine::exitFullScreen)
-    SystemBarsHidden(activity?.window, fullScreen)
+    FullScreen(engine, activity, fullScreen)
 
     val atBottom = settings?.toolbarPosition == ToolbarPosition.BOTTOM
     val toolbar = @Composable {
@@ -377,15 +379,28 @@ private class KeptSize {
     var size = IntSize.Zero
 }
 
-/** Hides Android's own bars while a video covers the screen. */
+/** What changes around the app while a page, mostly a video, covers the screen. */
 @Composable
-private fun SystemBarsHidden(window: Window?, hidden: Boolean) = DisposableEffect(window, hidden) {
-    val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-    if (hidden && controller != null) {
+private fun FullScreen(engine: BrowserEngine, activity: Activity?, on: Boolean) {
+    if (!on || activity == null) return
+    DisposableEffect(activity) {
+        val window = activity.window
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
     }
-    onDispose { if (hidden) controller?.show(WindowInsetsCompat.Type.systemBars()) }
+    val wanted by engine.orientation.collectOnMainThread()
+    val playback by engine.playback.collectOnMainThread()
+    val video = playback?.fullScreen
+    LaunchedEffect(activity, wanted, video) {
+        activity.requestedOrientation = VideoWindow.orientation(wanted, video)
+    }
 }
 
 /** Has Android ask for what a page needs, after the user allowed the page to have it. */

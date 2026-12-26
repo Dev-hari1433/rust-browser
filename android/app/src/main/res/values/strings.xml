@@ -375,4 +375,13 @@
     <string name="check_http">Get an answer</string>
     <string name="last_load">Last page</string>
     <string name="global_privacy_control_details">Sends the signal “Global Privacy Control” with every request</string>
+
+    <!-- What plays -->
+    <string name="media_channel">Media controls</string>
+    <string name="media_private">Playing in a private tab</string>
+    <string name="media_untitled">Playing in a tab</string>
+    <string name="media_play">Play</string>
+    <string name="media_pause">Pause</string>
+    <string name="media_next">Next</string>
+    <string name="media_previous">Previous</string>
 </resources>

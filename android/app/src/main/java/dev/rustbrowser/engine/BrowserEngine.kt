@@ -56,12 +56,21 @@ interface Engine : EnginePort {
     fun releaseView(view: View)
 
     fun exitFullScreen()
+
+    /** Does something with what plays. */
+    fun control(command: MediaCommand)
 }
 
 /** What the engine tells the app rather than Rust. */
 @MainThread
 interface EngineHost {
     fun onFullScreen(fullScreen: Boolean)
+
+    /** One of the constants of `ActivityInfo` that the page wants, or null for any. */
+    fun onOrientation(orientation: Int?)
+
+    /** Null once nothing plays. */
+    fun onPlayback(playback: Playback?)
 
     fun onAndroidPermissions(request: PermissionRequest)
 
@@ -97,7 +106,7 @@ class BrowserEngine(
     private val _state = MutableStateFlow(
         BrowserState(
             activeTab = null, tabs = emptyList(), canUndoClose = false,
-            blockedRequests = 0uL, blockedTotal = 0uL, savedBytes = 0uL, find = null,
+            blockedRequests = 0uL, blockedTotal = 0uL, savedBytes = 0uL, savedMillis = 0uL, find = null,
         ),
     )
     val state: StateFlow<BrowserState> = _state.asStateFlow()
@@ -124,6 +133,14 @@ class BrowserEngine(
     private val _fullScreen = MutableStateFlow(false)
     /** Whether a page, mostly a video, covers everything. */
     val fullScreen: StateFlow<Boolean> = _fullScreen.asStateFlow()
+
+    private val _orientation = MutableStateFlow<Int?>(null)
+    /** How the page in full screen wants the phone to be held, if it says so. */
+    val orientation: StateFlow<Int?> = _orientation.asStateFlow()
+
+    private val _playback = MutableStateFlow<Playback?>(null)
+    /** What pages play. */
+    val playback: StateFlow<Playback?> = _playback.asStateFlow()
 
     private val _messages = MutableSharedFlow<Message>(extraBufferCapacity = 8)
     /** Arrive on the main thread. */
@@ -163,6 +180,15 @@ class BrowserEngine(
     private val host = object : EngineHost {
         override fun onFullScreen(fullScreen: Boolean) {
             _fullScreen.value = fullScreen
+            if (!fullScreen) _orientation.value = null
+        }
+
+        override fun onOrientation(orientation: Int?) {
+            _orientation.value = orientation
+        }
+
+        override fun onPlayback(playback: Playback?) {
+            _playback.value = playback
         }
 
         override fun onAndroidPermissions(request: PermissionRequest) = _permissions.update { it + request }
@@ -269,8 +295,11 @@ class BrowserEngine(
     fun exitFullScreen() {
         if (!_fullScreen.value) return
         _fullScreen.value = false
+        _orientation.value = null
         onEngine { exitFullScreen() }
     }
+
+    fun control(command: MediaCommand) = onEngine { control(command) }
 
     fun createView(context: Context, engine: Engine): View = engine.createView(context)
 

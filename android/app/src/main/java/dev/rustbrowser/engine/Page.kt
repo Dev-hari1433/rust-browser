@@ -30,6 +30,12 @@ class Page(val tab: ULong, val private: Boolean, val session: GeckoSession) {
     /** A document that the app wrote for this tab. */
     var document: File? = null
 
+    /** What it plays. Set right after the page was made. */
+    lateinit var media: PageMedia
+
+    /** Whether it goes on playing although the app is not on screen. */
+    var playsUnseen = false
+
     /** What the page may do until it is left. Rust remembers the user's choice, not Gecko. */
     val granted = mutableListOf<ContentPermission>()
 
@@ -37,5 +43,7 @@ class Page(val tab: ULong, val private: Boolean, val session: GeckoSession) {
     fun forgetConnection() {
         extensionTab = null
         port = null
+        playsUnseen = false
+        media.forget()
     }
 }

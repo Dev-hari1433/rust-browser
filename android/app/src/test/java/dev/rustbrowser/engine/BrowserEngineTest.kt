@@ -38,6 +38,9 @@ class BrowserEngineTest {
         override fun execute(call: EngineCall) = Unit
         override fun createView(context: Context): View = throw UnsupportedOperationException()
         override fun releaseView(view: View) = Unit
+        override fun control(command: MediaCommand) {
+            calls += command.toString()
+        }
         override fun exitFullScreen() {
             fault?.let { throw it }
             calls += "exit full screen"
@@ -188,7 +191,10 @@ class BrowserEngineTest {
     private companion object {
         val SETTINGS = dev.rustbrowser.ffi.Settings(
             homepage = "about:home", searchName = "", searchTemplate = "", searchSuggestions = false, httpsOnly = true,
-            globalPrivacyControl = true, blockAds = true, blockAnnoyances = false, stripTracking = true,
+            globalPrivacyControl = true, blockAds = true, blockAnnoyances = false, aggressiveBlocking = false,
+            blockFingerprinting = true, dynamicColors = false, hideToolbar = true,
+            quickAction = dev.rustbrowser.ffi.QuickAction.SEARCH, showStatistics = true, backgroundPlayback = true,
+            hideShorts = false, hidePromoted = true, hideMembersOnly = false, stripTracking = true,
             restoreSession = true, saveHistory = true, dohMode = dev.rustbrowser.ffi.DohMode.OFF, dohEndpoint = "",
             toolbarPosition = dev.rustbrowser.ffi.ToolbarPosition.TOP, theme = dev.rustbrowser.ffi.Theme.SYSTEM,
             forceDark = false, maxLiveTabs = 8u, developerTools = false, diagnosticServer = false,

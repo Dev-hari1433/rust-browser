@@ -1,14 +1,19 @@
 package dev.rustbrowser.engine
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.MainThread
+import androidx.annotation.WorkerThread
 import dev.rustbrowser.R
 import dev.rustbrowser.ffi.BrowserInterface
 import dev.rustbrowser.ffi.ConsoleLevel
 import dev.rustbrowser.ffi.EngineNews
 import dev.rustbrowser.ffi.PageEvent
 import dev.rustbrowser.ffi.PageRequest
+import dev.rustbrowser.ffi.PageRules
 import dev.rustbrowser.ffi.Verdict
+import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoRuntime
@@ -30,6 +35,8 @@ class PageExtension(
     private var extension: WebExtension? = null
     private var background: WebExtension.Port? = null
     private var nextId = 1
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "page additions") }
     private val waiting = HashMap<Int, (Any?) -> Unit>()
 
     /** Whether to report what pages write to their console. */
@@ -38,6 +45,27 @@ class PageExtension(
             field = value
             tell(JSONObject().put("type", "console").put("on", value))
         }
+
+    /** What the extension does by itself. */
+    var rules: PageRules? = null
+        set(value) {
+            if (value == null || value == field) return
+            field = value
+            send(value)
+        }
+
+    private fun send(rules: PageRules) = tell(
+        JSONObject().put("type", "rules").put(
+            "rules",
+            JSONObject()
+                .put("uncloak", rules.uncloak)
+                .put("scriptless", JSONArray(rules.scriptless))
+                .put("ads", JSONArray(rules.youtubeAds))
+                .put("shorts", JSONArray(rules.youtubeShorts))
+                .put("promoted", JSONArray(rules.youtubePromoted))
+                .put("members", JSONArray(rules.youtubeMembers)),
+        ),
+    )
 
     fun install() {
         val controller = runtime.webExtensionController
@@ -121,12 +149,21 @@ class PageExtension(
             "ready" -> {
                 port.postMessage(JSONObject().put("type", "welcome"))
                 if (console) console = true
+                rules?.let(::send)
                 onReady()
             }
             "judge" -> answer(judge(message))
-            "additions" -> answer(additions(message))
-            "hiding" -> answer(
-                core.hidingRules(message.getString("url"), message.getJSONArray("classes").texts(), message.getJSONArray("ids").texts()),
+            "additions" -> {
+                val zoom = pages().find { it.extensionTab == message.getInt("tab") }?.zoom ?: 1f
+                prepare({ additions(message, zoom) }, ::answer)
+            }
+            "hiding" -> prepare(
+                {
+                    core.hidingRules(
+                        message.getString("url"), message.getJSONArray("classes").texts(), message.getJSONArray("ids").texts(),
+                    )
+                },
+                ::answer,
             )
             "answered" -> {
                 val status = message.getInt("status")
@@ -157,6 +194,7 @@ class PageExtension(
             initiator = message.text("initiator"),
             page = message.text("page"),
             `private` = message.getBoolean("private"),
+            canonical = message.text("canonical"),
         )
         return when (val verdict = core.judge(listOf(request)).single()) {
             Verdict.Allow -> JSONObject()
@@ -165,9 +203,17 @@ class PageExtension(
         }
     }
 
-    private fun additions(message: JSONObject): JSONObject {
+    /** Does something that may take longer than a frame, and answers on the main thread. */
+    private fun prepare(work: () -> Any, answer: (Any) -> Unit) = worker.execute {
+        contained {
+            val value = work()
+            main.post { contained { answer(value) } }
+        }
+    }
+
+    @WorkerThread
+    private fun additions(message: JSONObject, zoom: Float): JSONObject {
         val additions = core.pageAdditions(message.getString("url"))
-        val zoom = pages().find { it.extensionTab == message.getInt("tab") }?.zoom ?: 1f
         return JSONObject()
             .put("styles", JSONArray(additions.styles))
             .put("scripts", JSONArray(additions.scripts))

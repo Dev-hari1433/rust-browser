@@ -26,13 +26,19 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 import kotlin.concurrent.thread
+import org.json.JSONArray
+import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoPreferenceController
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.OrientationController
 import org.mozilla.geckoview.StorageController.ClearFlags
 
 /**
@@ -73,6 +79,11 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     private var visible = false
     private var active: ULong? = null
 
+    /** The page that Android's media controls are about: the last one that played something. */
+    private var playing: Page? = null
+    private var backgroundPlayback = true
+    private var exactSites = emptyList<String>()
+
     /** What came before [connect]. */
     private val early = ArrayDeque<EngineCall>()
 
@@ -90,6 +101,14 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
 
     init {
         runtime.delegate = GeckoRuntime.Delegate { host.onEngineLost("The engine shut down") }
+        runtime.orientationController.delegate = object : OrientationController.OrientationDelegate {
+            override fun onOrientationLock(orientation: Int): GeckoResult<AllowOrDeny> {
+                host.onOrientation(orientation)
+                return GeckoResult.allow()
+            }
+
+            override fun onOrientationUnlock() = host.onOrientation(null)
+        }
         // Left behind when Android ended the app.
         documents.deleteRecursively()
         forgetPermissions()
@@ -132,12 +151,38 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         active?.let(pages::get)?.session?.exitFullScreen()
     }
 
+    override fun control(command: MediaCommand) {
+        playing?.media?.carryOut(command)
+    }
+
+    /** The controls belong to whatever began to play last. */
+    private fun onMedia(page: Page) {
+        val playback = page.media.playback
+        when {
+            playback?.playing == true && playing !== page -> {
+                // Two pages at once are only noise.
+                playing?.takeIf { it.media.playback?.playing == true }?.media?.carryOut(MediaCommand.Do(MediaAction.PAUSE))
+                playing = page
+            }
+            playing == null && playback != null -> playing = page
+            playing !== page -> return
+        }
+        if (playback == null) {
+            playing = null
+            if (page.playsUnseen) {
+                page.playsUnseen = false
+                show(active)
+            }
+        }
+        host.onPlayback(playback)
+    }
+
     private fun show(tab: ULong?) {
         active = tab
         // The picture of the page before would be of nothing.
         if (captures > 0) return
         val session = tab?.let(pages::get)?.session
-        pages.values.forEach { page -> setActive(page, visible && page.session === session) }
+        pages.values.forEach { page -> setActive(page, page.playsUnseen || visible && page.session === session) }
         val view = view ?: return
         if (view.session === session) return
         view.releaseSession()
@@ -196,6 +241,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         is EngineCall.Cookies -> call.request
         is EngineCall.SaveBody -> call.request
         is EngineCall.ClearBrowsingData -> call.request
+        is EngineCall.ClearSite -> call.request
         else -> null
     }
 
@@ -204,6 +250,11 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
             is EngineCall.Configure -> configure(call.settings)
             is EngineCall.SetVisible -> {
                 visible = call.visible
+                // To the page it looks as if it stayed on screen, because many stop by themselves
+                // otherwise. A page that is paused stays ready for the controls.
+                pages.values.forEach { page ->
+                    page.playsUnseen = !visible && backgroundPlayback && page === playing && page.media.playback?.playing == true
+                }
                 show(active)
             }
             is EngineCall.Load -> load(call.tab, call.url, call.options, call.state)
@@ -234,6 +285,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
             is EngineCall.SaveBody -> save(call)
             is EngineCall.DropBody -> bodies.drop(call.body)
             is EngineCall.ClearBrowsingData -> clear(call)
+            is EngineCall.ClearSite -> clearSite(call)
             // Gecko forgets them itself together with the last private session.
             EngineCall.ClearPrivateData -> Unit
         }
@@ -262,6 +314,25 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         )
         dark = settings.dark
         extension?.console = settings.console
+        extension?.rules = settings.pages
+        backgroundPlayback = settings.backgroundPlayback
+        runtime.settings.setFingerprintingProtection(settings.blockFingerprinting)
+        runtime.settings.setFingerprintingProtectionPrivateBrowsing(settings.blockFingerprinting)
+        if (settings.exactSites != exactSites) answerExactly(settings.exactSites)
+    }
+
+    /**
+     * Sites that get exact answers about this device although others do not. Only in memory, as
+     * some may have been visited in a private tab.
+     */
+    private fun answerExactly(sites: List<String>) {
+        exactSites = sites
+        val rules = JSONArray(
+            sites.map { JSONObject().put("firstPartyDomain", it).put("overrides", "-AllTargets") },
+        )
+        GeckoPreferenceController.setGeckoPref(
+            "privacy.fingerprintingProtection.granularOverrides", rules.toString(), GeckoPreferenceController.PREF_BRANCH_DEFAULT,
+        ).accept({}, { error -> Log.w(TAG, "The sites with exact answers could not be set", error) })
     }
 
     // --- Pages ---
@@ -307,15 +378,17 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     private fun adopt(tab: ULong, private: Boolean): Page {
         val settings = GeckoSessionSettings.Builder()
             .usePrivateMode(private)
-            // Videos do not go on where nobody sees them.
+            // Videos do not go on where nobody sees them, see `playsUnseen`.
             .suspendMediaWhenInactive(true)
             .build()
         val page = Page(tab, private, GeckoSession(settings))
+        page.media = PageMedia(page, ::onMedia)
         val events = PageEvents(page, ::news, bodies, prompts, host, ::openPopup)
         page.session.progressDelegate = events
         page.session.navigationDelegate = events
         page.session.contentDelegate = events
         page.session.historyDelegate = events
+        page.session.mediaSessionDelegate = page.media
         page.session.promptDelegate = prompts.of(page)
         page.session.permissionDelegate = prompts.permissionsOf(page)
         extension?.watch(page)
@@ -357,6 +430,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         page.document?.delete()
         prompts.left(page)
         prompts.drop(page)
+        page.media.forget()
         if (view?.session === page.session) view?.releaseSession()
         page.session.close()
     }
@@ -479,6 +553,14 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         val flags = sites or cache
         if (flags == 0L) return reply(call.request, EngineReply.Done)
         runtime.storageController.clearData(flags).accept(
+            { reply(call.request, EngineReply.Done) },
+            { error -> reply(call.request, EngineReply.Failed(error?.message ?: "The data could not be deleted")) },
+        )
+    }
+
+    private fun clearSite(call: EngineCall.ClearSite) {
+        val flags = ClearFlags.SITE_DATA or ClearFlags.AUTH_SESSIONS or ClearFlags.ALL_CACHES
+        runtime.storageController.clearDataFromHost(call.host, flags).accept(
             { reply(call.request, EngineReply.Done) },
             { error -> reply(call.request, EngineReply.Failed(error?.message ?: "The data could not be deleted")) },
         )
