@@ -54,14 +54,14 @@ class PagesTest : FeatureTest() {
                <script>word.onfocus = () => say('focused')</script>""",
         )
         site.on("/sent") { Answer(site.html("Sent", "#0f0", "<h1>Got ${it.method} ${it.body}</h1>")) }
+        // Android 14 hides most of the keyboard otherwise, because the emulator has a real one.
+        app.shell("settings put secure show_ime_with_hard_keyboard 1")
         open("/form", "Form")
         app.tap(By.pkg(APP).clazz("android.widget.EditText"))
         site.waitForWords("focused")
         app.waitUntil("the keyboard is open") { "mInputShown=true" in app.shell("dumpsys input_method") }
-        // One key after the other, as with fingers.
-        for (letter in "lighthouse") app.shell("input text $letter")
-        app.screenshot("keyboard")
-        app.device.pressEnter()
+        SystemClock.sleep(1_500)
+        app.typeOnTheScreen("lighthouse")
         app.seeInPage("Got POST word=lighthouse")
         // Also where the keyboard was.
         app.waitForColor(GREEN, y = 0.75f)

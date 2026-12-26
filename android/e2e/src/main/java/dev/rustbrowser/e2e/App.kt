@@ -55,8 +55,13 @@ class App {
             // Not `-W`: when Android forgets the start, that never comes back.
             shellInTime("am start -n $APP/.MainActivity")
             val end = SystemClock.uptimeMillis() + 20_000
-            while (pid().isEmpty() && SystemClock.uptimeMillis() < end) SystemClock.sleep(300)
-            if (pid().isNotEmpty()) break
+            var created = false
+            // Asked once in a row only: while a process gets its name, it has none for a moment.
+            while (!created && SystemClock.uptimeMillis() < end) {
+                SystemClock.sleep(300)
+                created = pid().isNotEmpty()
+            }
+            if (created) break
             // Nothing of the browser has run yet, so this is no fault of it.
             Log.e(TAG, "STUCK Android has not created the process, attempt $attempt")
         }
@@ -369,6 +374,39 @@ class App {
         }
     }
 
+    /** Taps the keys of the keyboard on the screen, and the one that sends the form at the end. */
+    fun typeOnTheScreen(word: String) {
+        for (letter in word) tapKey(By.pkg(KEYBOARD).desc(Pattern.compile("(?i)$letter")), placeOf(letter))
+        waitUntil("the word is in the field") {
+            val field = find(By.pkg(APP).clazz("android.widget.EditText"), 0)
+            field?.let(::textOf).equals(word, ignoreCase = true)
+        }
+        screenshot("keyboard")
+        tapKey(By.res(Pattern.compile(".*:id/key_pos_ime_action")), 0.92f to 0.908f)
+    }
+
+    private fun tapKey(key: BySelector, place: Pair<Float, Float>) {
+        val found = try {
+            find(key, 0)?.visibleCenter
+        } catch (error: StaleObjectException) {
+            null
+        }
+        // The size with all bars, which `device.displayHeight` leaves out on old versions.
+        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "There is no screenshot" }
+        val x = found?.x ?: (screen.width * place.first).toInt()
+        val y = found?.y ?: (screen.height * place.second).toInt()
+        Log.i(TAG, "Key at $x, $y, ${if (found == null) "by its usual place" else "found"}")
+        device.click(x, y)
+        SystemClock.sleep(150)
+    }
+
+    /** Where Google's keyboard has a letter on the screen of a Pixel 5, for versions that do not tell. */
+    private fun placeOf(letter: Char): Pair<Float, Float> {
+        val row = KEYS.indexOfFirst { letter in it }
+        val inset = floatArrayOf(0.05f, 0.1f, 0.2f)[row]
+        return inset + 0.1f * KEYS[row].indexOf(letter) to floatArrayOf(0.732f, 0.79f, 0.849f)[row]
+    }
+
     /** Android shows what was copied over the address bar for a few seconds. */
     fun waitForClipboardPreview() {
         if (Build.VERSION.SDK_INT >= 33) SystemClock.sleep(8_000)
@@ -553,6 +591,9 @@ class App {
         private val ADDRESS_FIELD: BySelector = By.res("address-bar").clazz("android.widget.EditText")
         val address: BySelector = By.res("address-bar")
         private val PAGE: BySelector = By.pkg(APP).clazz("android.webkit.WebView")
+
+        private const val KEYBOARD = "com.google.android.inputmethod.latin"
+        private val KEYS = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
 
         val ROBOT_CHECK = Regex(
             "unusual traffic|not a robot|you're human|you’re human|are human|confirm you’re not a bot|" +
