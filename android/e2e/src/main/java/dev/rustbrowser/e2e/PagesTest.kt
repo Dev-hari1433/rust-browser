@@ -154,7 +154,7 @@ class PagesTest : FeatureTest() {
         site.waitForWords("scripts: true")
         site.waitForWords("asked")
         assertEquals("no question about another app", null, app.find(By.textContains("opens another app"), 4_000))
-        assertFalse("rules about texts", "Rust Browser self-check" in app.pageTexts())
+        app.waitUntil("a rule about texts hides one") { "Rust Browser self-check" !in app.pageTexts() }
         app.tapInPage("Only a text")
         site.waitForWords("text: null")
         app.tapInPage("Next page")
@@ -163,7 +163,12 @@ class PagesTest : FeatureTest() {
         app.screenshot("no-ad-windows")
         tabCount(1)
         assertEquals("no ad was loaded", 0, site.hits("/ad"))
+        site.forget()
         app.back()
+        app.seeInPage("Sign in")
+        // The page asks for the other app again, if it was loaded anew. Before the tap, that is an ad.
+        runCatching { site.waitForWords("asked", 5_000) }
+        assertEquals("no question after going back", null, app.find(By.textContains("opens another app"), 2_000))
         app.tapInPage("Sign in")
         app.seeInPage("Sign in here")
         tabCount(2)
