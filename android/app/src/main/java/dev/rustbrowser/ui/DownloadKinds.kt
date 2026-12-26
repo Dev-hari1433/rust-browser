@@ -2,6 +2,7 @@ package dev.rustbrowser.ui
 
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.runtime.mutableStateMapOf
 import dev.rustbrowser.R
 import dev.rustbrowser.ffi.DownloadInfo
 import dev.rustbrowser.ffi.DownloadState
@@ -83,7 +84,8 @@ fun arranged(
 class SpeedMeter {
     private class Sample(val bytes: Long, val at: Long, val speed: Double?)
 
-    private val samples = HashMap<ULong, Sample>()
+    // Who shows a speed is drawn again when it changes.
+    private val samples = mutableStateMapOf<ULong, Sample>()
 
     /** Call with every change. [now] is in milliseconds and never goes back. */
     fun update(downloads: List<DownloadInfo>, now: Long) {

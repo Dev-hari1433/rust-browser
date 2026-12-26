@@ -64,7 +64,6 @@
     <string name="settings">Settings</string>
 
     <!-- Tabs -->
-    <string name="tabs">Tabs</string>
     <string name="show_tabs">Show %1$d tabs</string>
     <string name="normal_tabs">Normal (%1$d)</string>
     <string name="private_tabs">Private (%1$d)</string>
@@ -143,8 +142,6 @@
     <string name="update_filters">Update the block lists now</string>
     <string name="updating_filters">Updating the block lists…</string>
     <string name="filters_updated">The block lists are up to date.</string>
-    <string name="https_only">Only secure connections</string>
-    <string name="https_only_details">Opens every page over HTTPS</string>
     <string name="global_privacy_control">Ask sites not to sell my data</string>
     <string name="private_dns">Private DNS</string>
     <string name="dns_off">Off: ask the network’s server</string>
@@ -218,7 +215,6 @@
     <string name="delete_saved_pages_question">Delete all saved pages?</string>
 
     <!-- More settings -->
-    <string name="advanced">Advanced</string>
     <string name="force_dark">Dark websites</string>
     <string name="force_dark_details">Turns bright pages dark. Some may look odd.</string>
     <string name="own_homepage">Use a website as home page</string>
@@ -412,7 +408,6 @@
     <string name="tab_actions">Tab actions</string>
     <string name="tab_closed">Tab closed</string>
     <string name="reopen_tab">Reopen closed tab</string>
-    <string name="reload_page">Reload page</string>
     <string name="shred_site">Shred site data</string>
     <string name="shred_private">Burn this private session</string>
     <string name="customize_start_page">Customize the start page</string>
@@ -431,7 +426,6 @@
     <!-- Settings for looks and videos -->
     <string name="dynamic_colors">Colors from your wallpaper</string>
     <string name="dynamic_colors_details">Uses the colors that Android picked for the phone</string>
-    <string name="aggressive_blocking">Aggressive blocking</string>
     <string name="media">Videos</string>
     <string name="background_playback">Play videos in the background</string>
     <string name="background_playback_details">Sound goes on when you leave the app or lock the phone</string>

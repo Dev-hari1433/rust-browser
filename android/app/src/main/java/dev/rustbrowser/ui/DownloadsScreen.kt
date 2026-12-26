@@ -92,8 +92,7 @@ fun DownloadsScreen(engine: BrowserEngine, onBack: () -> Unit) {
     var search by rememberSaveable { mutableStateOf("") }
     val groups = remember(downloads, kind, search) { arranged(downloads, kind, search) }
     val meter = remember { SpeedMeter() }
-    // Not in an effect: the rows below read it in the same step.
-    remember(downloads) { meter.update(downloads, System.nanoTime() / 1_000_000) }
+    LaunchedEffect(downloads) { meter.update(downloads, System.nanoTime() / 1_000_000) }
     var renaming by remember { mutableStateOf<DownloadInfo?>(null) }
     var deleting by remember { mutableStateOf<DownloadInfo?>(null) }
 
