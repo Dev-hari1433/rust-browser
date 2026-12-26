@@ -116,14 +116,14 @@ class LibraryTest : FeatureTest() {
         val notes = "High water at noon".toByteArray()
         fun attachment(name: String) = listOf("Content-Disposition: attachment; filename=\"$name\"")
         site.on("/beach.png") { Answer(picture, "image/png", headers = attachment("e2e-beach.png")) }
-        site.on("/notes.pdf") { Answer(notes, "application/pdf", headers = attachment("e2e-notes.pdf")) }
+        site.on("/notes.txt") { Answer(notes, "text/plain", headers = attachment("e2e-notes.txt")) }
         site.page(
             "/things", "Things", "#fff",
-            "<h1>Things</h1><a class=big href='/beach.png'>Get picture</a><a class=big href='/notes.pdf'>Get notes</a>",
+            "<h1>Things</h1><a class=big href='/beach.png'>Get picture</a><a class=big href='/notes.txt'>Get notes</a>",
         )
-        val names = listOf("e2e-beach.png", "e2e-notes.pdf", "e2e-tide table.pdf", "e2e-high tide.pdf")
+        val names = listOf("e2e-beach.png", "e2e-notes.txt", "e2e-tide table.txt", "e2e-high tide.txt")
         fun remains() = app.shell("ls /sdcard/Download").lines().filter { it in names }.sorted()
-        app.shell("rm -f /sdcard/Download/e2e-beach.png /sdcard/Download/e2e-notes.pdf")
+        app.shell("rm -f /sdcard/Download/e2e-beach.png /sdcard/Download/e2e-notes.txt")
         open("/things", "Things")
         app.tapInPage("Get picture")
         app.allowInAndroid()
@@ -136,19 +136,19 @@ class LibraryTest : FeatureTest() {
         app.tapInPage("Get notes")
         app.see("Folder")
         app.screenshot("ask-where-to-save")
-        app.fill("e2e-tide table.pdf")
+        app.fill("e2e-tide table.txt")
         app.tap("Download")
-        app.waitUntil("the notes are saved") { "e2e-tide table.pdf" in remains() }
+        app.waitUntil("the notes are saved") { "e2e-tide table.txt" in remains() }
 
         app.menu("Downloads")
         app.see("Today")
         app.see(By.textContains(" free"))
         app.see("e2e-beach.png")
-        app.see("e2e-tide table.pdf")
+        app.see("e2e-tide table.txt")
         SystemClock.sleep(1_000)
         app.screenshot("downloads-sorted")
         app.tap("Images")
-        app.seeNoMore(By.text("e2e-tide table.pdf"))
+        app.seeNoMore(By.text("e2e-tide table.txt"))
         app.see("e2e-beach.png")
         app.tap("Audio")
         app.see("No downloads like that")
@@ -162,13 +162,13 @@ class LibraryTest : FeatureTest() {
         app.see(By.res("name-field"))
         app.waitUntil("the name is typed") {
             val field = app.device.findObject(By.res("name-field"))
-            field?.text = "e2e-high tide.pdf"
-            app.find(By.res("name-field").text("e2e-high tide.pdf"), 1_000) != null
+            field?.text = "e2e-high tide.txt"
+            app.find(By.res("name-field").text("e2e-high tide.txt"), 1_000) != null
         }
         // The title says the same.
         app.device.findObjects(By.text("Rename")).maxBy { it.visibleCenter.y }.click()
-        app.see("e2e-high tide.pdf")
-        app.waitUntil("Android calls it that, too") { remains() == listOf("e2e-beach.png", "e2e-high tide.pdf") }
+        app.see("e2e-high tide.txt")
+        app.waitUntil("Android calls it that, too") { remains() == listOf("e2e-beach.png", "e2e-high tide.txt") }
 
         app.tap(By.desc("More for this file"))
         app.tap("Delete")
@@ -242,7 +242,7 @@ class LibraryTest : FeatureTest() {
         // Slow, so that none of them is done before the tapping is.
         for ((number, content) in files) {
             val headers = listOf("Content-Disposition: attachment; filename=\"e2e-rapid-$number.bin\"", "ETag: \"$number\"")
-            site.on("/rapid-$number.bin") { Answer(content, "application/octet-stream", headers = headers, bytesPerSecond = 40_000) }
+            site.on("/rapid-$number.bin") { Answer(content, "application/octet-stream", headers = headers, bytesPerSecond = 25_000) }
         }
         site.page(
             "/rapid", "Several files", "#fff",
@@ -292,7 +292,7 @@ class LibraryTest : FeatureTest() {
         }
         val left = files.keys.filter { app.find(By.text("e2e-rapid-$it.bin"), 0) != null }
         assertEquals("three are left", 3, left.size)
-        app.waitUntil("they are whole", 300_000) {
+        app.waitUntil("they are whole", 480_000) {
             touch("Continue", 0)
             left.all { sha256Of("e2e-rapid-$it.bin") == sha256(files.getValue(it)) }
         }

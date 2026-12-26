@@ -26,12 +26,19 @@ class TypedKeysTest {
     @Test
     fun aPageThatSaysNothingDoesNotHoldThemUp() {
         type("abc")
+        assertEquals("a", seen.toString())
         timers.removeFirst()()
-        assertEquals("ab", seen.toString())
+        assertEquals("only the first letter waits", "abc", seen.toString())
+        type("de")
+        assertEquals("abcde", seen.toString())
+        // Now it lets them in, perhaps in another field.
         keys.settle()
-        // Meant for the second letter, which is through.
+        type("fg")
+        assertEquals("abcdef", seen.toString())
+        keys.settle()
+        assertEquals("abcdefg", seen.toString())
+        // Meant for a letter that is through.
         timers.removeFirst()()
-        assertEquals("abc", seen.toString())
         assertEquals(true, keys.isBusy)
         timers.removeFirst()()
         assertEquals(false, keys.isBusy)

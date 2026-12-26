@@ -137,9 +137,13 @@ class BarsTest : FeatureTest() {
         app.screenshot("start-page-full")
         val before = app.color(0.5f, 0.72f)
         app.tap(App.address)
+        val field = By.res("address-bar").clazz("android.widget.EditText")
+        app.see(field)
         SystemClock.sleep(1_500)
+        // The first may only close the keyboard.
         app.back()
-        if (app.find(By.res("address-bar").clazz("android.widget.EditText"), 1_000) != null) app.back()
+        if (app.find(field, 2_000) != null) app.back()
+        app.seeNoMore(field)
         SystemClock.sleep(1_000)
         assertTrue("the picture stays where it is", app.isNear(before, app.color(0.5f, 0.72f)))
 

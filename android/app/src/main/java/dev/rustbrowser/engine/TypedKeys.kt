@@ -18,6 +18,9 @@ class TypedKeys<T>(
     private var open = 0
     private var last = 0
 
+    /** Some pages do not let letters in, and say nothing. Only the first one waits there. */
+    private var isAnswering = true
+
     /** Whether keys have to queue. */
     val isBusy get() = open != 0
 
@@ -27,21 +30,30 @@ class TypedKeys<T>(
 
     /** The page has said where the cursor is now. */
     fun settle() {
+        isAnswering = true
+        goOn()
+    }
+
+    private fun goOn() {
         open = 0
         while (!isBusy) send(queue.removeFirstOrNull() ?: return)
     }
 
     private fun send(next: Waiting<T>) {
-        if (next.isLetter) {
+        if (next.isLetter && isAnswering) {
             val letter = ++last
             open = letter
-            // Some pages do not let a letter in, and say nothing.
-            later(LONGEST) { if (open == letter) settle() }
+            later(LONGEST) {
+                if (open == letter) {
+                    isAnswering = false
+                    goOn()
+                }
+            }
         }
         pass(next.key)
     }
 
     private companion object {
-        const val LONGEST = 150L
+        const val LONGEST = 1_000L
     }
 }

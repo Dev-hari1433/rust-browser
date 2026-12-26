@@ -786,12 +786,13 @@ private fun SuggestionItem(
 private fun AddressTools(url: String?, engine: BrowserEngine, onCopied: () -> Unit, onPaste: (String) -> Unit) {
     val context = LocalContext.current
     val copied = stringResource(R.string.address_copied)
+    val cleanCopied = stringResource(R.string.clean_link_copied)
     val scope = rememberCoroutineScope()
-    fun copy(text: String) {
+    fun copy(text: String, message: String) {
         Clipboard.copy(context, text)
         // The message would cover what else is here.
         onCopied()
-        engine.showMessage(copied)
+        engine.showMessage(message)
     }
 
     @Composable
@@ -801,8 +802,8 @@ private fun AddressTools(url: String?, engine: BrowserEngine, onCopied: () -> Un
     )
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), Arrangement.spacedBy(8.dp)) {
         if (url != null) {
-            Tool(R.drawable.ic_copy, R.string.copy) { copy(url) }
-            Tool(R.drawable.ic_link, R.string.copy_clean_link) { scope.launch { copy(engine.ask(url) { cleanLink(url) }) } }
+            Tool(R.drawable.ic_copy, R.string.copy) { copy(url, copied) }
+            Tool(R.drawable.ic_link, R.string.copy_clean_link) { scope.launch { copy(engine.ask(url) { cleanLink(url) }, cleanCopied) } }
         }
         val canPaste = remember { Clipboard.hasText(context) }
         if (canPaste) {

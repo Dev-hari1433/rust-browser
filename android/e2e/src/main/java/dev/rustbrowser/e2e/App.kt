@@ -435,7 +435,12 @@ class App {
         while (true) {
             // Compose may replace the object between finding and tapping it.
             try {
-                (find(what) ?: error("Not on screen: $what\n${visibleTexts()}")).click()
+                val found = find(what) ?: error("Not on screen: $what\n${visibleTexts()}")
+                // While the keyboard comes or a sheet opens, it is somewhere else a moment later.
+                val place = found.visibleBounds
+                SystemClock.sleep(150)
+                if (find(what, 0)?.visibleBounds != place && SystemClock.uptimeMillis() < end) continue
+                found.click()
                 return
             } catch (error: StaleObjectException) {
                 if (SystemClock.uptimeMillis() > end) throw error
