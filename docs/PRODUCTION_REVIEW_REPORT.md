@@ -23,7 +23,7 @@ so its fix is the likely one and not a proven one. What only a phone can show is
 
 ### Ads, in three layers
 
-1. **Requests.** Nine lists come with the app and are updated: EasyList, EasyPrivacy, uBlock Origin's
+1. **Requests.** Nine lists, eight of them already in the app, are updated: EasyList, EasyPrivacy, uBlock Origin's
    and others. Two strengths. A request waits 50 ms at most; an answer that comes later still stops
    what had to be stopped, because what the server sends waits up to a second for it.
 2. **Answers.** YouTube sends its ads inside the answer that describes the video. A script that runs
@@ -115,7 +115,7 @@ Built from commit `edefb61` in [run 60](https://github.com/Dev-hari1433/rust-bro
 | `rust-browser-arm64-v8a.apk` | 105,017,056 bytes |
 | `rust-browser.aab` | 119,064,956 bytes |
 | Pages of 16 KB | All 18 ARM64 libraries, in the APK and in the AAB |
-| Signature | Debug key, made anew for every build |
+| Signature | Debug key |
 
 SHA-256:
 
@@ -124,8 +124,9 @@ SHA-256:
 a01e79266853bcc9dfd76a493c019cdffec7db0277853a249db36408f6e19a2e  rust-browser.aab
 ```
 
-Because the debug key changes, an older test version has to be uninstalled before this one is installed.
-That deletes its bookmarks and settings. A release key of one's own ends this.
+GitHub keeps the debug key in a cache, so builds of one branch share it, but other branches have another one
+and it is lost when the cache is. Android then asks to uninstall the older version first, which deletes its
+bookmarks and settings. A release key of one's own ends this.
 
 What the check of the APK printed (the AAB gives the same for each library):
 

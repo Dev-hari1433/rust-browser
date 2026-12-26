@@ -1,6 +1,6 @@
 # Production plan
 
-Status: **approved by Hari on 25 December 2026, Path A (GeckoView with our Rust core). Later that day Hari asked for all milestones to be built and tested end to end first, and will then try them on the phone together. So Gates 1 to 4 are all still open on the phone.**
+Status: **approved by the owner on 25 December 2026, Path A (GeckoView with our Rust core). Later that day the owner asked for all milestones to be built and tested end to end first, and will then try them on the phone together. So Gates 1 to 4 are all still open on the phone.**
 
 The audit below describes commit `66af48d` (PR 3), Servo 0.9.0 and surfman 0.14.0. PR 3 stays open and unmerged. Path A is a fresh branch from `main` that takes over the engine-free Rust crates of PR 3.
 
@@ -223,11 +223,11 @@ Milestone 1 would have been: patch surfman to request `WINDOW_BIT` and to return
 
 ## 3. Build plan
 
-Each milestone is a working app on a real phone. At first, the next one was to start only after the gate had passed. Since Hari's decision of 25 December 2026 all four are built first, each with its release tests, and the gates are then checked on the phone together.
+Each milestone is a working app on a real phone. At first, the next one was to start only after the gate had passed. Since the owner's decision of 25 December 2026 all four are built first, each with its release tests, and the gates are then checked on the phone together.
 
 ### Milestone 1. Real pages on a real phone (Gate 1)
 
-1. **Phone facts** (model, Android version, network, old crash reports) are added here when Hari sends them. They do not hold up the work.
+1. **Phone facts** (model, Android version, network, old crash reports) are added here when the owner sends them. They do not hold up the work.
 2. **Smallest possible spike:** GeckoView alone in a minified ARM64 app with one address field. It proves the R8 keep rules and the 16 KB alignment before anything else is built.
 3. Pin the current *stable* GeckoView, 162.0.x; check its Android SDK needs against ours (`compileSdk` and `targetSdk` 36, `minSdk` 26). Firefox needs [Android 8 since version 144](https://blog.mozilla.org/futurereleases/2025/09/15/raising-the-minimum-android-version-for-firefox/), the same as ours.
 4. `EnginePort` and `GeckoEngine`; connect address bar, state, Back, Reload, Stop.
@@ -235,9 +235,9 @@ Each milestone is a working app on a real phone. At first, the next one was to s
 6. Panic and exception containment (R8a to R8d).
 7. Remove `browser-engine`, the CONNECT proxy and Servo's patched crates from the app. They stay in git history.
 8. Release build tests, among them airplane mode, in which every "page loads" check must turn red.
-9. Hand over the minified ARM64 release APK with its SHA-256 and **stop** until Hari has tried Gate 1.
+9. Hand over the minified ARM64 release APK with its SHA-256 and **stop** until the owner has tried Gate 1.
 
-**Gate 1**, on Hari's phone with the minified release APK:
+**Gate 1**, on the owner's phone with the minified release APK:
 
 - [ ] Google, DuckDuckGo, Brave, Wikipedia and YouTube each show their real content; a YouTube video plays with sound
 - [ ] `weather` and `https://example.com` both work on Wi-Fi **and** on mobile data
@@ -298,8 +298,8 @@ All 7 search engines and custom ones; default engine; speed dial; Back, Forward,
 
 1. **The file that is shipped is the file that is tested.** Minified ARM64 release APK, compared by SHA-256. Debug results never pass a gate.
 2. **Real phones decide.** Emulators are an early warning only.
-   - Hari's phone, by cable or wireless debugging from the PC.
-   - Firebase Test Lab for others, one Adreno and one Mali phone at least. Its free plan allows [5 physical-device runs a day](https://firebase.google.com/docs/test-lab/usage-quotas-pricing). It needs a Google account of Hari's.
+   - the owner's phone, by cable or wireless debugging from the PC.
+   - Firebase Test Lab for others, one Adreno and one Mali phone at least. Its free plan allows [5 physical-device runs a day](https://firebase.google.com/docs/test-lab/usage-quotas-pricing). It needs a Google account of the owner's.
 3. **Real HTTPS sites.** Google, DuckDuckGo, Brave, Wikipedia, YouTube and example.com, over the public internet. Local pages stay for exact checks but never count for a gate.
 4. **"Loaded" has one definition.** All of these: the main response has HTTP status 200, the certificate is valid, the text expected from that site is on the page, no error page is shown, and the screenshot is not a single colour. An address or a "complete" state alone proves nothing.
 5. **Every test must be able to fail.** Each gate test is also run in airplane mode and must turn red. The present search test would stay green.
@@ -314,11 +314,11 @@ All 7 search engines and custom ones; default engine; speed dial; Back, Forward,
 
 | Decision | Result | By |
 |---|---|---|
-| Path A or B | Path A | Hari, 25 December 2026 |
-| Anti-fake-test contract (section 4) | Approved, binding | Hari, 25 December 2026 |
-| Milestone 1 | Approved, then stop for the phone test | Hari, 25 December 2026 |
-| Order of work | Build Milestones 2 to 4 before the phone test, with the best possible end-to-end tests. Replaces the stop after Milestone 1 | Hari, 25 December 2026 |
-| Deadline of the ad blocker | 2 s instead of 50 ms, see ARCHITECTURE.md | Claude, open to change |
-| PR 3 | Stays open and unmerged | Hari, 25 December 2026 |
+| Path A or B | Path A | the owner, 25 December 2026 |
+| Anti-fake-test contract (section 4) | Approved, binding | the owner, 25 December 2026 |
+| Milestone 1 | Approved, then stop for the phone test | the owner, 25 December 2026 |
+| Order of work | Build Milestones 2 to 4 before the phone test, with the best possible end-to-end tests. Replaces the stop after Milestone 1 | the owner, 25 December 2026 |
+| Deadline of the ad blocker | 2 s instead of 50 ms, see ARCHITECTURE.md | Open to change |
+| PR 3 | Stays open and unmerged | the owner, 25 December 2026 |
 
 Sources: [GeckoView settings](https://mozilla.github.io/geckoview/javadoc/mozilla-central/org/mozilla/geckoview/GeckoRuntimeSettings.Builder.html), [GeckoView extensions](https://source.firefox.dev/docs/mobile/android/geckoview/consumer/web-extensions.html), [GeckoView architecture](https://source.firefox.dev/docs/mobile/android/geckoview/contributor/geckoview-architecture.html).

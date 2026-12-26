@@ -36,7 +36,7 @@ without an answer, nothing is asked for 30 seconds, and the user is told.
 
 | Layer | Where | What |
 |---|---|---|
-| Network | `browser-net`, asked by `background.js` | Nine lists that come with the app and are updated. Standard spares what is needed by pages; Aggressive also blocks first-party ads and hides more |
+| Network | `browser-net`, asked by `background.js` | Nine lists that are updated; eight come with the app. Standard spares what is needed by pages; Aggressive also blocks first-party ads and hides more |
 | Scripts | `extension/youtube/ads.js`, in YouTube's own world before its scripts | Takes the ads out of the answers that describe a video, passes what still gets through, removes the complaint about ad blockers |
 | Looks | Rules of the lists, `extension/youtube/*.css` | Hides empty places, and on request Shorts, promoted videos, members-only videos and Playables |
 

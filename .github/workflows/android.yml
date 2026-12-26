@@ -3,9 +3,9 @@ name: Android
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "docs/**", ".github/ISSUE_TEMPLATE/**"]
   pull_request:
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "docs/**", ".github/ISSUE_TEMPLATE/**"]
   # Used by release.yml.
   workflow_call:
     inputs:
@@ -62,7 +62,7 @@ jobs:
         run: node --test android/extension-tests/*.mjs
       - name: Look for secrets
         run: |
-          # Keys belong into the repository's secrets, see RELEASE.md.
+          # Keys belong into the repository's secrets, see docs/RELEASE.md.
           if git ls-files | grep -iE '\.(keystore|jks|p12|pfx|pem|key)$|(^|/)\.env' ||
              git grep -nIE -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' -e 'gh[pousr]_[A-Za-z0-9]{36}'; then
             echo "::error::This looks like a secret"
@@ -117,7 +117,7 @@ jobs:
         env:
           KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
         run: |
-          [ -n "$KEYSTORE" ] || { echo "::error::There is no key. RELEASE.md says how to make one."; exit 1; }
+          [ -n "$KEYSTORE" ] || { echo "::error::There is no key. docs/RELEASE.md says how to make one."; exit 1; }
           umask 077
           base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.keystore"
           echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
@@ -229,11 +229,14 @@ jobs:
           script: bash .github/release-test.sh $ABI
       - name: Print the screenshots
         if: ${{ !cancelled() && inputs.print_screenshots }}
+        env:
+          # Those of the README stay large.
+          LOOK: ${{ inputs.tests == 'Showcase' && '-quality 92' || '-resize 360x -quality 60' }}
         run: |
           sudo apt-get update > /dev/null
           sudo apt-get install -y imagemagick > /dev/null
           find results -name '*.png' | sort | while read -r file; do
-            echo "SHOT $(basename "$file") $(convert "$file" -resize 360x -quality 60 jpg:- | base64 -w0)"
+            echo "SHOT $(basename "$file") $(convert "$file" $LOOK jpg:- | base64 -w0)"
           done
       - uses: actions/upload-artifact@v7
         if: always()

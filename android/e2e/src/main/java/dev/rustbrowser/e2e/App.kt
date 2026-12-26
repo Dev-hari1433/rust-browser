@@ -23,7 +23,7 @@ private const val TAG = "E2E"
 
 /** What came of loading a page. */
 sealed interface Outcome {
-    /** By the only definition that counts, see section 4 of PRODUCTION_PLAN.md. */
+    /** By the only definition that counts, see section 4 of docs/PRODUCTION_PLAN.md. */
     data object Loaded : Outcome
 
     /** The site wants proof that a person is using it. That is no success. */

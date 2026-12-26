@@ -1,0 +1,27 @@
+name: An ad got through, or a site is broken
+description: Something the blocker should have stopped, or should have left alone
+labels: [blocker]
+body:
+  - type: input
+    id: address
+    attributes:
+      label: Address of the page
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is wrong?
+      options: [An ad is shown, The site does not work with Shields up, An empty place is left]
+    validations:
+      required: true
+  - type: dropdown
+    id: strength
+    attributes:
+      label: Shields for this site
+      options: [Standard, Aggressive]
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Version of the browser, a screenshot, what helped.
