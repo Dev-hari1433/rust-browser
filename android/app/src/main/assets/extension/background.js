@@ -7,6 +7,9 @@
 // a slow page is worse than an ad. An answer that comes later still stops the request, as
 // long as the server has not sent anything that the page could have used.
 const PATIENCE = 50;
+// Once the server has answered, an answer of the app that is still missing is worth more: by
+// then only a busy phone is the reason, and what was counted as blocked must not load.
+const LATE_PATIENCE = 1000;
 // The same for whole pages, whose answer also says whether to load them encrypted.
 const PAGE_PATIENCE = 2000;
 // An answer that takes longer than this is not coming. So many requests in a row without
@@ -89,11 +92,12 @@ async function receive(message) {
       await zoom(message.tab, message.zoom);
       break;
     case "console":
-      await watchConsole(message.on);
+      consoleOn = message.on;
+      await changeScripts();
       break;
     case "rules":
       rules = message.rules;
-      await changeYouTube();
+      await changeScripts();
       break;
     case "forget":
       icons.clear();
@@ -164,7 +168,7 @@ browser.webRequest.onHeadersReceived.addListener(async (details) => {
   const late = undecided.get(details.requestId);
   if (late) {
     undecided.delete(details.requestId);
-    const verdict = await within(late, PATIENCE);
+    const verdict = await within(late, LATE_PATIENCE);
     if (verdict?.cancel || verdict?.redirectUrl) return verdict;
   }
   const isFrame = details.type === "sub_frame";
@@ -230,7 +234,7 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
   if (tab === undefined) return null;
   if (message.type === "hello") {
     addTo(tab, frameId, sender.url).catch(() => {});
-    return { tab };
+    return { tab, scriptless: isOn(rules.scriptless, hostOf((frameId !== 0 && sender.tab.url) || sender.url)) };
   }
   if (message.type === "names") {
     const css = await ask({ type: "hiding", url: sender.url, classes: message.classes, ids: message.ids });
@@ -313,17 +317,27 @@ const YOUTUBE = {
   members: { css: ["youtube/members.css"] },
 };
 
-let youtube = Promise.resolve();
+// So is the script that listens to the console of pages.
+const CONSOLE = {
+  id: "console",
+  matches: ["http://*/*", "https://*/*"],
+  js: ["console.js"],
+  runAt: "document_start",
+  persistAcrossSessions: false,
+};
 
-function changeYouTube() {
-  const wanted = rules;
+let consoleOn = false;
+let registered = "[]";
+let changing = Promise.resolve();
+
+function changeScripts() {
   // One after the other, or two changes in a row would mix.
-  youtube = youtube.then(async () => {
+  changing = changing.then(async () => {
     const scripts = Object.entries(YOUTUBE)
-      .filter(([name]) => wanted[name].length)
+      .filter(([name]) => rules[name].length)
       .map(([name, files]) => ({
         id: `youtube-${name}`,
-        matches: wanted[name].map((host) => `*://${host}/*`),
+        matches: rules[name].map((host) => `*://${host}/*`),
         ...files,
         allFrames: true,
         runAt: "document_start",
@@ -331,26 +345,16 @@ function changeYouTube() {
         cssOrigin: "user",
         persistAcrossSessions: false,
       }));
+    if (consoleOn) scripts.push(CONSOLE);
+    // A page that starts in between would go without them, so only if there is a change.
+    const wanted = JSON.stringify(scripts);
+    if (wanted === registered) return;
+    registered = null;
     await browser.scripting.unregisterContentScripts();
     if (scripts.length) await browser.scripting.registerContentScripts(scripts);
+    registered = wanted;
   }).catch((error) => console.error(String(error)));
-  return youtube;
-}
-
-let consoleScript = null;
-
-async function watchConsole(on) {
-  if (on && !consoleScript) {
-    consoleScript = browser.contentScripts.register({
-      matches: ["http://*/*", "https://*/*"],
-      js: [{ file: "console.js" }],
-      runAt: "document_start",
-    });
-  } else if (!on && consoleScript) {
-    const registered = await consoleScript;
-    consoleScript = null;
-    await registered.unregister();
-  }
+  return changing;
 }
 
 connect();

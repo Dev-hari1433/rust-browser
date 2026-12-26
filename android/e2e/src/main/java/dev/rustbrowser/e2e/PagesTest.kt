@@ -250,7 +250,7 @@ class PagesTest : FeatureTest() {
         site.page(
             "/long", "Long page", "#0f0",
             """<h1>Long page</h1><div style='height:6000px'></div><h1>The end</h1>
-               <script>say('loaded'); addEventListener('scroll', () => { if (scrollY > 100) say('scrolled') }, { once: true })</script>""",
+               <script>say('loaded'); addEventListener('scroll', () => { if (scrollY > 100 && !window.told) { window.told = true; say('scrolled') } })</script>""",
         )
         open("/long", "Long page")
         val (bar, menu) = listOf(App.address, By.desc("Menu")).map { app.see(it).visibleBounds }

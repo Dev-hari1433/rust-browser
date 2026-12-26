@@ -32,8 +32,30 @@ function read(limit) {
 }
 
 browser.runtime.sendMessage({ type: "hello" }).then((answer) => {
-  if (answer) tell({ type: "hello", tab: answer.tab });
+  if (!answer) return;
+  tell({ type: "hello", tab: answer.tab });
+  if (answer.scriptless) whenParsed(showNoscript);
 }, () => {});
+
+function whenParsed(action) {
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", action, { once: true });
+  else action();
+}
+
+// --- Pages without scripts ---
+
+/**
+ * The header that keeps the scripts out does not tell the engine to show what the page has for
+ * people without them, which is only a text to it.
+ */
+function showNoscript() {
+  for (const hidden of document.querySelectorAll("noscript")) {
+    const { head, body } = new DOMParser().parseFromString(hidden.textContent, "text/html");
+    const shown = document.createElement("span");
+    shown.append(...head.childNodes, ...body.childNodes);
+    hidden.replaceWith(shown);
+  }
+}
 
 // --- Hiding what remains of ads ---
 
@@ -83,11 +105,7 @@ function watch() {
   }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "id"] });
 }
 
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", watch, { once: true });
-} else {
-  watch();
-}
+whenParsed(watch);
 
 // --- The site's icon ---
 

@@ -19,7 +19,12 @@ function background(app) {
   });
   const registered = new Map();
   const sent = [];
+  let changes = 0;
   let deliver;
+  const tell = async (message) => {
+    deliver(message);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
   const port = {
     onDisconnect: { addListener() {} },
     onMessage: { addListener(listener) { deliver = listener; } },
@@ -40,7 +45,7 @@ function background(app) {
     ),
     tabs: { onRemoved: event("removed") },
     scripting: {
-      async unregisterContentScripts() { registered.clear(); },
+      async unregisterContentScripts() { changes++; registered.clear(); },
       async registerContentScripts(scripts) { scripts.forEach((script) => registered.set(script.id, script)); },
     },
     dns: { resolve: async (host) => ({ canonicalName: host === "metrics.news.example" ? "tracker.example" : host }) },
@@ -52,10 +57,9 @@ function background(app) {
     registered,
     before: blocking("onBeforeRequest"),
     received: blocking("onHeadersReceived"),
-    push: async (rules) => {
-      deliver({ type: "rules", rules });
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    },
+    tell,
+    push: (rules) => tell({ type: "rules", rules }),
+    changes: () => changes,
   };
 }
 
@@ -84,13 +88,20 @@ test("a request waits 50 ms and no longer, and a late answer still stops it", as
   assert.deepEqual(plain(await extension.received(late)), { cancel: true });
 });
 
+test("an answer that is very late still stops it before the page gets anything", async () => {
+  const extension = background(() => later(400, { cancel: true }));
+  const late = request("https://ads.example/x.js");
+  assert.deepEqual(plain(await extension.before(late)), {});
+  assert.deepEqual(plain(await extension.received(late)), { cancel: true });
+});
+
 test("without any answer everything loads", async () => {
   const extension = background(() => new Promise(() => {}));
   const lost = request("https://cdn.example/x.js");
   assert.deepEqual(plain(await extension.before(lost)), {});
   const start = performance.now();
   assert.deepEqual(plain(await extension.received(lost)), {});
-  assert.ok(performance.now() - start < 100);
+  assert.ok(performance.now() - start < 1100);
 });
 
 test("a whole page waits for its answer, which may be to encrypt it", async () => {
@@ -123,6 +134,19 @@ test("names of the page's own site are looked up only for strict blocking", asyn
   await own();
   await extension.before(request("https://cdn.example/m.js"));
   assert.deepEqual(asked, [null, "tracker.example", null]);
+});
+
+test("the console is listened to only with the developer tools, and nothing is registered twice", async () => {
+  const extension = background(async () => ({}));
+  await extension.push({ ...NOTHING, ads: ["m.youtube.com"] });
+  await extension.tell({ type: "console", on: true });
+  assert.deepEqual([...extension.registered.keys()], ["youtube-ads", "console"]);
+  const changes = extension.changes();
+  await extension.push({ ...NOTHING, ads: ["m.youtube.com"] });
+  await extension.tell({ type: "console", on: true });
+  assert.equal(extension.changes(), changes);
+  await extension.tell({ type: "console", on: false });
+  assert.deepEqual([...extension.registered.keys()], ["youtube-ads"]);
 });
 
 test("the scripts for YouTube follow the settings", async () => {

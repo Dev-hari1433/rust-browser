@@ -209,7 +209,12 @@ class App {
     /** Opens the menu and picks something in it. */
     fun menu(item: String) {
         tap(By.desc("Menu"))
-        see("New private tab")
+        // A busy phone can lose a touch, and people tap again.
+        if (find(By.text("New private tab"), 15_000) == null) {
+            Log.w(TAG, "LOST the touch of the menu")
+            tap(By.desc("Menu"))
+            see("New private tab")
+        }
         tapInList(item)
     }
 
