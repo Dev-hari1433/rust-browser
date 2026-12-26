@@ -3,15 +3,35 @@
 The plan and its gates are in [PRODUCTION_PLAN.md](PRODUCTION_PLAN.md). The first attempt, on
 Servo, is in the history of `main` and in pull request 3.
 
-## Milestone 1: real pages on a real phone
+All four milestones are built. The gates are decided on real phones only, and are still open.
 
-- [x] Spike: GeckoView 162 alone in a minified ARM64 app, every library ready for 16 KB pages
-- [x] `EnginePort` and `GeckoEngine`, address bar, search, progress, Back, Reload, Stop
-- [x] Error pages with technical details and "Copy error report"
-- [x] 15-second watchdog, page crash recovery, restart into a new process
-- [x] Panics and exceptions contained (R7, R8a to R8d)
-- [x] Servo, the local proxy and the patched crates removed
-- [ ] **Gate 1 on Hari's phone**
+## Built
 
-Not in this milestone, on purpose: tabs, history, bookmarks, choosing a search engine, dialogs
-of pages (`alert`, `<select>`, passwords), permissions such as location, downloads, ad blocking.
+- [x] **Milestone 1:** pages by GeckoView 162 in a minified ARM64 app, ready for 16 KB pages; error
+      pages with technical details and "Copy error report"; the 15-second notice; a page, Rust or
+      the engine can fail without taking the browser along
+- [x] **Milestone 2:** seven search engines and own ones, start page with shortcuts, tabs that come
+      back, private tabs, bookmarks, history, suggestions, questions and permissions of pages
+- [x] **Milestone 3:** ad and tracker blocker, secure connections only, link cleaning, encrypted
+      DNS, reader mode, find, zoom, desktop sites, downloads, saved pages, burning the session, dark
+      websites, own scripts and styles
+- [x] **Milestone 4:** `about:net` and the other pages for testing, crash reports, signed releases
+      from a tag, a monthly proposal of the new engine
+
+## Tested
+
+57 tests use the finished release APK from outside, on emulators with Android 8, 14 and 16. On
+Android 14 it is the ARM64 file for phones itself, run by translation. The results of
+every run are under [Actions](https://github.com/Dev-hari1433/rust-browser/actions/workflows/android.yml).
+
+## Not tested
+
+- [ ] **Gates 1 to 4 on a phone.** An early version of Milestone 1 opened and searched on Hari's
+      phone; nothing later has been tried there.
+- YouTube with sound: the site loads, but asks GitHub's emulators for a robot check instead of
+  playing. Sound and full screen are tested with a video of our own.
+- Speed, smooth scrolling, battery, mobile data, and changing from Wi-Fi to mobile data.
+- The Android 14 and 16 emulators show the colours of videos wrongly. Android 8 shows them right, so
+  the emulators' own video decoder is suspected; a phone has to show it.
+- Signing with a real key, and Google Play. Without the key, APKs carry a debug key, and Android
+  may ask to uninstall the old one first.
