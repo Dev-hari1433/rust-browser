@@ -141,7 +141,7 @@ fun StartPage(
 fun StartBackground(tab: TabInfo, settings: Settings?, picture: Bitmap?, dimmed: Boolean) {
     val brand = MaterialTheme.brand
     val surface = MaterialTheme.colorScheme.surface
-    val choice = settings?.wallpaper ?: Scenery.NONE
+    val choice = Scenery.chosen(settings?.wallpaper ?: Scenery.NONE, black = surface == Color.Black)
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(brand.canvas))) {
         when {
             // Someone looking over the shoulder should see at once that this tab is private.
@@ -150,7 +150,7 @@ fun StartBackground(tab: TabInfo, settings: Settings?, picture: Bitmap?, dimmed:
             choice != Scenery.OWN -> Scenery.of(choice, seed = tab.id)?.let { Landscape(it, Modifier.fillMaxSize()) }
         }
         val dim by animateFloatAsState(if (dimmed) 0.88f else 0f, label = "dim")
-        Spacer(Modifier.fillMaxSize().drawBehind { drawRect(surface, alpha = dim) })
+        Spacer(Modifier.fillMaxSize().drawBehind { if (dim > 0f) drawRect(surface, alpha = dim) })
     }
 }
 
@@ -547,10 +547,11 @@ fun BackgroundChoice(
     onRemove: () -> Unit,
 ) {
     fun choose(name: String) = onChange { copy(wallpaper = name) }
+    val current = Scenery.chosen(settings.wallpaper, black = MaterialTheme.colorScheme.surface == Color.Black)
 
     @Composable
     fun Choice(name: String, @StringRes label: Int, onClick: () -> Unit = { choose(name) }, content: @Composable () -> Unit) {
-        val chosen = settings.wallpaper == name
+        val chosen = current == name
         val colors = MaterialTheme.colorScheme
         Column(
             Modifier.width(76.dp).selectable(chosen, role = Role.RadioButton, onClick = onClick),

@@ -390,46 +390,47 @@ fun BrowserScreen(
             onLeaveGroup = { engine.send { leaveGroup(it.id) } },
         )
     }
-    when (overlay) {
-        Overlay.MENU -> MenuSheet(
-            engine, tab, settings, close,
-            MenuActions(
-                onShow = ::show,
-                onFind = { finding = true },
-                onSiteInfo = { overlay = Overlay.SITE_INFO },
-                onDetails = { overlay = Overlay.PAGE_DETAILS },
-                onBookmark = ::bookmark,
-                onShred = { overlay = Overlay.SHRED_SITE },
-                onClearData = { overlay = Overlay.CLEAR_DATA },
-                onExit = ::exit,
-            ),
-        )
-        Overlay.SITE_INFO -> if (tab != null) SiteInfoSheet(engine, tab, close) { overlay = Overlay.SHIELDS }
-        Overlay.SHIELDS -> if (tab != null) ShieldsSheet(engine, tab, close)
-        Overlay.CUSTOMIZE -> settings?.let { StartPageChoices(engine, it, app.wallpaper, wallpaper, close) }
-        Overlay.PAGE_DETAILS -> DetailsDialog(engine, tab, close)
-        Overlay.EDIT_BOOKMARK -> tab.shownUrl?.let { EditBookmark(engine, it, close) }
-        Overlay.CLEAR_DATA -> ClearDataDialog(engine, close)
-        Overlay.SHRED_SITE -> tab.shownUrl?.let { url ->
-            ConfirmDialog(stringResource(R.string.shred_site_question, shortAddress(url)), R.string.shred, close) {
-                engine.send { clearSiteData() }
+    // They belong to the page, and look like it.
+    PrivateColors(showsPrivate) {
+        when (overlay) {
+            Overlay.MENU -> MenuSheet(
+                engine, tab, settings, close,
+                MenuActions(
+                    onShow = ::show,
+                    onFind = { finding = true },
+                    onSiteInfo = { overlay = Overlay.SITE_INFO },
+                    onDetails = { overlay = Overlay.PAGE_DETAILS },
+                    onBookmark = ::bookmark,
+                    onShred = { overlay = Overlay.SHRED_SITE },
+                    onClearData = { overlay = Overlay.CLEAR_DATA },
+                    onExit = ::exit,
+                ),
+            )
+            Overlay.SITE_INFO -> if (tab != null) SiteInfoSheet(engine, tab, close) { overlay = Overlay.SHIELDS }
+            Overlay.SHIELDS -> if (tab != null) ShieldsSheet(engine, tab, close)
+            Overlay.CUSTOMIZE -> settings?.let { StartPageChoices(engine, it, app.wallpaper, wallpaper, close) }
+            Overlay.PAGE_DETAILS -> DetailsDialog(engine, tab, close)
+            Overlay.EDIT_BOOKMARK -> tab.shownUrl?.let { EditBookmark(engine, it, close) }
+            Overlay.CLEAR_DATA -> ClearDataDialog(engine, close)
+            Overlay.SHRED_SITE -> tab.shownUrl?.let { url ->
+                ConfirmDialog(stringResource(R.string.shred_site_question, shortAddress(url)), R.string.shred, close) {
+                    engine.send { clearSiteData() }
+                }
             }
-        }
-        Overlay.GROUP -> if (group != null) PrivateColors(tab?.private == true) {
-            CompositionLocalProvider(LocalPictures provides remember { Pictures(engine) }) {
+            Overlay.GROUP -> if (group != null) CompositionLocalProvider(LocalPictures provides remember { Pictures(engine) }) {
                 GroupSheet(engine, state, group, groupActions, onNewTab = {}, onDismiss = close)
             }
+            Overlay.CHOOSE_GROUP -> state.tabs.find { it.id == groupedTab }?.let { chosen ->
+                ChooseGroupSheet(engine, state, chosen, close)
+            }
+            Overlay.SCANNER -> Scanner(engine, close) { code ->
+                overlay = null
+                openAddress(code)
+            }
+            null -> Unit
         }
-        Overlay.CHOOSE_GROUP -> state.tabs.find { it.id == groupedTab }?.let { chosen ->
-            PrivateColors(chosen.private) { ChooseGroupSheet(engine, state, chosen, close) }
-        }
-        Overlay.SCANNER -> Scanner(engine, close) { code ->
-            overlay = null
-            openAddress(code)
-        }
-        null -> Unit
+        Prompts(engine)
     }
-    Prompts(engine)
     DownloadPermissions(engine)
     PagePermissions(engine)
     CrashNotice(engine, onView = { show(Screen.CRASH_REPORTS) })
@@ -595,7 +596,8 @@ private fun BarsAroundPage(
         GestureSigns(gestures, Modifier.padding(top = with(density) { bars.top.toDp() }))
     }
     background()
-    BoxWithConstraints(free) {
+    // Nothing of a hidden bar may be left where the phone has its own bars.
+    BoxWithConstraints(free.clipToBounds()) {
         val (wide, hasButtons, hasStrip) = plan(maxWidth)
         var lowerEdge = 0.dp
         if (hasButtons) lowerEdge += BUTTON_ROW

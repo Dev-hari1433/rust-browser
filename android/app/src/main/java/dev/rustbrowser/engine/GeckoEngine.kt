@@ -83,7 +83,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     private val notifications = SiteNotifications(context)
     private val documents = File(context.filesDir, "documents")
 
-    private var view: GeckoView? = null
+    private var view: PageView? = null
     private var visible = false
     private var active: ULong? = null
 
@@ -440,6 +440,8 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         page.session.mediaSessionDelegate = page.media
         page.session.promptDelegate = prompts.of(page)
         page.session.permissionDelegate = prompts.permissionsOf(page)
+        val input = page.session.textInput
+        input.setDelegate(CursorWatch(input.delegate) { if (view?.session === page.session) view?.onCursor() })
         extension?.watch(page)
         // Creates it. Gecko leaves out every page that arrives before it is there, and the view
         // would only ask for it later: such a page would be empty for screen readers.

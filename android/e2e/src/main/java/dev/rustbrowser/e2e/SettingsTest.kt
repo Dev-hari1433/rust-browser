@@ -274,7 +274,7 @@ class SettingsTest : FeatureTest() {
         app.tap("Harbor")
         app.seeInPage("My own home")
         app.goHome()
-        app.see("Harbor").longClick()
+        app.see("Harbor").hold()
         app.tap("Remove")
         app.seeNoMore(By.text("Harbor"))
 

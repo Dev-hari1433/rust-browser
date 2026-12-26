@@ -35,7 +35,7 @@ class PagesTest : FeatureTest() {
 
         // Holding a button lists where the tab has been.
         app.openMenu()
-        app.see(By.desc("Forward")).longClick()
+        app.see(By.desc("Forward")).hold()
         app.see("Page three")
         app.screenshot("tab-history")
         app.tap("Page three")
@@ -77,6 +77,25 @@ class PagesTest : FeatureTest() {
         app.see(By.textContains("send your entries once more"))
         app.tap("OK")
         app.waitUntil("it is sent again") { site.hits("/sent") == 2 }
+    }
+
+    /** Every letter has to find its place, however fast they come. */
+    @Test
+    fun aRealKeyboardTypesInOrder() {
+        site.page(
+            "/write", "Write", "#fff",
+            """<h1>Write</h1><textarea id=text autocorrect=on autocapitalize=off aria-label='Your text' style='width:90%;height:120px'></textarea>
+               <script>text.onfocus = () => say('focused'); text.oninput = () => say('has:' + text.value + ';')</script>""",
+        )
+        open("/write", "Write")
+        app.tap(By.pkg(APP).clazz("android.widget.EditText"))
+        site.waitForWords("focused")
+        SystemClock.sleep(1_500)
+        val words = "thequickbrownfoxjumpsoverthelazydogandrunsawayintothedarkforest"
+        app.shell("input text $words")
+        site.waitForWords("has:$words;")
+        app.shell("input text ${words.reversed()}")
+        site.waitForWords("has:$words${words.reversed()};")
     }
 
     @Test

@@ -2,6 +2,7 @@ package dev.rustbrowser.ui
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
@@ -10,9 +11,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.material3.MaterialTheme
 import dev.rustbrowser.R
 import kotlin.math.PI
 import kotlin.math.sin
@@ -82,6 +84,11 @@ enum class Scenery(
         const val OWN = "own"
         const val NONE = "none"
 
+        /** Nothing was chosen yet: a landscape, except for those who asked for black screens. */
+        private const val AUTO = "auto"
+
+        fun chosen(id: String, black: Boolean) = if (id != AUTO) id else if (black) NONE else RANDOM
+
         /** Null for a plain background. The [seed] decides where the user left it open. */
         fun of(id: String, seed: ULong): Scenery? = when (id) {
             NONE -> null
@@ -100,7 +107,8 @@ fun Landscape(scenery: Scenery, modifier: Modifier = Modifier) {
     // On black screens, the nearest hill joins the black bar below it.
     val nearest = MaterialTheme.colorScheme.surface
     Spacer(
-        modifier.drawWithCache {
+        // Kept as a picture, so that what moves in front of it does not have it painted again.
+        modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
             val horizon = size.height * HORIZON
             val sky = Brush.verticalGradient(light.sky, endY = horizon + size.height * 0.1f)
             val sun = Offset(size.width * scenery.sun.x, size.height * scenery.sun.y)

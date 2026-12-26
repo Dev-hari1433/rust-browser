@@ -204,6 +204,7 @@ pub struct BrowserConfig {
     pub menu_order: Vec<String>,
     pub menu_hidden: Vec<String>,
     /// The picture behind the start page: the name of one, `random`, `own` or `none`.
+    /// `auto`, as long as the user chose nothing, leaves it to the theme.
     pub wallpaper: String,
     pub top_sites: TopSites,
     /// Sites that the user does not want to see among the frequent ones.
@@ -299,7 +300,7 @@ impl Default for BrowserConfig {
             toolbar_shortcut: ToolbarShortcut::default(),
             menu_order: Vec::new(),
             menu_hidden: Vec::new(),
-            wallpaper: "random".into(),
+            wallpaper: "auto".into(),
             top_sites: TopSites::default(),
             hidden_top_sites: Vec::new(),
             fresh_start_minutes: 0,

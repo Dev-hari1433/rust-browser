@@ -736,3 +736,9 @@ class App {
         )
     }
 }
+
+/**
+ * Holds a finger on it. `longClick` lifts it after 600 ms, and a phone that is just drawing for 200 ms
+ * then sees finger down and up at once: a tap.
+ */
+fun UiObject2.hold() = click(1_500)

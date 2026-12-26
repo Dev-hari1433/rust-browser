@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -79,7 +80,8 @@ fun BottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, scrolls: B
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         val scroll = if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier
-        Column(modifier.then(scroll).padding(bottom = 16.dp), content = content)
+        // Its window reaches behind the keyboard.
+        Column(modifier.imePadding().then(scroll).padding(bottom = 16.dp), content = content)
     }
 }
 

@@ -102,7 +102,7 @@ fun AdblockScreen(engine: BrowserEngine, state: BrowserState, onBack: () -> Unit
             ) { Text(stringResource(R.string.update_filters)) }
 
             Section(R.string.filter_lists)
-            info.lists.forEach { list ->
+            info.lists.filter { it.enabled }.forEach { list ->
                 val time = list.updatedAtMillis?.let { DateFormat.getDateTimeInstance().format(Date(it)) }
                 ListItem(
                     headlineContent = { Text(list.name) },

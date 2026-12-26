@@ -194,7 +194,7 @@ jobs:
         # Not swiftshader_indirect: it is deprecated, and it hangs on YouTube.
         gpu: ${{ fromJSON(inputs.gpus || '["swangle_indirect"]') }}
         # Side by side, so that nobody waits two hours for the results.
-        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["PagesTest TabsTest PrivacyTest", "PromptsTest LibraryTest MicrophoneTest BarsTest", "SettingsTest VideoTest", "FaultsTest LiveSitesTest YouTubeTest"]') }}
+        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["PagesTest TabsTest PrivacyTest", "PromptsTest LibraryTest MicrophoneTest BarsTest", "SettingsTest VideoTest SpeedTest", "FaultsTest LiveSitesTest YouTubeTest"]') }}
     steps:
       # Now and then one of GitHub's machines has no way out for some minutes.
       - uses: actions/checkout@v6

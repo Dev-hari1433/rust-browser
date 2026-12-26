@@ -2,9 +2,15 @@ package dev.rustbrowser.engine
 
 import android.content.Context
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
+import android.view.inputmethod.CursorAnchorInfo
+import android.view.inputmethod.ExtractedText
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputMethodManager
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 
 /** The view that pages are in. */
@@ -36,6 +42,30 @@ class PageView(context: Context) : GeckoView(context) {
         return super.onTouchEvent(event)
     }
 
+    private val keyboard = context.getSystemService(InputMethodManager::class.java)
+    private val keys = TypedKeys<KeyEvent>(::pass) { time, action -> postDelayed(action, time) }
+
+    /** The page has said where the cursor is. */
+    fun onCursor() = keys.settle()
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = typed(event) || super.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean = typed(event) || super.onKeyUp(keyCode, event)
+
+    /** Only what goes into a text field queues: games want their keys at once. */
+    private fun typed(event: KeyEvent): Boolean {
+        if (event.isSystem || event.keyCode == KeyEvent.KEYCODE_BACK) return false
+        val isLetter = event.action == KeyEvent.ACTION_DOWN && event.unicodeChar != 0 && !event.isCtrlPressed && !event.isMetaPressed &&
+            keyboard.isActive(this) && keyboard.isAcceptingText
+        if (!isLetter && !keys.isBusy) return false
+        keys.type(event, isLetter)
+        return true
+    }
+
+    private fun pass(event: KeyEvent) {
+        if (event.action == KeyEvent.ACTION_UP) super.onKeyUp(event.keyCode, event) else super.onKeyDown(event.keyCode, event)
+    }
+
     /** Null as long as nothing covers the page. */
     private var covered: Int? = null
 
@@ -65,6 +95,28 @@ class PageView(context: Context) : GeckoView(context) {
         }
         return named
     }
+}
+
+/** Tells of the cursor, and leaves the keyboard on the screen to [usual]. */
+class CursorWatch(
+    private val usual: GeckoSession.TextInputDelegate,
+    private val onCursor: () -> Unit,
+) : GeckoSession.TextInputDelegate {
+    override fun updateSelection(session: GeckoSession, selStart: Int, selEnd: Int, compositionStart: Int, compositionEnd: Int) {
+        usual.updateSelection(session, selStart, selEnd, compositionStart, compositionEnd)
+        onCursor()
+    }
+
+    override fun restartInput(session: GeckoSession, reason: Int) = usual.restartInput(session, reason)
+
+    override fun showSoftInput(session: GeckoSession) = usual.showSoftInput(session)
+
+    override fun hideSoftInput(session: GeckoSession) = usual.hideSoftInput(session)
+
+    override fun updateExtractedText(session: GeckoSession, request: ExtractedTextRequest, text: ExtractedText) =
+        usual.updateExtractedText(session, request, text)
+
+    override fun updateCursorAnchorInfo(session: GeckoSession, info: CursorAnchorInfo) = usual.updateCursorAnchorInfo(session, info)
 }
 
 /**

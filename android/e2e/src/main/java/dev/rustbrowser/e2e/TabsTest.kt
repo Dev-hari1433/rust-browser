@@ -84,7 +84,7 @@ class TabsTest : FeatureTest() {
     fun tabsLiveInGroups() {
         openRedAndGreen()
         app.openTabs()
-        app.see(By.res("tab-0")).longClick()
+        app.see(By.res("tab-0")).hold()
         app.tap("Add to group")
         app.see("New group")
         app.fill("Trip")

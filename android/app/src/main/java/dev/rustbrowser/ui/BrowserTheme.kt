@@ -103,9 +103,21 @@ fun SystemBars(background: Color) {
 /** Makes private tabs look different at first sight, whatever the theme. */
 @Composable
 fun PrivateColors(private: Boolean, content: @Composable () -> Unit) {
-    val brand = if (private) PRIVATE_BRAND else MaterialTheme.brand
+    val black = MaterialTheme.colorScheme.background == Color.Black
+    val brand = when {
+        !private -> MaterialTheme.brand
+        black -> PRIVATE_BRAND.copy(canvas = listOf(Color.Black, Color.Black))
+        else -> PRIVATE_BRAND
+    }
     CompositionLocalProvider(LocalBrandColors provides brand) {
-        MaterialTheme(if (private) PRIVATE_COLORS else MaterialTheme.colorScheme, content = content)
+        MaterialTheme(
+            when {
+                !private -> MaterialTheme.colorScheme
+                black -> PRIVATE_ON_BLACK
+                else -> PRIVATE_COLORS
+            },
+            content = content,
+        )
     }
 }
 
@@ -218,6 +230,11 @@ private val PRIVATE_COLORS = darkColorScheme(
     onSurfaceVariant = Color(0xFFC9BCDD),
     outline = Color(0xFF9688AD),
     outlineVariant = Color(0xFF43375C),
+)
+
+private val PRIVATE_ON_BLACK = PRIVATE_COLORS.copy(
+    background = Color.Black, surface = Color.Black, surfaceDim = Color.Black, surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0E0A17), surfaceContainer = Color(0xFF150F22),
 )
 
 /** Black pixels are switched off on an OLED screen. */

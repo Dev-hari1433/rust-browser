@@ -1,5 +1,6 @@
 package dev.rustbrowser.ui
 
+import android.net.Uri
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.Animatable
@@ -678,6 +679,12 @@ fun Suggestions(
     val text = if (typed == url) "" else typed.trim()
     var suggestions by remember { mutableStateOf(emptyList<Suggestion>()) }
     var searches by remember { mutableStateOf(emptyList<String>()) }
+    // Most of what is typed here goes to the search engine, whose connection takes the longest part.
+    LaunchedEffect(engine, private) {
+        if (private) return@LaunchedEffect
+        val host = engine.ask(null) { settings().searchTemplate }?.let { Uri.parse(it).host }
+        if (host != null) engine.preconnect("https://$host/")
+    }
     // A slow answer to an earlier text is cancelled, and cannot replace a newer one.
     LaunchedEffect(text) { suggestions = engine.ask(emptyList()) { this.suggestions(text, SUGGESTIONS) } }
     // The connection is there by the time that Go is pressed. A private tab tells nobody.
