@@ -4,7 +4,10 @@
 an interface and icon of the first rank, the download crash, honest tests, and a build that is ready
 for release.
 
-**In short:** @SHORT@
+**In short:** everything on the list is built, and all checks are green in [run 60](https://github.com/Dev-hari1433/rust-browser/actions/runs/51946360630). Of the 67 tests
+of the finished APK, 66 pass. The last one, a YouTube video with sound, could not be tried, because YouTube
+asks the test machines to prove that they are a person. The download crash was never seen on a test machine,
+so its fix is the likely one and not a proven one. What only a phone can show is listed at the end.
 
 ## A. YouTube
 
@@ -32,8 +35,9 @@ for release.
 The Shields panel names what was blocked on the page, and the start page counts everything. Requests
 are counted exactly. Data and time saved are estimates from that number, and are labelled so.
 
-**What this proves, and what not.** On the real youtube.com, a script in the page saw an answer with four fields, three of them
-for ads, and only the one about the video was left. YouTube asks GitHub's machines to prove that they
+**What this proves, and what not.** On the real youtube.com, a test script gave the page a made-up answer with four fields,
+three of them for ads. Only the one about the video was left, and with the shield down all four were there.
+Real ads were not seen there. YouTube asks GitHub's machines to prove that they
 are a person and plays nothing there, so **a whole video without ads can only be seen on a phone.** YouTube changes its pages often and on purpose, so no
 blocker can promise that this lasts.
 
@@ -100,7 +104,51 @@ room; ads in YouTube's answers; YouTube in airplane mode. That makes 67 tests of
 
 ## E. Scorecard
 
-@SCORE@
+Built from commit `edefb61` in [run 60](https://github.com/Dev-hari1433/rust-browser/actions/runs/51946360630).
+
+| | Result |
+|---|---|
+| Rust | 344 tests pass, none fail |
+| App | Unit tests and lint pass |
+| Minified ARM64 APK on Android 14 | 66 of 67 tests pass, one not proven (YouTube with sound), none fail |
+| Crashes of the browser during the tests | None. The tests crash a page on purpose |
+| `rust-browser-arm64-v8a.apk` | 105,017,056 bytes |
+| `rust-browser.aab` | 119,064,956 bytes |
+| Pages of 16 KB | All 18 ARM64 libraries, in the APK and in the AAB |
+| Signature | Debug key, made anew for every build |
+
+SHA-256:
+
+```
+376da92ddc60e60035ad683f8e37aa45635dd0549e878b132ebf59e7e1e93e4e  rust-browser-arm64-v8a.apk
+a01e79266853bcc9dfd76a493c019cdffec7db0277853a249db36408f6e19a2e  rust-browser.aab
+```
+
+Because the debug key changes, an older test version has to be uninstalled before this one is installed.
+That deletes its bookmarks and settings. A release key of one's own ends this.
+
+What the check of the APK printed (the AAB gives the same for each library):
+
+```
+libEGL_angle.so: AArch64, made for pages of 16 KB
+libGLESv2_angle.so: AArch64, made for pages of 16 KB
+libandroidx.graphics.path.so: AArch64, made for pages of 16 KB
+libbrowser_ffi.so: AArch64, made for pages of 16 KB
+libclearkey.so: AArch64, made for pages of 16 KB
+libcrashhelper.so: AArch64, made for pages of 16 KB
+libcrashtools.so: AArch64, made for pages of 16 KB
+libfreebl3.so: AArch64, made for pages of 16 KB
+libgkcodecs.so: AArch64, made for pages of 16 KB
+libjnidispatch.so: AArch64, made for pages of 16 KB
+liblgpllibs.so: AArch64, made for pages of 16 KB
+libmozavcodec.so: AArch64, made for pages of 16 KB
+libmozavutil.so: AArch64, made for pages of 16 KB
+libmozglue.so: AArch64, made for pages of 16 KB
+libnss3.so: AArch64, made for pages of 16 KB
+libplugin-container.so: AArch64, made for pages of 16 KB
+libsoftokn3.so: AArch64, made for pages of 16 KB
+libxul.so: AArch64, made for pages of 16 KB
+```
 
 ## Not proven here
 
