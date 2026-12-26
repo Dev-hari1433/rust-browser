@@ -90,6 +90,9 @@ class PageGestures(
     val bars: Bars,
 ) : TouchHost {
     var canHide = false
+
+    /** Whether pulling the page down loads it again. */
+    var canPull = true
     var canGoBack = false
     var canGoForward = false
     var onReload: () -> Unit = {}
@@ -112,6 +115,7 @@ class PageGestures(
     override fun areBarsShown() = bars.hidden == 0f
 
     override fun onPull(distance: Float) {
+        if (!canPull) return
         val next = resisted(distance)
         if (next >= 1 && pulled < 1) feel()
         pulled = next

@@ -15,13 +15,6 @@ import org.junit.runner.RunWith
 /** Settings count only if they change what the browser does. */
 @RunWith(AndroidJUnit4::class)
 class SettingsTest : FeatureTest() {
-    private fun leaveSettings() {
-        // Written before the screen goes.
-        SystemClock.sleep(1_000)
-        app.back()
-        app.see(App.address)
-    }
-
     @Test
     fun searchEngines() {
         site.on("/find") { Answer(site.html("Results", "#fff", "<h1>Found</h1>")) }
@@ -30,7 +23,7 @@ class SettingsTest : FeatureTest() {
 
         app.openSettings()
         app.screenshot("settings")
-        app.tapInList("Search engine")
+        app.setting("Search engine")
         for (name in listOf("DuckDuckGo", "Google", "Brave Search", "Startpage", "Bing", "Ecosia", "Wikipedia")) {
             app.reach(By.text(name))
         }
@@ -46,18 +39,17 @@ class SettingsTest : FeatureTest() {
         app.tapInList("Harbor")
         app.back()
         app.see("Harbor")
-        leaveSettings()
+        app.leaveSettings()
         app.type("tide table")
         app.seeInPage("Found")
         assertEquals(listOf("tide table"), searched())
 
         // For one search only, from the start page.
         app.openSettings()
-        app.tapInList("Search engine")
+        app.setting("Search engine")
         app.reach(By.text("Wikipedia"))
         app.tap("Wikipedia")
-        app.back()
-        leaveSettings()
+        app.leaveSettings()
         app.tap(App.address)
         app.fill("moon & sun")
         app.waitUntil("the engine is offered") {
@@ -77,16 +69,139 @@ class SettingsTest : FeatureTest() {
     }
 
     @Test
+    fun everyGroupOpensAndTheSearchLeadsThere() {
+        app.openSettings()
+        val screens = listOf(
+            "Shields and privacy" to "Trackers and ads", "Search engines" to "Search engine in private tabs",
+            "Tabs and tab groups" to "Tab groups", "Home page" to "Home button", "Notifications" to "Media controls",
+            "Appearance" to "Theme", "New tab page" to "Background", "Videos" to "Small window for videos",
+            "Accessibility" to "Zoom for all sites", "Site settings" to "Pop-up windows", "Downloads" to "Ask where to save",
+            "Scripts and styles" to "New script", "Diagnostics and about" to "Crash reports",
+        )
+        for ((name, setting) in screens) {
+            app.tapInList(name)
+            app.see(setting)
+            app.screenshot("settings-${name.lowercase().replace(' ', '-')}")
+            app.back()
+            app.see(By.res("settings-search"))
+            if (app.find(By.text(name), 500) == null) repeat(3) { app.swipeDown() }
+        }
+        app.findSetting("uBlock Quick Fixes")
+        app.see("Content filtering")
+        app.see("EasyPrivacy")
+        app.screenshot("settings-content-filtering")
+        app.findSetting("AdGuard Mobile Ads")
+        app.see("Add a list by its address")
+        app.leaveSettings()
+        app.openSettings()
+        app.fill("no such setting")
+        app.see("No setting found. Try another word.")
+        app.leaveSettings()
+    }
+
+    @Test
+    fun theBarsFollowTheSettings() {
+        site.page("/page", "A page")
+        app.openSettings()
+        app.setting("Back and Forward in the bottom toolbar")
+        app.tapInList("Button next to the address")
+        app.tap("New tab")
+        app.leaveSettings()
+        open("/page", "A page")
+        app.tap(By.desc("Back"))
+        app.see(By.res("start-page"))
+        app.tap(By.desc("Forward"))
+        app.seeInPage("A page")
+        app.screenshot("bars-with-everything")
+        app.tap(By.desc("New tab"))
+        tabCount(2)
+
+        app.openSettings()
+        app.setting("Bottom toolbar")
+        app.leaveSettings()
+        app.seeNoMore(By.desc("Start a search"))
+        val (bar, menu, tabs) = listOf(App.address, By.desc("Menu"), By.res("tabs-button")).map { app.see(it).visibleBounds }
+        assertTrue("$bar $tabs $menu", bar.right <= tabs.left && tabs.right <= menu.left)
+        app.screenshot("bars-only-at-the-top")
+        app.menu("Home page")
+        app.see(By.res("start-page"))
+    }
+
+    @Test
+    fun scriptsCanBeForbiddenEverywhere() {
+        site.page("/scripts", "Scripts", "#fff", "<h1>Scripts</h1><noscript>It rests</noscript><script>say('a script ran')</script>")
+        app.openSettings()
+        app.setting("Block scripts")
+        app.leaveSettings()
+        open("/scripts", "Scripts")
+        app.seeInPage("It rests")
+        assertFalse(site.heard("a script ran"))
+        // For this site, the user knows better.
+        app.openShields()
+        app.tapInList("Block scripts")
+        site.waitForWords("a script ran")
+    }
+
+    @Test
+    fun articlesAreOfferedToTheReader() {
+        val text = "The sea rises and falls twice a day, because the moon pulls at it. ".repeat(8)
+        site.page("/story", "Story", "#0f0", "<article><h1>Story</h1>" + "<p>$text</p>".repeat(6) + "</article><aside>Things to buy</aside>")
+        app.withLongMessages {
+            open("/story", "Story")
+            app.see("This page has an article.")
+            app.screenshot("reader-offer")
+            app.tap("Open in reader")
+            app.waitUntil("only the article is left") { "The sea rises" in app.pageTexts() && "Things to buy" !in app.pageTexts() }
+        }
+    }
+
+    @Test
+    fun privateTabsCanBeLocked() {
+        site.page("/secret", "Secret")
+        app.openSettings()
+        app.withLongMessages {
+            app.setting("Lock private tabs")
+            app.see("Set a screen lock for this phone first.")
+        }
+        app.shell("locksettings set-pin 1234")
+        try {
+            app.tapInList("Lock private tabs")
+            app.leaveSettings()
+            app.menu("New private tab")
+            app.see("Private tab")
+            open("/secret", "Secret")
+            app.device.pressHome()
+            app.waitUntil("the app is left") { app.appOnTop() != APP }
+            app.shell("am start -n $APP/.MainActivity")
+            app.see("Private tabs are locked")
+            assertFalse("Secret" in app.visibleTexts())
+            app.tap("Go to normal tabs")
+            app.see(App.address)
+            app.openTabs()
+            app.tap(By.textStartsWith("Private ("))
+            app.see("Private tabs are locked")
+            app.tap("Unlock")
+            app.waitUntil("Android asks for the PIN") { app.appOnTop() != APP || app.find(By.textContains("PIN"), 0) != null }
+            SystemClock.sleep(1_500)
+            app.shell("input text 1234")
+            app.device.pressEnter()
+            app.see("Secret")
+        } finally {
+            app.shell("locksettings clear --old 1234")
+        }
+    }
+
+    @Test
     fun appearanceStaysAfterARestart() {
         site.page("/white", "White page", "#fff", "<h1>White page</h1><script>say('dark ' + matchMedia('(prefers-color-scheme: dark)').matches)</script>")
         fun barAtTheTop() = app.see(App.address).visibleBounds.centerY() < app.device.displayHeight / 2
         val before = barAtTheTop()
         app.openSettings()
-        app.tapInList("Address bar")
+        app.setting("Address bar")
         app.tap(if (before) "At the bottom" else "At the top")
         app.tapInList("Theme")
         app.tap("Black")
-        leaveSettings()
+        app.leaveSettings()
         assertEquals("the bar moved", !before, barAtTheTop())
         app.waitForColor(Color.BLACK, 0.02f, 0.5f)
         app.screenshot("black-start-page")
@@ -95,8 +210,8 @@ class SettingsTest : FeatureTest() {
         // The page has no dark design, and is not changed without being asked.
         app.waitForColor(Color.WHITE)
         app.openSettings()
-        app.tapInList("Dark websites")
-        leaveSettings()
+        app.setting("Dark websites")
+        app.leaveSettings()
         app.type(site.url("/white"))
         app.waitUntil("the page is dark") { Color.luminance(app.color()) < 0.1f }
         app.screenshot("dark-website")
@@ -164,11 +279,11 @@ class SettingsTest : FeatureTest() {
         app.seeNoMore(By.text("Harbor"))
 
         app.openSettings()
-        app.tapInList("Use a website as home page")
-        app.tapInList("Home page")
+        app.setting("Use a website as home page")
+        app.tapInList("Address of the home page")
         app.fill(site.url("/home"))
         app.tap("Save")
-        leaveSettings()
+        app.leaveSettings()
         app.goHome()
         app.seeInPage("My own home")
         // New tabs still offer everything that the start page has.
@@ -180,7 +295,7 @@ class SettingsTest : FeatureTest() {
     fun ownScriptsAndStyles() {
         site.page("/plain", "Plain", "#fff")
         app.openSettings()
-        app.tapInList("Scripts and styles")
+        app.findSetting("Scripts and styles")
         app.tap("New script")
         app.fill(
             "// ==UserScript==\n// @name Greeter\n// @match http://127.0.0.1/*\n// @run-at document-end\n// ==/UserScript==\n" +
@@ -195,17 +310,15 @@ class SettingsTest : FeatureTest() {
         app.tap("Save")
         app.see(By.textContains("Style"))
         app.screenshot("scripts-and-styles")
-        app.back()
-        leaveSettings()
+        app.leaveSettings()
         open("/plain", "Plain")
         app.seeInPage("Added by my script")
         app.waitForColor(PagesTest.GREEN)
 
         app.openSettings()
-        app.tapInList("Scripts and styles")
+        app.findSetting("Scripts and styles")
         app.tap(By.desc("Greeter"))
-        app.back()
-        leaveSettings()
+        app.leaveSettings()
         app.type(site.url("/plain?again"))
         app.waitForColor(PagesTest.GREEN)
         app.seeInPage("Plain")
@@ -216,25 +329,25 @@ class SettingsTest : FeatureTest() {
     @Test
     fun privateDnsIsReallyUsed() {
         app.openSettings()
-        app.tapInList("Private DNS")
+        app.setting("Private DNS")
         app.screenshot("private-dns")
         app.tap("Always, or load nothing")
-        leaveSettings()
+        app.leaveSettings()
         app.type("https://example.com")
         app.seeInPage("Example Domain")
         // With a server that does not exist, nothing may load any more.
         app.openSettings()
-        app.tapInList("Private DNS server")
+        app.setting("Private DNS server")
         app.fill("https://127.0.0.1:9/dns-query")
         app.tap("Save")
-        leaveSettings()
+        app.leaveSettings()
         app.type("https://www.wikipedia.org/?fresh")
         app.see("This site cannot be found", 60_000)
         // Off is the way out.
         app.openSettings()
-        app.tapInList("Private DNS")
+        app.setting("Private DNS")
         app.tap("Off: ask the network’s server")
-        leaveSettings()
+        app.leaveSettings()
         app.tap("Try again")
         app.waitUntil("the site is there", 60_000) { "Wikipedia" in app.pageTexts() }
     }
@@ -242,8 +355,8 @@ class SettingsTest : FeatureTest() {
     @Test
     fun developerTools() {
         app.openSettings()
-        app.tapInList("Developer tools")
-        leaveSettings()
+        app.setting("Developer tools")
+        app.leaveSettings()
         site.page("/debug", "Debug", "#fff", "<h1>Debug</h1><script>console.log('a message for the console'); fetch('/data')</script>")
         open("/debug", "Debug")
         app.type("about:inspector")

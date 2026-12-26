@@ -139,7 +139,7 @@ class TabsTest : FeatureTest() {
         app.seeInPage("Red")
 
         app.openSettings()
-        app.tapInList("Reopen tabs at the next start")
+        app.setting("Reopen tabs at the next start")
         SystemClock.sleep(3_000)
         app.start()
         app.see(By.res("start-page"))
@@ -149,10 +149,10 @@ class TabsTest : FeatureTest() {
     @Test
     fun tabsBeyondTheLimitSleepAndWakeUp() {
         app.openSettings()
-        app.tapInList("Pages kept in memory")
+        app.setting("Pages kept in memory")
         app.tap("2")
         app.see(By.text("2"))
-        app.back()
+        app.leaveSettings()
         open("/blue", "Blue")
         open("/red", "Red")
         for (path in listOf("/green" to "Green", "/blue" to "Blue")) {

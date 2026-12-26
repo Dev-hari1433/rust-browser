@@ -280,6 +280,7 @@ class PageExtension(
                 }
                 if (console) core.engineNews(EngineNews.Console(page.tab, level, message.getString("message")))
             }
+            "article" -> host.onArticle(page.tab, message.getString("url"))
             "html" -> waiting.remove(message.getInt("id"))?.invoke(message.text("html"))
         }
     }

@@ -85,10 +85,8 @@ class VideoTest : FeatureTest() {
         // Without it, the phone is quiet as soon as the app is left.
         app.shell("am start -n $APP/.MainActivity")
         app.openSettings()
-        app.tapInList("Play videos in the background")
-        SystemClock.sleep(1_000)
-        app.back()
-        app.see(App.address)
+        app.setting("Play videos in the background")
+        app.leaveSettings()
         assertItGoesOn("the setting is about the background only")
         app.device.pressHome()
         app.waitUntil("it is silent") { !app.isPlayingSound() }

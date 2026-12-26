@@ -33,8 +33,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +49,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -150,7 +153,9 @@ fun BrowserScreen(engine: BrowserEngine) {
         FailureScreen(reason) { scope.launch { copyFailure(context, engine, reason) } }
         return
     }
-    HidePrivateTabs(tab?.private == true || (screen == Screen.TABS && privateTabs))
+    val showsPrivate = tab?.private == true || (screen == Screen.TABS && privateTabs)
+    HidePrivateTabs(showsPrivate && settings?.privateScreenshotsBlocked != false)
+    val lock = rememberPrivateLock(engine, enabled = settings?.lockPrivateTabs == true, hasPrivateTabs = state.tabs.any { it.private })
 
     fun stopEditing() {
         // Give the focus to the page. Merely clearing it would hand it straight back to
@@ -184,7 +189,11 @@ fun BrowserScreen(engine: BrowserEngine) {
     BackHandler(enabled = fullScreen, onBack = engine::exitFullScreen)
     FullScreen(engine, activity, fullScreen)
 
+    // They tell of the page as well.
+    LaunchedEffect(lock.closed) { if (lock.closed) overlay = null }
+    ReaderOffer(engine, tab, snackbar, enabled = settings?.offerReader == true && screen == null)
     val gestures = rememberPageGestures()
+    gestures.canPull = settings?.pullToRefresh != false
     BarsFollow(gestures, tab, engine, canHide = settings?.hideToolbar != false && screen == null && draft == null && !finding)
     val choices = remember(settings) { BarChoices(settings) }
     val listen = rememberVoiceSearch(engine) { openAddress(it) }
@@ -244,7 +253,7 @@ fun BrowserScreen(engine: BrowserEngine) {
         PrivateColors(tab?.private == true) {
             SystemBars(if (screen == null) MaterialTheme.colorScheme.surface else themeColor)
             // What a screen covers is not there for screen readers either.
-            Surface(if (screen == null) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
+            Surface(if (screen == null && !(showsPrivate && lock.closed)) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
                 BarsAroundPage(
                     gestures,
                     fullScreen = fullScreen,
@@ -313,7 +322,7 @@ fun BrowserScreen(engine: BrowserEngine) {
                 Screen.HISTORY -> HistoryScreen(engine, back, ::openAddress)
                 Screen.DOWNLOADS -> DownloadsScreen(engine, back)
                 Screen.SAVED_PAGES -> SavedPagesScreen(engine, back, onOpened = toPage)
-                Screen.SETTINGS -> SettingsScreen(engine, back, ::show, onClearData = { overlay = Overlay.CLEAR_DATA })
+                Screen.SETTINGS -> SettingsScreen(engine, app.wallpaper, back, ::show, onClearData = { overlay = Overlay.CLEAR_DATA })
                 Screen.SEARCH_ENGINES -> SearchEnginesScreen(engine, back)
                 Screen.USER_CONTENT -> UserContentScreen(engine, back)
                 Screen.PERFORMANCE -> PerformanceScreen(engine, state, back)
@@ -324,6 +333,15 @@ fun BrowserScreen(engine: BrowserEngine) {
                 Screen.CRASH_REPORTS -> CrashReportsScreen(engine, back)
                 Screen.MENU_ENTRIES -> MenuEntriesScreen(engine, back)
                 Screen.RECENT_TABS -> RecentTabsScreen(engine, back, onOpened = toPage)
+            }
+        }
+        if (showsPrivate && lock.closed) {
+            // The page behind it neither shows nor says anything, and gets no touches.
+            LockedTabs(lock) {
+                privateTabs = false
+                toPage()
+                val normal = state.tabs.lastOrNull { !it.private }
+                engine.send { if (normal != null) activateTab(normal.id) else newTab(false) }
             }
         }
         if (screen != null) {
@@ -444,6 +462,23 @@ private fun CrashNotice(engine: BrowserEngine, onView: () -> Unit) {
         },
         dismissButton = { TextButton({ open = false }) { Text(stringResource(R.string.not_now)) } },
     )
+}
+
+/** Asks once for every site, and not again before the next start of the app. */
+@Composable
+private fun ReaderOffer(engine: BrowserEngine, tab: TabInfo?, snackbar: SnackbarHostState, enabled: Boolean) {
+    val asked = remember { mutableSetOf<String>() }
+    val shown by rememberUpdatedState(tab)
+    val text = stringResource(R.string.reader_offer)
+    val yes = stringResource(R.string.reader_open)
+    LaunchedEffect(engine, enabled) {
+        if (enabled) engine.articles.collectLatest { article ->
+            val page = shown?.takeIf { it.id == article.tab && it.url == article.url && !it.readerActive } ?: return@collectLatest
+            if (!asked.add(page.host)) return@collectLatest
+            val answer = snackbar.showSnackbar(text, yes, withDismissAction = true, duration = SnackbarDuration.Short)
+            if (answer == SnackbarResult.ActionPerformed && shown?.id == article.tab) engine.send { toggleReader() }
+        }
+    }
 }
 
 /** Keeps private pages out of screenshots and the list of recent apps. */

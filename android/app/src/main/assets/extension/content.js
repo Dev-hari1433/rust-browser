@@ -130,6 +130,27 @@ if (isTop) {
   else addEventListener("load", report, { once: true });
 }
 
+// --- Offering the reader mode ---
+
+/** Whether most of the page is one long text, as in an article. */
+function hasArticle() {
+  if (location.pathname === "/") return false;
+  let length = 0;
+  for (const paragraph of document.querySelectorAll("p")) {
+    // Hidden ones have no boxes.
+    const text = paragraph.textContent.trim().length;
+    if (text >= 140 && !paragraph.closest("li, nav, aside, footer") && paragraph.getClientRects().length) length += text;
+    if (length >= 2000) return true;
+  }
+  return false;
+}
+
+if (isTop) {
+  const offer = () => { if (hasArticle()) tell({ type: "article", url: location.href }); };
+  if (document.readyState === "complete") offer();
+  else addEventListener("load", offer, { once: true });
+}
+
 // --- For console.js ---
 
 globalThis.reportToApp = (level, message) => tell({ type: "console", level, message: message.slice(0, 4000) });

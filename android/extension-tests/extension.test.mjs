@@ -186,7 +186,7 @@ async function iconOf(links) {
     window, URL, setTimeout, console,
     location: { href: "https://news.example/today" },
     MutationObserver: class { observe() {} },
-    document: { readyState: "complete", documentElement: element, querySelectorAll: () => elements },
+    document: { readyState: "complete", documentElement: element, querySelectorAll: (what) => what === "p" ? [] : elements },
     browser: {
       runtime: {
         connectNative: () => ({ onMessage: { addListener() {} }, postMessage() {} }),
@@ -206,6 +206,39 @@ test("the app hears of the icon that looks best on a tile", async () => {
   assert.equal(await iconOf([icon("https://x.test/huge", "icon", "1024x1024"), icon("https://x.test/a", "apple-touch-icon")]), "https://x.test/a");
   // Data in the page itself is no address that the app could load.
   assert.equal(await iconOf([icon("data:image/png,x")]), "https://news.example/favicon.ico");
+});
+
+/** Whether the script finds an article in a page with paragraphs of these lengths. */
+async function findsArticle(lengths, pathname = "/story", closest = null) {
+  const sent = [];
+  const window = {};
+  window.top = window;
+  const paragraphs = lengths.map((length) => ({ textContent: "x".repeat(length), closest: () => closest, getClientRects: () => [{}] }));
+  const element = { id: "", classList: [], querySelectorAll: () => [] };
+  let hear;
+  vm.runInNewContext(source("content.js"), {
+    window, URL, setTimeout, console,
+    location: { href: `https://news.example${pathname}`, pathname },
+    MutationObserver: class { observe() {} },
+    document: { readyState: "complete", documentElement: element, querySelectorAll: (what) => what === "p" ? paragraphs : [] },
+    browser: {
+      runtime: {
+        connectNative: () => ({ onMessage: { addListener(listener) { hear = listener; } }, postMessage: (message) => sent.push(message) }),
+        sendMessage: async () => {},
+      },
+    },
+  });
+  hear({ type: "welcome" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return sent.some(({ type, url }) => type === "article" && url === `https://news.example${pathname}`);
+}
+
+test("the reader mode is offered for articles only", async () => {
+  assert.equal(await findsArticle([500, 600, 700, 800]), true);
+  assert.equal(await findsArticle([500, 600]), false);
+  assert.equal(await findsArticle(Array(100).fill(60)), false, "many short texts are a list");
+  assert.equal(await findsArticle([500, 600, 700, 800], "/"), false, "a first page only leads to articles");
+  assert.equal(await findsArticle([500, 600, 700, 800], "/story", {}), false, "not in what surrounds the article");
 });
 
 // --- youtube/ads.js ---

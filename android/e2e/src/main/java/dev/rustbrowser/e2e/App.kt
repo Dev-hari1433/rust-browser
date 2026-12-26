@@ -245,7 +245,49 @@ class App {
 
     fun openSettings() {
         menu("Settings")
-        see("Address bar")
+        see(SETTINGS_SEARCH)
+    }
+
+    /** Lets the search of the settings lead to where a setting is. */
+    fun findSetting(name: String) {
+        waitUntil("the settings can be searched") {
+            find(SETTINGS_SEARCH, 1_000) != null || run {
+                back()
+                false
+            }
+        }
+        fill(name)
+        var opened = false
+        waitUntil("\"$name\" is found") {
+            try {
+                // The field has the same text.
+                val found = device.findObjects(By.text(name)).firstOrNull { it.className != "android.widget.EditText" }
+                found?.click()
+                opened = opened || found != null
+            } catch (error: StaleObjectException) {
+                Log.i(TAG, "The list of settings just changed")
+            }
+            opened && find(SETTINGS_SEARCH, 1_000) == null
+        }
+        SystemClock.sleep(500)
+    }
+
+    /** Finds a setting and taps it. */
+    fun setting(name: String) {
+        findSetting(name)
+        tapInList(name)
+    }
+
+    /** Back to the page, from wherever in the settings. */
+    fun leaveSettings() {
+        // Written before the screen goes.
+        SystemClock.sleep(1_000)
+        waitUntil("the settings are closed") {
+            find(address, 1_000) != null || run {
+                back()
+                false
+            }
+        }
     }
 
     fun back() {
@@ -676,6 +718,7 @@ class App {
 
         private val ADDRESS_FIELD: BySelector = By.res("address-bar").clazz("android.widget.EditText")
         val address: BySelector = By.res("address-bar")
+        private val SETTINGS_SEARCH: BySelector = By.res("settings-search")
 
         /** What the menu shows as icons, whose names only screen readers say. */
         private val STRIP = setOf(

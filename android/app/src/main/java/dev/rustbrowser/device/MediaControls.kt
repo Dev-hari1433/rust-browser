@@ -1,7 +1,6 @@
 package dev.rustbrowser.device
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -56,10 +55,7 @@ class MediaControls(
         .build()
 
     fun start() {
-        notifications.createNotificationChannel(
-            NotificationChannel(CHANNEL, context.getString(R.string.media_channel), NotificationManager.IMPORTANCE_LOW)
-                .apply { setShowBadge(false) },
-        )
+        NotificationChannels.create(context)
         ContextCompat.registerReceiver(
             context,
             object : BroadcastReceiver() {
@@ -218,7 +214,7 @@ class MediaControls(
 
     private companion object {
         const val TAG = "RustBrowser"
-        const val CHANNEL = "media"
+        const val CHANNEL = NotificationChannels.MEDIA
         const val COMMAND = "dev.rustbrowser.MEDIA"
         const val ACTION = "action"
 

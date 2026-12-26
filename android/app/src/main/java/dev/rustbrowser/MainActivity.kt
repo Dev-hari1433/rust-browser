@@ -22,6 +22,7 @@ import dev.rustbrowser.ui.BrowserScreen
 import dev.rustbrowser.ui.BrowserTheme
 import dev.rustbrowser.ui.LocalFavicons
 import dev.rustbrowser.ui.collectOnMainThread
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -38,9 +39,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         (application as BrowserApplication).media
         lifecycleScope.launch {
-            combine(engine.fullScreen, engine.playback, ::Pair).collect { (fullScreen, playback) ->
-                videoWindow.update(fullScreen, playback)
-            }
+            combine(engine.settings, engine.fullScreen, engine.playback) { settings, fullScreen, playback ->
+                videoWindow.update(settings?.pictureInPicture != false, fullScreen, playback)
+            }.collect()
         }
         // When recreated, the link was already opened the first time.
         if (savedInstanceState == null) receive(intent)

@@ -66,7 +66,7 @@ class Showcase : FeatureTest() {
 
         app.openSettings()
         take("settings")
-        app.back()
+        app.leaveSettings()
         app.goHome()
         app.see(By.res("start-page"))
         addShortcut("Wikipedia", "https://en.wikipedia.org/")

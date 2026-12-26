@@ -1,6 +1,5 @@
 package dev.rustbrowser.device
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -36,9 +35,7 @@ class SiteNotifications(private val context: Context) : WebNotificationDelegate 
     }
 
     private fun show(notification: WebNotification) {
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, context.getString(R.string.site_notifications), NotificationManager.IMPORTANCE_DEFAULT),
-        )
+        NotificationChannels.create(context)
         val open = PendingIntent.getActivity(
             context, notification.tag.hashCode(),
             Intent(context, MainActivity::class.java).setAction(ACTION).putExtra(TAG, notification.tag),
@@ -74,7 +71,7 @@ class SiteNotifications(private val context: Context) : WebNotificationDelegate 
     }
 
     companion object {
-        const val CHANNEL = "sites"
+        const val CHANNEL = NotificationChannels.SITES
         private const val ACTION = "dev.rustbrowser.SITE_NOTIFICATION"
         private const val TAG = "tag"
         private const val ID = 3

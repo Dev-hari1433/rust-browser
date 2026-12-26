@@ -16,8 +16,8 @@ class VideoWindow(private val activity: Activity) {
     private var video: VideoSize? = null
 
     /** Has to know in advance: with gestures, Android 12 and later open the window themselves. */
-    fun update(fullScreen: Boolean, playback: Playback?) {
-        val next = playback?.takeIf { fullScreen && it.playing }?.fullScreen
+    fun update(allowed: Boolean, fullScreen: Boolean, playback: Playback?) {
+        val next = playback?.takeIf { allowed && fullScreen && it.playing }?.fullScreen
         if (next == video) return
         video = next
         if (!isPossible || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return

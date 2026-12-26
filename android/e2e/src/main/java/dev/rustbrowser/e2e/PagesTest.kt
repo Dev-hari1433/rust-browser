@@ -275,8 +275,8 @@ class PagesTest : FeatureTest() {
 
         // Those who do not like it turn it off.
         app.openSettings()
-        app.tapInList("Hide the bars while scrolling")
-        app.back()
+        app.setting("Hide the bars while scrolling")
+        app.leaveSettings()
         app.swipeUp()
         app.see(App.address, 3_000)
         app.see(By.desc("Menu"), 3_000)

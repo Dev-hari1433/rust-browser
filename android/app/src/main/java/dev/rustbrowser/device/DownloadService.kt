@@ -1,7 +1,6 @@
 package dev.rustbrowser.device
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -34,9 +33,7 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val downloads = (application as BrowserApplication).engine.downloads
-        notifications.createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.downloads), NotificationManager.IMPORTANCE_LOW),
-        )
+        NotificationChannels.create(this)
         latestStart = startId
         val type =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
@@ -112,7 +109,7 @@ class DownloadService : Service() {
     }
 
     private companion object {
-        const val CHANNEL = "downloads"
+        const val CHANNEL = NotificationChannels.DOWNLOADS
         const val ID = 1
         const val UPDATE_MS = 500L
     }

@@ -113,9 +113,9 @@ class PrivacyTest : FeatureTest() {
     @Test
     fun theBlockListsCanBeUpdated() {
         app.openSettings()
-        app.tapInList("Update the block lists now")
+        app.setting("Update the block lists now")
         app.see("The block lists are up to date.", 120_000)
-        app.back()
+        app.leaveSettings()
         app.type("about:adblock")
         app.see("Block lists")
         app.see(By.textContains("updated "))
@@ -138,8 +138,8 @@ class PrivacyTest : FeatureTest() {
         app.seeInPage("Item")
         assertEquals(listOf("/item?id=7"), site.requests.filter { it.path == "/item" }.map { it.target })
         app.openSettings()
-        app.tapInList("Clean links")
-        app.back()
+        app.setting("Clean links")
+        app.leaveSettings()
         open("/shop", "Shop")
         app.tapInPage("Buy")
         app.waitUntil("the whole address arrives") {
@@ -154,9 +154,8 @@ class PrivacyTest : FeatureTest() {
         site.waitForWords("gpc true")
         assertEquals("1", site.requests.first { it.path == "/gpc" }.headers["sec-gpc"])
         app.openSettings()
-        app.tapInList("Ask sites not to sell my data")
-        SystemClock.sleep(1_000)
-        app.back()
+        app.setting("Ask sites not to sell my data")
+        app.leaveSettings()
         site.forget()
         app.type(site.url("/gpc"))
         app.waitUntil("the page is asked for") { site.hits("/gpc") > 0 }

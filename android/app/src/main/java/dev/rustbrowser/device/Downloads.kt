@@ -13,6 +13,7 @@ import android.util.Log
 import androidx.annotation.RequiresApi
 import dev.rustbrowser.R
 import dev.rustbrowser.engine.BrowserEngine
+import dev.rustbrowser.engine.Message
 import dev.rustbrowser.ffi.DownloadInfo
 import dev.rustbrowser.ffi.DownloadState
 import java.io.File
@@ -73,6 +74,16 @@ class Downloads(
 
     private suspend fun copyToDownloads(download: DownloadInfo): Uri? {
         val file = File(download.path)
+        val folder = download.folder
+        if (folder != null) {
+            try {
+                return Folders.save(context, folder, file, download.fileName, download.mime)
+            } catch (error: Exception) {
+                // The card is out, or the folder gone. The usual place is better than none.
+                Log.w(TAG, "Could not save to the chosen folder", error)
+                engine.show(Message.Resource(R.string.folder_missing))
+            }
+        }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             insertIntoMediaStore(file, download)
         } else {

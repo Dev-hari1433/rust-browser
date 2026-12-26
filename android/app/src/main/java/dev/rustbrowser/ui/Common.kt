@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -100,13 +102,15 @@ fun EmptyNotice(text: String) {
 }
 
 @Composable
-fun SearchField(text: String, @StringRes hint: Int, onChange: (String) -> Unit) {
+fun SearchField(text: String, @StringRes hint: Int, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
     OutlinedTextField(
         value = text,
         onValueChange = onChange,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         placeholder = { Text(stringResource(hint)) },
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        trailingIcon = if (text.isEmpty()) null else ({ ActionButton(Icons.Default.Clear, R.string.clear, { onChange("") }) }),
+        shape = CircleShape,
         singleLine = true,
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
     )

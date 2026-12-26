@@ -131,7 +131,7 @@ class FaultsTest : FeatureTest() {
         assertExampleLoads()
         assertEquals(pid, app.pid())
         app.openSettings()
-        app.tapInList("Crash reports")
+        app.setting("Crash reports")
         assertShown(By.textContains("the user asked for a panic"))
     }
 
