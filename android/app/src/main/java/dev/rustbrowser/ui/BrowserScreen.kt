@@ -201,7 +201,15 @@ fun BrowserScreen(
     BackBeforeKeyboard(activity, enabled = finding && isFree, onBack = ::stopFinding)
     BackBeforeKeyboard(activity, enabled = draft != null && isFree, onBack = ::stopEditing)
     BackHandler(enabled = fullScreen, onBack = engine::exitFullScreen)
-    FullScreen(engine, activity, fullScreen, small)
+    FullScreen(engine, activity, fullScreen || small, small)
+    // The window is only for the video.
+    LaunchedEffect(small) {
+        if (small) {
+            toPage()
+            overlay = null
+            draft = null
+        }
+    }
 
     // They tell of the page as well.
     LaunchedEffect(lock.closed) { if (lock.closed) overlay = null }

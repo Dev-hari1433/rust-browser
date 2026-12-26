@@ -28,12 +28,17 @@ data class Playback(
     val actions: Set<MediaAction> = emptySet(),
     /** Null unless a video fills the screen. */
     val fullScreen: VideoSize? = null,
+    /** The video that someone watches in the page itself. */
+    val inPage: VideoSize? = null,
 )
 
 enum class MediaAction { PLAY, PAUSE, STOP, NEXT, PREVIOUS, FORWARD, BACK, SEEK }
 
 sealed interface MediaCommand {
     data class Do(val action: MediaAction) : MediaCommand
+
+    /** Whether the video covers the page, for a window that has no room for more. */
+    data class Fill(val on: Boolean) : MediaCommand
 
     data class SeekTo(val seconds: Double) : MediaCommand
 
@@ -55,6 +60,13 @@ class PageMedia(private val page: Page, private val onChange: (Page) -> Unit) : 
     var playback: Playback? = null
         private set
 
+    /** The page says so before Android hears that anything plays, or after. */
+    var inPage: VideoSize? = null
+        set(value) {
+            field = value
+            if (playback != null) update { this }
+        }
+
     fun carryOut(command: MediaCommand) {
         val session = session ?: return
         when (command) {
@@ -68,6 +80,8 @@ class PageMedia(private val page: Page, private val onChange: (Page) -> Unit) : 
                 MediaAction.BACK -> session.seekBackward()
                 MediaAction.SEEK -> Unit
             }
+            // Only the extension can.
+            is MediaCommand.Fill -> Unit
             is MediaCommand.SeekTo -> session.seekTo(command.seconds, false)
             // Only without the extension, which knows any video.
             is MediaCommand.Skip -> if (command.seconds > 0) session.seekForward() else session.seekBackward()
@@ -88,7 +102,7 @@ class PageMedia(private val page: Page, private val onChange: (Page) -> Unit) : 
 
     private fun update(change: Playback.() -> Playback) {
         val before = playback ?: Playback(page.tab, page.private, playing = false)
-        val after = before.change()
+        val after = before.change().copy(inPage = inPage)
         if (after == playback) return
         playback = after
         onChange(page)

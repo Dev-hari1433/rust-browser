@@ -58,6 +58,41 @@ class SpeedTest : FeatureTest() {
         }
     }
 
+    /**
+     * How long requests take that a page makes one after the other, as videos are loaded, and how
+     * long many at once. The site is on the phone itself, so most of it is the browser's own share.
+     */
+    @Test
+    fun loadingParts() {
+        site.on("/part") { Answer("part", headers = listOf("Cache-Control: no-store")) }
+        site.page(
+            "/parts", "Parts",
+            body = """<h1>Parts</h1><script>
+                 const part = (name) => fetch('/part?' + name).then((it) => it.text());
+                 async function measure() {
+                   for (let i = 0; i < 20; i++) await part('warm' + i);
+                   const single = [];
+                   for (let i = 0; i < 150; i++) {
+                     const start = performance.now();
+                     await part('single' + i);
+                     single.push(performance.now() - start);
+                   }
+                   const start = performance.now();
+                   await Promise.all(Array.from({ length: 200 }, (_, i) => part('many' + i)));
+                   const many = performance.now() - start;
+                   single.sort((a, b) => a - b);
+                   say('one part ' + single[75].toFixed(1) + ' ms, nine of ten ' + single[135].toFixed(1) + ' ms, 200 parts ' + many.toFixed(0) + ' ms');
+                 }
+                 addEventListener('load', () => setTimeout(measure, 2000));
+               </script>""",
+        )
+        repeat(3) {
+            site.forget()
+            open("/parts", "Parts")
+            Log.i("E2E", "RESULT speed ${site.waitForWords(Regex("^one part"), 120_000)}")
+        }
+    }
+
     private fun frames(what: String, action: () -> Unit) {
         app.shell("dumpsys gfxinfo $APP reset")
         action()

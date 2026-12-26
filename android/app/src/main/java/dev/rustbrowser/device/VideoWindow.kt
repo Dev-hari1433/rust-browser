@@ -19,15 +19,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** The small window that a video in full screen moves into when the app is left. */
-class VideoWindow(private val activity: Activity) {
+/** The small window that a video moves into when the app is left. */
+class VideoWindow(
+    private val activity: Activity,
+    /** Lets a video that is only a part of its page cover it, or not any more. */
+    private val fill: (Boolean) -> Unit,
+) {
     private val isPossible = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     private val _small = MutableStateFlow(false)
 
     /** Whether the app is that window right now. */
     val small: StateFlow<Boolean> = _small.asStateFlow()
 
-    private data class Plan(val video: VideoSize, val playing: Boolean, val allowed: Boolean, val area: Rect?) {
+    private data class Plan(val video: VideoSize, val playing: Boolean, val allowed: Boolean, val inPage: Boolean, val area: Rect?) {
         /** A video that rests does not follow the user out of the app. */
         val opens get() = playing && allowed
     }
@@ -36,15 +40,21 @@ class VideoWindow(private val activity: Activity) {
     private var sent: Plan? = null
 
     /** Has to know in advance: with gestures, Android 12 and later open the window themselves. */
-    fun update(allowed: Boolean, fullScreen: Boolean, playback: Playback?) {
-        val video = playback?.fullScreen?.takeIf { fullScreen }
-        plan = video?.let { Plan(it, playback.playing, allowed, plan?.area) }
+    fun update(allowed: Boolean, allowedInPage: Boolean, fullScreen: Boolean, playback: Playback?) {
+        val full = playback?.fullScreen?.takeIf { fullScreen }
+        // A game or a picture in full screen is not what plays.
+        val inPage = playback?.inPage?.takeIf { !fullScreen }
+        plan = when {
+            full != null -> Plan(full, playback.playing, allowed, inPage = false, plan?.takeIf { !it.inPage }?.area)
+            inPage != null -> Plan(inPage, playback.playing, allowedInPage, inPage = true, area = null)
+            else -> null
+        }
         send()
     }
 
     /** The window has another size, so the video is elsewhere in it. */
     fun onLayout(width: Int, height: Int) {
-        val now = plan ?: return
+        val now = plan?.takeIf { !it.inPage } ?: return
         if (_small.value || width <= 0 || height <= 0) return
         val (left, top, right, bottom) = place(now.video, width, height)
         plan = now.copy(area = Rect(left, top, right, bottom))
@@ -53,6 +63,7 @@ class VideoWindow(private val activity: Activity) {
 
     fun onChanged(small: Boolean) {
         _small.value = small
+        if (!small || plan?.inPage == true) fill(small)
     }
 
     private fun send() {

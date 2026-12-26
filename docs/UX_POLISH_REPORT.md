@@ -19,7 +19,7 @@ and its results and checksum follow here.
 | Tabs | Pictures or a list, with undo | Also groups with names and colors, made by dragging or from a menu, a strip of the group under the page, and closed tabs that come back | `TabsTest.tabsLiveInGroups` |
 | Downloads | A list | Kinds, search, days, speed, free space, rename, delete with or without the file, a folder and a name of one's choice | `LibraryTest.downloadsAreSortedFoundRenamedAndDeleted` |
 | Shields | Switches for a site | Whose site it is always shows, and one tap resets it. "Shred site data" deletes what one site stored | `PrivacyTest.aSiteKeepsItsOwnShields` |
-| Small video window | Play and pause | Grows out of the video, skips 10 seconds, and survives another theme or letter size | `VideoTest.fullScreenTakesTheWholePhone` |
+| Small video window | Only from full screen, play and pause | Also for a video that plays in its page, grows out of the video, skips 10 seconds, and survives another theme or letter size | `VideoTest.fullScreenTakesTheWholePhone`, `VideoTest.aVideoInThePageBecomesASmallWindow` |
 | Private tabs | Violet start page | Their colors in every sheet and dialog, and a lock with the screen lock of the phone | `SettingsTest.privateTabsCanBeLocked` |
 
 Name, icon, landscapes and colors are our own. Nothing was taken from Brave: no name, logo, picture or code.

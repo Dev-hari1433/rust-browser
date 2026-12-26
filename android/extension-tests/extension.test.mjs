@@ -15,7 +15,8 @@ const source = (name) =>
 function background(app) {
   const listeners = {};
   const event = (name) => ({
-    addListener(listener, filter, extra) { (listeners[name] ??= []).push({ listener, extra }); },
+    addListener(listener, filter, extra) { (listeners[name] ??= []).push({ listener, filter, extra }); },
+    removeListener(listener) { listeners[name] = listeners[name].filter((it) => it.listener !== listener); },
   });
   const registered = new Map();
   const sent = [];
@@ -50,8 +51,22 @@ function background(app) {
     },
     dns: { resolve: async (host) => ({ canonicalName: host === "metrics.news.example" ? "tracker.example" : host }) },
   };
-  vm.runInNewContext(source("background.js"), { browser, console, setTimeout, clearTimeout, queueMicrotask, URL });
-  const blocking = (name) => listeners[name].find(({ extra }) => extra?.includes("blocking")).listener;
+  // Those for a quiet time later must not keep the tests waiting.
+  const timer = (action, millis, ...more) => {
+    const started = setTimeout(action, millis, ...more);
+    if (millis >= 30000) started.unref();
+    return started;
+  };
+  vm.runInNewContext(source("background.js"), { browser, console, setTimeout: timer, clearTimeout, queueMicrotask, URL });
+  /** What the engine does with the listeners that may change a request. The first change counts. */
+  const blocking = (name) => async (details) => {
+    for (const { listener, filter, extra } of [...listeners[name]]) {
+      if (!extra?.includes("blocking") || (filter.types && !filter.types.includes(details.type))) continue;
+      const change = await listener(details);
+      if (Object.keys(change).length) return change;
+    }
+    return {};
+  };
   return {
     sent,
     registered,
@@ -60,6 +75,8 @@ function background(app) {
     tell,
     push: (rules) => tell({ type: "rules", rules }),
     changes: () => changes,
+    listening: (name, type) =>
+      listeners[name].filter(({ filter, extra }) => extra?.includes("blocking") && (!filter.types || filter.types.includes(type))).length,
   };
 }
 
@@ -86,6 +103,35 @@ test("a request waits 50 ms and no longer, and a late answer still stops it", as
   const waited = performance.now() - start;
   assert.ok(waited >= 45 && waited < 74, `waited ${waited} ms`);
   assert.deepEqual(plain(await extension.received(late)), { cancel: true });
+});
+
+test("answers of servers are only listened to after a request went on without a verdict", async () => {
+  const extension = background(({ url }) => later(url.includes("ads") ? 75 : 0, {}));
+  await extension.before(request("https://cdn.example/x.js"));
+  assert.equal(extension.listening("onHeadersReceived", "script"), 0);
+  assert.equal(extension.listening("onHeadersReceived", "main_frame"), 1);
+  await extension.before(request("https://ads.example/x.js"));
+  await extension.before(request("https://ads.example/y.js"));
+  assert.equal(extension.listening("onHeadersReceived", "script"), 1);
+});
+
+test("what YouTube cannot work without never waits, and nothing else gets through with it", async () => {
+  const extension = background(async () => ({ cancel: true }));
+  const isBlocked = async (url, more) => {
+    const before = extension.sent.length;
+    const { cancel = false } = await extension.before(request(url, more));
+    assert.equal(extension.sent.length > before, cancel, `${url}: asked`);
+    return cancel;
+  };
+  for (const url of [
+    "https://rr1---sn-4g5e.googlevideo.com/videoplayback?expire=1", "https://i.ytimg.com/vi/x/hq.jpg",
+    "https://m.youtube.com/youtubei/v1/player?key=1", "https://www.youtube.com/youtubei/v1/get_watch", "https://www.youtube.com/s/player/base.js",
+  ]) assert.equal(await isBlocked(url), false, url);
+  for (const url of [
+    "https://m.youtube.com/youtubei/v1/log_event?x=1", "https://www.youtube.com/pagead/id", "https://redirector.googlevideo.com/ad",
+    "https://ytimg.com.evil.example/x", "https://evilytimg.com/x", "https://evil.example/?https://i.ytimg.com/", "http://i.ytimg.com/x.jpg",
+  ]) assert.equal(await isBlocked(url), true, url);
+  assert.equal(await isBlocked("https://www.youtube.com/s/x", { type: "main_frame" }), true, "whole pages are always judged");
 });
 
 test("an answer that is very late still stops it before the page gets anything", async () => {
@@ -186,7 +232,7 @@ async function iconOf(links) {
     window, URL, setTimeout, console,
     location: { href: "https://news.example/today" },
     MutationObserver: class { observe() {} },
-    document: { readyState: "complete", documentElement: element, querySelectorAll: (what) => what === "p" ? [] : elements },
+    document: { addEventListener() {}, readyState: "complete", documentElement: element, querySelectorAll: (what) => what === "p" ? [] : elements },
     browser: {
       runtime: {
         onMessage: { addListener() {} },
@@ -221,7 +267,7 @@ async function findsArticle(lengths, pathname = "/story", closest = null) {
     window, URL, setTimeout, console,
     location: { href: `https://news.example${pathname}`, pathname },
     MutationObserver: class { observe() {} },
-    document: { readyState: "complete", documentElement: element, querySelectorAll: (what) => what === "p" ? paragraphs : [] },
+    document: { addEventListener() {}, readyState: "complete", documentElement: element, querySelectorAll: (what) => what === "p" ? paragraphs : [] },
     browser: {
       runtime: {
         onMessage: { addListener() {} },
@@ -274,12 +320,77 @@ test("skipping moves the video that fills the screen, and stays inside of it", a
   skip(10);
 });
 
+/** A page with these videos, and what its script does and tells. */
+async function filmPage(videos) {
+  const [sent, asked, listeners] = [[], [], {}];
+  let hear;
+  const element = (more = {}) => {
+    const marks = new Set();
+    return { id: "", classList: [], querySelectorAll: () => [], marks, toggleAttribute(name, on) { if (on) marks.add(name); else marks.delete(name); }, ...more };
+  };
+  const root = element();
+  const body = element({ parentElement: root });
+  const films = videos.map((more) => element({
+    parentElement: body, isConnected: true, readyState: 4, paused: false, muted: false, volume: 1, videoWidth: 640, videoHeight: 360,
+    getBoundingClientRect: () => ({ width: 360 }), ...more,
+  }));
+  const window = {};
+  window.top = window;
+  vm.runInNewContext(source("content.js"), {
+    window, URL, setTimeout, clearTimeout, console, innerWidth: 360, addEventListener() {},
+    location: { href: "https://news.example/" }, MutationObserver: class { observe() {} },
+    document: {
+      readyState: "loading", documentElement: root, fullscreenElement: null,
+      addEventListener(name, listener) { listeners[name] = listener; }, querySelectorAll: () => films,
+    },
+    browser: { runtime: {
+      onMessage: { addListener() {} },
+      connectNative: () => ({ onMessage: { addListener(listener) { hear = listener; } }, postMessage: (message) => sent.push(plain(message)) }),
+      sendMessage: async (message) => { asked.push(message.type); },
+    } },
+  });
+  hear({ type: "welcome" });
+  const happens = async (name) => { listeners[name](); await later(120); };
+  const fill = async (on) => { hear({ type: "fill", on }); await later(5); };
+  return { films, body, root, asked, happens, fill, told: () => sent.filter(({ type }) => type === "video").map(({ width, height }) => [width, height]) };
+}
+
+test("the app hears of a video that someone watches, and not of silent or small ones", async () => {
+  const page = await filmPage([{}]);
+  await page.happens("playing");
+  page.films[0].paused = true;
+  await page.happens("pause");
+  assert.deepEqual(page.told(), [[640, 360]], "it is the same one while it rests");
+  page.films[0].isConnected = false;
+  await page.happens("emptied");
+  assert.deepEqual(page.told(), [[640, 360], [0, 0]]);
+  for (const other of [{ muted: true }, { volume: 0 }, { videoWidth: 0 }, { getBoundingClientRect: () => ({ width: 100 }) }]) {
+    const quiet = await filmPage([other]);
+    await quiet.happens("playing");
+    assert.deepEqual(quiet.told(), []);
+  }
+});
+
+test("the video fills the page for the small window, and nothing of that stays", async () => {
+  const { films: [film], body, root, asked, happens, fill } = await filmPage([{}]);
+  await happens("playing");
+  await fill(true);
+  assert.ok(asked.includes("fill"), "the style comes from the background script");
+  assert.deepEqual([film, body, root].map(({ marks }) => [...marks].join()), ["data-fills-window", "data-around-video", "data-around-video"]);
+  await fill(false);
+  assert.deepEqual([film, body, root].map(({ marks }) => marks.size), [0, 0, 0]);
+});
+
 // --- youtube/ads.js ---
 
-function youtube() {
+function youtube(hostname = "www.youtube.com", kept = new Map(), more = {}) {
   class Response { async json() { return JSON.parse(this.body); } }
   class MutationObserver { observe() {} }
-  const context = vm.createContext({ Response, MutationObserver, document: { addEventListener() {} } });
+  const context = vm.createContext({
+    Response, MutationObserver, document: { addEventListener() {} }, reloads: 0,
+    sessionStorage: { getItem: (name) => kept.get(name) ?? null, setItem: (name, value) => kept.set(name, value) }, ...more,
+  });
+  context.location = { hostname, reload() { context.reloads++; } };
   vm.runInContext("var window = globalThis;", context);
   vm.runInContext(source("youtube/ads.js"), context);
   return (code) => vm.runInContext(code, context);
@@ -296,6 +407,51 @@ test("ads are cut out of every way in which a video is described", async () => {
   assert.equal(run(`window.ytInitialPlayerResponse = ${VIDEO}; JSON.stringify(ytInitialPlayerResponse)`), WITHOUT_ADS);
   const fetched = await run(`Object.assign(new Response(), { body: '{"playerResponse":${VIDEO}}' }).json()`);
   assert.equal(JSON.stringify(fetched.playerResponse), WITHOUT_ADS);
+});
+
+const PLAYER_REQUEST = '{"videoId":"v","playbackContext":{"contentPlaybackContext":{"vis":0}}}';
+const asksWithoutAds = (run, request = PLAYER_REQUEST) =>
+  run(`request = ${request}; JSON.stringify(request)`).includes('"adPlaybackContext":{"pyv":true}');
+
+test("the mobile page asks for videos without ads, so that none is held back", () => {
+  const run = youtube("m.youtube.com");
+  assert.equal(
+    run(`JSON.stringify(${PLAYER_REQUEST})`),
+    '{"videoId":"v","playbackContext":{"contentPlaybackContext":{"vis":0},"adPlaybackContext":{"pyv":true}}}',
+  );
+  assert.ok(asksWithoutAds(run, `{"playerRequest":${PLAYER_REQUEST}}`));
+  assert.equal(run("Object.keys(request.playerRequest.playbackContext).length"), 1, "the page's own object stays as it was");
+  for (const other of ['{"browseId":"x"}', "[1]", "null", '"a"', '{"playbackContext":{}}']) assert.equal(run(`JSON.stringify(${other})`), other);
+  assert.equal(run('JSON.stringify({ a: 1 }, null, 1)'), '{\n "a": 1\n}');
+  assert.match(run("JSON.stringify.toString()"), /native code/);
+  assert.equal(asksWithoutAds(youtube("www.youtube.com")), false, "the desktop page has no such way");
+});
+
+test("members who get no ads are left alone", () => {
+  const run = youtube("m.youtube.com", new Map(), { ytcfg: { get: (name) => name === "LOGGED_IN" } });
+  assert.equal(asksWithoutAds(run), false);
+  run(`JSON.parse('${VIDEO}')`);
+  assert.equal(asksWithoutAds(run), true, "this one gets ads");
+});
+
+test("if YouTube refuses videos without ads, they are asked for as before", () => {
+  const kept = new Map();
+  const refused = `JSON.parse('{"playabilityStatus":{"status":"UNPLAYABLE"}}')`;
+  const run = youtube("m.youtube.com", kept);
+  run(refused);
+  assert.equal(run("reloads"), 0, "a video that nobody can watch");
+  assert.ok(asksWithoutAds(run));
+  run(refused);
+  assert.equal(run("reloads"), 1);
+  assert.equal(asksWithoutAds(run), false);
+  assert.equal(asksWithoutAds(youtube("m.youtube.com", kept)), false, "also after loading again");
+
+  const working = youtube("m.youtube.com");
+  asksWithoutAds(working);
+  working(`JSON.parse('{"playabilityStatus":{"status":"OK"}}')`);
+  working(refused);
+  assert.equal(working("reloads"), 0, "one video of many");
+  assert.ok(asksWithoutAds(working));
 });
 
 test("everything else stays as it is", () => {

@@ -594,7 +594,7 @@
     <string name="background_images_details">Landscapes, changing or always the same, or your own picture</string>
     <string name="fresh_start">Begin with a new start page after a break</string>
     <string name="picture_in_picture">Small window for videos</string>
-    <string name="picture_in_picture_details">A video in full screen goes on in a corner when you leave the app</string>
+    <string name="picture_in_picture_details">A video that plays goes on in a corner when you leave the app</string>
     <string name="protected_media">Play protected videos</string>
     <string name="protected_media_details">Film services need a component from Google for that</string>
     <string name="youtube">YouTube</string>

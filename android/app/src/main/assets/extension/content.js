@@ -16,6 +16,7 @@ port?.onMessage.addListener((message) => {
     unsent = null;
     messages.forEach((unsentMessage) => port.postMessage(unsentMessage));
   }
+  if (message.type === "fill") fill(message.on);
   if (message.type === "read") port.postMessage({ type: "html", id: message.id, html: read(message.limit) });
 });
 
@@ -148,6 +149,55 @@ browser.runtime.onMessage.addListener((message) => {
   const end = Number.isFinite(video.duration) ? video.duration : Infinity;
   video.currentTime = Math.min(end, Math.max(0, video.currentTime + message.seconds));
 });
+
+// --- The small window for videos ---
+
+/** The video that someone watches in the page, not in full screen. */
+let watched = null;
+let filling = false;
+/** What is marked while the video fills the page. */
+let marked = [];
+
+const isWatched = (video) => !video.paused && !video.muted && video.volume > 0 && video.readyState > 0 && video.videoWidth > 0
+  // Not a small one at the side.
+  && video.getBoundingClientRect().width >= innerWidth / 2;
+
+/** Tells the app the size of the video, before it is left: then it is too late to ask. */
+function lookForVideo() {
+  const found = [...document.querySelectorAll("video")].find(isWatched);
+  const before = `${watched?.width} ${watched?.height}`;
+  if (found) watched = { video: found, width: found.videoWidth, height: found.videoHeight };
+  // One that rests is still the one.
+  else if (watched && !(watched.video.isConnected && watched.video.readyState > 0)) watched = null;
+  if (before !== `${watched?.width} ${watched?.height}`) tell({ type: "video", width: watched?.width ?? 0, height: watched?.height ?? 0 });
+  // Another one follows in the small window.
+  if (filling && found && marked[0] !== found) mark(found);
+}
+
+function mark(video) {
+  marked.forEach((element) => {
+    element.toggleAttribute("data-fills-window", false);
+    element.toggleAttribute("data-around-video", false);
+  });
+  marked = [];
+  for (let element = video; element; element = element.parentElement) marked.push(element);
+  marked.forEach((element, index) => element.toggleAttribute(index ? "data-around-video" : "data-fills-window", true));
+}
+
+/** Lets the video cover the page, because the window is too small for anything else. */
+async function fill(on) {
+  filling = on;
+  if (!on) return mark(null);
+  await browser.runtime.sendMessage({ type: "fill" }).catch(() => {});
+  if (filling && watched) mark(watched.video);
+}
+
+if (isTop) {
+  let soonLook = null;
+  const look = () => { soonLook ??= setTimeout(() => { soonLook = null; lookForVideo(); }, 100); };
+  // Events of media do not rise to the document, but can be caught on their way down.
+  for (const name of ["playing", "pause", "volumechange", "resize", "emptied"]) document.addEventListener(name, look, true);
+}
 
 // --- Offering the reader mode ---
 

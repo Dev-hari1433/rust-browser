@@ -161,7 +161,10 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     }
 
     override fun control(command: MediaCommand) {
+        // The video may have ended in the small window, and its page must not stay covered.
+        if (command == MediaCommand.Fill(false)) return pages.values.forEach { extension?.fill(it, on = false) }
         val page = playing ?: return
+        if (command is MediaCommand.Fill) extension?.fill(page, command.on)
         if (command is MediaCommand.Skip && extension?.skip(page, command.seconds) == true) return
         page.media.carryOut(command)
     }

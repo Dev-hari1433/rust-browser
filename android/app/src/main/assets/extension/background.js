@@ -122,6 +122,21 @@ let unanswered = 0;
 /** Requests that went on without an answer. */
 const undecided = new Map();
 
+/**
+ * What YouTube cannot work without. Rust lets all of it through, see `is_essential` in
+ * blocker.rs, so asking would only keep every piece of a video waiting.
+ */
+function isEssential(url) {
+  if (!url.startsWith("https://") || !URL.canParse(url)) return false;
+  const { hostname, pathname } = new URL(url);
+  const isOf = (domain) => hostname === domain || hostname.endsWith(`.${domain}`);
+  if (isOf("ytimg.com")) return true;
+  if (isOf("googlevideo.com")) return /^\/(videoplayback|initplayback)/.test(pathname);
+  if (!isOf("youtube.com")) return false;
+  if (pathname.startsWith("/youtubei/v1/")) return !/^\/youtubei\/v1\/(log_event|log_interaction|att\/log)$/.test(pathname);
+  return pathname.startsWith("/s/") || pathname === "/iframe_api";
+}
+
 const hostOf = (url) => URL.canParse(url) ? new URL(url).hostname : "";
 const topOf = (details) => details.frameAncestors?.at(-1)?.url || details.documentUrl || null;
 
@@ -156,32 +171,64 @@ function within(answer, patience) {
   return Promise.race([answer, over]).finally(() => clearTimeout(timer));
 }
 
-browser.webRequest.onBeforeRequest.addListener(async (details) => {
+browser.webRequest.onBeforeRequest.addListener((details) => {
   if (unanswered >= TOO_MANY) return {};
-  const answer = judge(details, topOf(details));
-  const verdict = await within(answer, details.type === "main_frame" ? PAGE_PATIENCE : PATIENCE);
-  if (verdict === null) undecided.set(details.requestId, answer);
-  return verdict ?? {};
+  if (details.type !== "main_frame" && isEssential(details.url)) return {};
+  return decide(details);
 }, { urls: WEB }, ["blocking"]);
 
-const forget = ({ requestId }) => { undecided.delete(requestId); };
-browser.webRequest.onCompleted.addListener(forget, { urls: WEB });
-browser.webRequest.onErrorOccurred.addListener(forget, { urls: WEB });
-
-browser.webRequest.onHeadersReceived.addListener(async (details) => {
-  const late = undecided.get(details.requestId);
-  if (late) {
-    undecided.delete(details.requestId);
-    const verdict = await within(late, LATE_PATIENCE);
-    if (verdict?.cancel || verdict?.redirectUrl) return verdict;
+async function decide(details) {
+  const answer = judge(details, topOf(details));
+  const verdict = await within(answer, details.type === "main_frame" ? PAGE_PATIENCE : PATIENCE);
+  if (verdict === null) {
+    undecided.set(details.requestId, answer);
+    catchLate();
   }
+  return verdict ?? {};
+}
+
+// Listening to every answer of every server costs each of them a trip to this script and back.
+// So that only happens while requests have gone on without a verdict, and a while longer,
+// because a busy phone stays busy.
+const BUSY = 30000;
+let calm = null;
+
+function catchLate() {
+  if (calm === null) {
+    browser.webRequest.onHeadersReceived.addListener(stopLate, { urls: WEB }, ["blocking"]);
+    browser.webRequest.onCompleted.addListener(forget, { urls: WEB });
+    browser.webRequest.onErrorOccurred.addListener(forget, { urls: WEB });
+  }
+  clearTimeout(calm);
+  calm = setTimeout(() => {
+    // A server may still owe an answer.
+    if (undecided.size) return catchLate();
+    calm = null;
+    browser.webRequest.onHeadersReceived.removeListener(stopLate);
+    browser.webRequest.onCompleted.removeListener(forget);
+    browser.webRequest.onErrorOccurred.removeListener(forget);
+  }, BUSY);
+}
+
+function forget({ requestId }) {
+  undecided.delete(requestId);
+}
+
+async function stopLate({ requestId }) {
+  const late = undecided.get(requestId);
+  if (!late) return {};
+  undecided.delete(requestId);
+  const verdict = await within(late, LATE_PATIENCE);
+  return verdict?.cancel || verdict?.redirectUrl ? verdict : {};
+}
+
+browser.webRequest.onHeadersReceived.addListener((details) => {
   const isFrame = details.type === "sub_frame";
-  if (!isFrame && details.type !== "main_frame") return {};
   // A whole page belongs to its own site, a frame to that of the page around it.
   if (!isScriptless(hostOf((isFrame && topOf(details)) || details.url))) return {};
   const header = { name: "Content-Security-Policy", value: "script-src 'none'; worker-src 'none'" };
   return { responseHeaders: [...details.responseHeaders, header] };
-}, { urls: WEB }, ["blocking", "responseHeaders"]);
+}, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] }, ["blocking", "responseHeaders"]);
 
 const isScriptless = (host) => rules.allScriptless ? !isOn(rules.scripted, host) : isOn(rules.scriptless, host);
 const isOn = (sites, host) => sites.some((site) => host === site || host.endsWith(`.${site}`));
@@ -231,6 +278,24 @@ async function cookies({ url, private: isPrivate }) {
 
 // --- Pages ---
 
+// A video that covers the page, see content.js. What is around it must neither cut it off nor
+// be the frame that it is placed in.
+const FILLING = `
+  [data-fills-window] {
+    position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
+    min-width: 0 !important; min-height: 0 !important; max-width: none !important; max-height: none !important;
+    margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important;
+    transform: none !important; translate: none !important; scale: none !important; object-fit: contain !important;
+    background: #000 !important; opacity: 1 !important; visibility: visible !important; z-index: 2147483647 !important;
+  }
+  [data-around-video] {
+    transform: none !important; translate: none !important; scale: none !important; rotate: none !important;
+    filter: none !important; backdrop-filter: none !important; perspective: none !important; will-change: auto !important;
+    contain: none !important; container-type: normal !important; content-visibility: visible !important;
+    clip-path: none !important; mask: none !important; overflow: hidden !important; opacity: 1 !important;
+    z-index: 2147483647 !important;
+  }`;
+
 const style = (code, frameId) => ({ code, frameId, cssOrigin: "user", runAt: "document_start" });
 
 browser.runtime.onMessage.addListener(async (message, sender) => {
@@ -246,6 +311,7 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
     // The page may be gone by now.
     if (css) await browser.tabs.insertCSS(tab, style(css, frameId)).catch(() => {});
   }
+  if (message.type === "fill") await browser.tabs.insertCSS(tab, style(FILLING, frameId)).catch(() => {});
   // Nothing may stay of a private page, so it keeps its letter.
   if (message.type === "icon" && !sender.tab.incognito) await sendIcon(hostOf(sender.url), message.icon).catch(() => {});
   return null;

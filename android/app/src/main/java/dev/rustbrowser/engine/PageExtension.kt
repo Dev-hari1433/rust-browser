@@ -253,6 +253,11 @@ class PageExtension(
         return true
     }
 
+    /** Lets the video cover the page, or not any more. */
+    fun fill(page: Page, on: Boolean) {
+        page.port?.postMessage(JSONObject().put("type", "fill").put("on", on))
+    }
+
     /** Icons that the app no longer has are to be sent again. */
     fun forgetIcons() = tell(JSONObject().put("type", "forget"))
 
@@ -272,7 +277,12 @@ class PageExtension(
 
     private fun receive(message: JSONObject, page: Page) {
         when (message.getString("type")) {
+            "video" -> {
+                val (width, height) = message.getInt("width") to message.getInt("height")
+                page.media.inPage = VideoSize(width, height).takeIf { width > 0 && height > 0 }
+            }
             "hello" -> {
+                page.media.inPage = null
                 val tab = message.getInt("tab")
                 pages().filter { it.extensionTab == tab && it !== page }.forEach { it.extensionTab = null }
                 val isNew = page.extensionTab != tab

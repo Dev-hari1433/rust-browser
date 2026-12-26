@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val engine: BrowserEngine
         get() = (application as BrowserApplication).engine
-    private val videoWindow by lazy { VideoWindow(this) }
+    private val videoWindow by lazy { VideoWindow(this) { engine.control(MediaCommand.Fill(it)) } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val start = installSplashScreen()
@@ -40,7 +40,12 @@ class MainActivity : ComponentActivity() {
         (application as BrowserApplication).media
         lifecycleScope.launch {
             combine(engine.settings, engine.fullScreen, engine.playback) { settings, fullScreen, playback ->
-                videoWindow.update(settings?.pictureInPicture != false, fullScreen, playback)
+                videoWindow.update(
+                    allowed = settings?.pictureInPicture != false,
+                    // Someone who wants quiet as soon as the app is left would not expect a window.
+                    allowedInPage = settings?.pictureInPicture != false && settings?.backgroundPlayback != false,
+                    fullScreen, playback,
+                )
             }.collect()
         }
         window.decorView.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->

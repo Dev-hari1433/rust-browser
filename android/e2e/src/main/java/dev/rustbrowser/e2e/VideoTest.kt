@@ -36,6 +36,14 @@ class VideoTest : FeatureTest() {
                    const second = Math.floor(Date.now() / 1000);
                    if (!film.paused && second != seconds) { seconds = second; fetch('/tick') }
                  };
+                 // Whether the video is all that there is to see.
+                 let covers = false;
+                 setInterval(() => {
+                   const { left, top, width, height } = film.getBoundingClientRect();
+                   const all = !document.fullscreenElement && !left && !top && Math.abs(width - innerWidth) < 2 && Math.abs(height - innerHeight) < 2
+                     && document.elementFromPoint(innerWidth / 2, innerHeight - 2) === film;
+                   if (all != covers) say((covers = all) ? 'covers the page' : 'part of the page');
+                 }, 300);
                  document.onfullscreenchange = () => say(document.fullscreenElement ? 'full' : 'normal');
                </script>""",
         )
@@ -171,6 +179,35 @@ class VideoTest : FeatureTest() {
         app.waitUntil("nothing plays any more") { !app.isPlayingSound() }
         app.waitUntil("the controls are gone") { app.mediaState() == null }
         Log.i("E2E", "RESULT video: full screen, small window and back")
+    }
+
+    /** As most videos are watched: in the page, with other things around them. */
+    @Test
+    fun aVideoInThePageBecomesASmallWindow() {
+        play()
+        app.screenshot("video-in-page")
+        app.device.pressHome()
+        app.waitUntil("it is a small window") { isSmallWindow() }
+        assertItGoesOn("it plays in the small window")
+        SystemClock.sleep(1_500)
+        app.screenshot("picture-in-picture-from-page")
+        site.waitForWords("covers the page")
+
+        app.shell("am start -n $APP/.MainActivity")
+        app.waitUntil("it is large again") { !isSmallWindow() }
+        site.waitForWords("part of the page")
+        app.see(App.address)
+        app.seeInPage("Film")
+        assertItGoesOn("it plays in the page again")
+
+        // One that rests stays where it is.
+        site.forget()
+        app.shell("cmd media_session dispatch pause")
+        site.waitForWords("rests")
+        app.waitUntil("it is silent") { !app.isPlayingSound() }
+        app.device.pressHome()
+        SystemClock.sleep(3_000)
+        assertFalse("nothing to see in a window", isSmallWindow())
     }
 
     /** What someone watches there is nobody else's business. */
