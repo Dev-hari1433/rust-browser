@@ -145,6 +145,7 @@ fn is_refused(permission: Permission, config: &BrowserConfig) -> bool {
     }
 }
 
+/// `None` while the tab is on its way to another app: `details` in `market://details` is no site.
 fn host_of(tab: &Tab) -> Option<String> {
-    tab.url()?.host_str().map(str::to_owned)
+    tab.url().filter(|url| matches!(url.scheme(), "http" | "https"))?.host_str().map(str::to_owned)
 }

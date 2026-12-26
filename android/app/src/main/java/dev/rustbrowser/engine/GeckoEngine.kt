@@ -299,15 +299,15 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
                 pages.values.forEach(::keep)
             }
             is EngineCall.Load -> load(call.tab, call.url, call.options, call.state)
-            is EngineCall.Reload -> pages[call.tab]?.session?.reload()
+            is EngineCall.Reload -> afresh(call.tab)?.reload()
             is EngineCall.Stop -> pages[call.tab]?.let { page ->
                 // It may not even have begun.
                 page.expected = null
                 page.session.stop()
             }
-            is EngineCall.GoBack -> pages[call.tab]?.session?.goBack(ANY_PAGE)
-            is EngineCall.GoForward -> pages[call.tab]?.session?.goForward(ANY_PAGE)
-            is EngineCall.GoTo -> pages[call.tab]?.session?.gotoHistoryIndex(call.index.toInt())
+            is EngineCall.GoBack -> afresh(call.tab)?.goBack(ANY_PAGE)
+            is EngineCall.GoForward -> afresh(call.tab)?.goForward(ANY_PAGE)
+            is EngineCall.GoTo -> afresh(call.tab)?.gotoHistoryIndex(call.index.toInt())
             is EngineCall.ActivateTab -> show(call.tab)
             is EngineCall.CloseTab -> close(call.tab)
             is EngineCall.AnswerPrompt -> prompts.answer(call.id, call.answer)
@@ -389,6 +389,9 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     }
 
     // --- Pages ---
+
+    /** The app itself leads to another page, so what was touched in the one before says nothing about it. */
+    private fun afresh(tab: ULong): GeckoSession? = pages[tab]?.also { it.tap = null }?.session
 
     private fun load(tab: ULong, url: String, options: PageOptions, saved: String?) {
         val page = prepare(tab, options)
