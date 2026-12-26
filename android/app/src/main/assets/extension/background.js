@@ -3,10 +3,15 @@
 // GeckoView leaves requests, cookies and changes to pages to extensions. This one decides
 // nothing itself: it asks the app, where Rust has the rules, and carries out the answers.
 
-// How long a request waits for the app. Then it goes on as if there were no rules,
-// because a page without ad blocking is better than none.
-const PATIENCE = 2000;
-// So many requests in a row without an answer mean that something is broken.
+// How long a request waits for the app. Then it goes on as if there were no rules, because
+// a slow page is worse than an ad. An answer that comes later still stops the request, as
+// long as the server has not sent anything that the page could have used.
+const PATIENCE = 50;
+// The same for whole pages, whose answer also says whether to load them encrypted.
+const PAGE_PATIENCE = 2000;
+// An answer that takes longer than this is not coming. So many requests in a row without
+// one mean that something is broken.
+const LOST = 2000;
 const TOO_MANY = 5;
 
 const WEB = ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"];
@@ -59,7 +64,7 @@ function tell(message) {
 }
 
 /** The app's answer, or null if there is none in time. */
-function ask(message, patience = PATIENCE) {
+function ask(message, patience = LOST) {
   const id = ++lastId;
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
@@ -86,6 +91,10 @@ async function receive(message) {
     case "console":
       await watchConsole(message.on);
       break;
+    case "rules":
+      rules = message.rules;
+      await changeYouTube();
+      break;
     case "cookies":
       tell({ type: "answer", id: message.id, value: await cookies(message).catch(() => null) });
       break;
@@ -94,10 +103,18 @@ async function receive(message) {
 
 // --- Requests ---
 
+/** What the app said about single sites, see PageRules in Rust. */
+let rules = { uncloak: false, scriptless: [], ads: [], shorts: [], promoted: [], members: [] };
+
 let unanswered = 0;
 
-browser.webRequest.onBeforeRequest.addListener(async (details) => {
-  if (unanswered >= TOO_MANY) return {};
+/** Requests that went on without an answer. */
+const undecided = new Map();
+
+const hostOf = (url) => URL.canParse(url) ? new URL(url).hostname : "";
+const topOf = (details) => details.frameAncestors?.at(-1)?.url || details.documentUrl || null;
+
+async function judge(details, page) {
   const verdict = await ask({
     type: "judge",
     tab: details.tabId,
@@ -105,8 +122,9 @@ browser.webRequest.onBeforeRequest.addListener(async (details) => {
     method: details.method,
     kind: details.type,
     initiator: details.documentUrl || details.originUrl || null,
-    page: details.frameAncestors?.at(-1)?.url || details.documentUrl || null,
+    page,
     private: Boolean(details.incognito),
+    canonical: await realName(details, page),
   });
   if (verdict !== null) {
     unanswered = 0;
@@ -118,7 +136,60 @@ browser.webRequest.onBeforeRequest.addListener(async (details) => {
     setTimeout(() => { unanswered = 0; }, 30000);
   }
   return {};
+}
+
+/** Waits for an answer, but not longer than allowed. Null if there is none yet. */
+function within(answer, patience) {
+  let timer;
+  const over = new Promise((resolve) => { timer = setTimeout(resolve, patience, null); });
+  return Promise.race([answer, over]).finally(() => clearTimeout(timer));
+}
+
+browser.webRequest.onBeforeRequest.addListener(async (details) => {
+  if (unanswered >= TOO_MANY) return {};
+  const answer = judge(details, topOf(details));
+  const verdict = await within(answer, details.type === "main_frame" ? PAGE_PATIENCE : PATIENCE);
+  if (verdict === null) undecided.set(details.requestId, answer);
+  return verdict ?? {};
 }, { urls: WEB }, ["blocking"]);
+
+const forget = ({ requestId }) => { undecided.delete(requestId); };
+browser.webRequest.onCompleted.addListener(forget, { urls: WEB });
+browser.webRequest.onErrorOccurred.addListener(forget, { urls: WEB });
+
+browser.webRequest.onHeadersReceived.addListener(async (details) => {
+  const late = undecided.get(details.requestId);
+  if (late) {
+    undecided.delete(details.requestId);
+    const verdict = await within(late, PATIENCE);
+    if (verdict?.cancel || verdict?.redirectUrl) return verdict;
+  }
+  const isFrame = details.type === "sub_frame";
+  if (!isFrame && details.type !== "main_frame") return {};
+  // A whole page belongs to its own site, a frame to that of the page around it.
+  if (!isOn(rules.scriptless, hostOf((isFrame && topOf(details)) || details.url))) return {};
+  const header = { name: "Content-Security-Policy", value: "script-src 'none'; worker-src 'none'" };
+  return { responseHeaders: [...details.responseHeaders, header] };
+}, { urls: WEB }, ["blocking", "responseHeaders"]);
+
+const isOn = (sites, host) => sites.some((site) => host === site || host.endsWith(`.${site}`));
+
+// --- Trackers behind a name of the page's own site ---
+
+const names = new Map();
+
+/** The host that a name of the page's own site stands for (CNAME), if it is another one. */
+async function realName({ url, type, thirdParty }, page) {
+  const host = hostOf(url);
+  if (!rules.uncloak || thirdParty || type === "main_frame" || !page || host === hostOf(page)) return null;
+  if (!names.has(host)) {
+    if (names.size >= 500) names.delete(names.keys().next().value);
+    const found = browser.dns.resolve(host, ["canonical_name"]).then((it) => it.canonicalName, () => null);
+    names.set(host, found);
+  }
+  const name = await names.get(host);
+  return name && name !== host ? name : null;
+}
 
 // GeckoView does not tell the app the HTTP status of a page, nor its own name for a
 // network error. Both belong in an error report.
@@ -192,6 +263,41 @@ async function zoom(tab, factor) {
 }
 
 browser.tabs.onRemoved.addListener((tab) => zooms.delete(tab));
+
+// --- YouTube ---
+
+// See the files for what they do. They are only there while they are wanted, because a
+// script in a page has no other way to learn about the settings before the page starts.
+const YOUTUBE = {
+  ads: { js: ["youtube/ads.js"], css: ["youtube/ads.css"] },
+  shorts: { css: ["youtube/shorts.css"] },
+  promoted: { css: ["youtube/promoted.css"] },
+  members: { css: ["youtube/members.css"] },
+};
+
+let youtube = Promise.resolve();
+
+function changeYouTube() {
+  const wanted = rules;
+  // One after the other, or two changes in a row would mix.
+  youtube = youtube.then(async () => {
+    const scripts = Object.entries(YOUTUBE)
+      .filter(([name]) => wanted[name].length)
+      .map(([name, files]) => ({
+        id: `youtube-${name}`,
+        matches: wanted[name].map((host) => `*://${host}/*`),
+        ...files,
+        allFrames: true,
+        runAt: "document_start",
+        world: "MAIN",
+        cssOrigin: "user",
+        persistAcrossSessions: false,
+      }));
+    await browser.scripting.unregisterContentScripts();
+    if (scripts.length) await browser.scripting.registerContentScripts(scripts);
+  }).catch((error) => console.error(String(error)));
+  return youtube;
+}
 
 let consoleScript = null;
 

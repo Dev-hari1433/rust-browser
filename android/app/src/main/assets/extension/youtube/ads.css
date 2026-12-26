@@ -1,0 +1,26 @@
+/* Places for ads, together with the room they take. */
+ad-slot-renderer,
+ytd-ad-slot-renderer,
+ytd-in-feed-ad-layout-renderer,
+ytd-banner-promo-renderer,
+ytd-companion-slot-renderer,
+ytd-action-companion-ad-renderer,
+ytd-player-legacy-desktop-watch-ads-renderer,
+ytd-search-pyv-renderer,
+ytm-companion-slot,
+ytm-promoted-sparkles-web-renderer,
+ytm-promoted-video-renderer,
+#masthead-ad,
+#player-ads,
+.video-ads.ytp-ad-module,
+.ytp-featured-product,
+.ytp-suggested-action,
+ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer),
+ytd-rich-item-renderer:has(> ytd-ad-slot-renderer),
+ytm-rich-item-renderer:has(> ad-slot-renderer),
+ytd-reel-video-renderer:has(> ytd-ad-slot-renderer),
+ytd-enforcement-message-view-model,
+ytm-enforcement-message-view-model,
+tp-yt-paper-dialog:has(ytd-enforcement-message-view-model) {
+  display: none !important;
+}
