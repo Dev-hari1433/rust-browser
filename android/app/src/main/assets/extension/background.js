@@ -181,9 +181,11 @@ async function decide(details) {
   const isPage = details.type === "main_frame" || details.type === "sub_frame";
   const prepared = isPage ? prepareScripts(details.url) : null;
   const answer = judge(details, topOf(details));
-  const verdict = await within(answer, details.type === "main_frame" ? PAGE_PATIENCE : PATIENCE);
-  // They have to be there before the page is.
-  if (prepared && !verdict?.cancel) await prepared;
+  const isWhole = details.type === "main_frame";
+  // They have to be there before the page is. If they take too long, they are for the next visit.
+  const ready = prepared && within(prepared, isWhole ? PAGE_PATIENCE : SCRIPT_PATIENCE);
+  const verdict = await within(answer, isWhole ? PAGE_PATIENCE : PATIENCE);
+  if (ready && !verdict?.cancel) await ready;
   if (verdict === null) {
     undecided.set(details.requestId, answer);
     catchLate();
@@ -193,7 +195,8 @@ async function decide(details) {
 
 // --- Scripts of the filter lists ---
 
-// How long a page waits for them. They come from memory, so this is only for a busy phone.
+// How long a frame waits for them. They come from memory, so this is only for a busy phone. The
+// page itself waits longer, because the first one is asked for while the browser still starts.
 const SCRIPT_PATIENCE = 300;
 const MANY_SITES = 50;
 
@@ -202,7 +205,7 @@ const siteScripts = new Map();
 
 async function prepareScripts(url) {
   const host = hostOf(url);
-  const code = host && await ask({ type: "scripts", url }, SCRIPT_PATIENCE);
+  const code = host && await ask({ type: "scripts", url });
   if (typeof code !== "string") return;
   const known = siteScripts.get(host);
   if ((known?.code ?? "") === code) return known?.registered;

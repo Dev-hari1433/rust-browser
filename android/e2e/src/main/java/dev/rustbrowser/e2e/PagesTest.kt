@@ -190,7 +190,7 @@ class PagesTest : FeatureTest() {
         site.waitForWords("mp4: probably")
         assertFalse("there is sound before", app.isPlayingSound())
         app.tapInPage("Play it")
-        app.allowInAndroid(3_000)
+        app.allowControls()
         site.waitForWords("playing")
         site.waitForWords("three seconds, 320")
         app.waitUntil("Android plays sound of the app") { app.isPlayingSound() }

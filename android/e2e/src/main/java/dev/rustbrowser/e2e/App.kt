@@ -369,6 +369,11 @@ class App {
     /** Answers Android's own question, if this version asks one. */
     fun allowInAndroid(timeout: Long = 8_000) = answerAndroid(ALLOW, timeout)
 
+    /** Android 13 asks once whether notifications may be shown, such as the controls of what plays. A busy phone needs a while for that. */
+    fun allowControls() {
+        if (Build.VERSION.SDK_INT >= 33) allowInAndroid(30_000)
+    }
+
     fun refuseInAndroid(timeout: Long = 8_000) = answerAndroid(REFUSE, timeout)
 
     private fun answerAndroid(answer: BySelector, timeout: Long) {

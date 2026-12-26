@@ -137,7 +137,7 @@ class LibraryTest : FeatureTest() {
         app.shell("rm -f /sdcard/Download/e2e-night.bin")
         open("/night", "Night")
         app.tapInPage("Get night")
-        app.allowInAndroid(3_000)
+        app.allowControls()
         app.menu("Downloads")
         app.tap(By.desc("Pause"))
         app.see(By.textContains("paused"))

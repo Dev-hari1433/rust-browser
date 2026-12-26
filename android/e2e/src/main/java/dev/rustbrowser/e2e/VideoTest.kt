@@ -54,7 +54,7 @@ class VideoTest : FeatureTest() {
     private fun play() {
         app.tapInPage("Play it")
         // It plays on without an answer to the question about notifications as well.
-        app.allowInAndroid(3_000)
+        app.allowControls()
         app.waitUntil("Android plays sound of the app") { app.isPlayingSound() }
     }
 
