@@ -181,11 +181,15 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
             }
         }
         keep(page)
-        host.onPlayback(playback)
+        tellPlayback()
     }
+
+    /** Gecko silences a page that is covered by the start page or by another tab, and does not say so. */
+    private fun tellPlayback() = host.onPlayback(playing?.takeIf { it.tab == active }?.media?.playback)
 
     private fun show(tab: ULong?) {
         active = tab
+        tellPlayback()
         // The picture of the page before would be of nothing.
         if (captures > 0) return
         val session = tab?.let(pages::get)?.session

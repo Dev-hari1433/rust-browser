@@ -94,6 +94,21 @@ class App {
         if (Build.VERSION.SDK_INT < 28 && find(By.text("Close app"), timeout) != null) tap("Close app")
     }
 
+    /**
+     * Messages go away after four seconds, which a slow emulator can need to look once. Android
+     * has a setting for people who need more time.
+     */
+    fun withLongMessages(action: () -> Unit) {
+        val setting = "secure accessibility_non_interactive_ui_timeout_ms"
+        shell("settings put $setting 30000")
+        try {
+            action()
+        } finally {
+            shell("settings put $setting 0")
+        }
+    }
+
+    /** There is no shell that knows what `*` means, so every file has to be named. */
     fun shell(command: String): String = device.executeShellCommand(command)
 
     /**

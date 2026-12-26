@@ -17,9 +17,11 @@ class PrivacyTest : FeatureTest() {
     private fun onAds() = site.page(
         "/ads", "Ads", "#fff",
         """<h1>Ads</h1><script>
-           for (const url of ['https://ad.doubleclick.net/ad.js', 'https://www.google-analytics.com/analytics.js']) {
+           // Named without their addresses, which the lists would also find in what the page says.
+           const wanted = { ad: 'https://ad.doubleclick.net/ad.js', tracker: 'https://www.google-analytics.com/analytics.js' };
+           for (const [name, url] of Object.entries(wanted)) {
              const script = document.createElement('script');
-             script.onload = () => say('loaded ' + url); script.onerror = () => say('failed ' + url);
+             script.onload = () => say('loaded ' + name); script.onerror = () => say('failed ' + name);
              script.src = url; document.head.append(script);
            }</script>""",
     )
@@ -28,8 +30,8 @@ class PrivacyTest : FeatureTest() {
     fun adsAreBlockedUnlessTheShieldIsDown() {
         onAds()
         open("/ads", "Ads")
-        site.waitForWords("failed https://ad.doubleclick.net/ad.js")
-        site.waitForWords("failed https://www.google-analytics.com/analytics.js")
+        site.waitForWords("failed ad")
+        site.waitForWords("failed tracker")
         app.see(By.desc("2 requests blocked on this page"))
         site.forget()
         app.tap(By.descStartsWith("About this site"))
@@ -45,14 +47,14 @@ class PrivacyTest : FeatureTest() {
         app.screenshot("shields")
         app.tap(By.desc("Block ads and trackers on this site"))
         // The page loads again, and now the script comes from the internet.
-        site.waitForWords("loaded https://www.google-analytics.com/analytics.js")
+        site.waitForWords("loaded tracker")
         app.see("Shields are down")
         app.screenshot("shields-down")
         app.back()
         app.see(By.desc("Ads and trackers are allowed on this site"))
         site.forget()
         app.turnShield()
-        site.waitForWords("failed https://www.google-analytics.com/analytics.js")
+        site.waitForWords("failed tracker")
     }
 
     /** What is chosen in the panel counts for this site, also after a restart. */
@@ -121,7 +123,7 @@ class PrivacyTest : FeatureTest() {
         app.back()
         onAds()
         open("/ads", "Ads")
-        site.waitForWords("failed https://www.google-analytics.com/analytics.js")
+        site.waitForWords("failed tracker")
     }
 
     @Test

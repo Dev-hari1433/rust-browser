@@ -129,17 +129,20 @@ class LibraryTest : FeatureTest() {
                  setTimeout(next, 100 + number % 9 * 90, number + 1);
                }</script>""",
         )
-        app.shell("rm -f /sdcard/Download/e2e-small-*")
+        val files = (0 until count).map { "/sdcard/Download/e2e-small-$it.bin" }
+        app.shell("rm -f ${files.joinToString(" ")}")
         open("/many", "Many files")
         val pid = app.pid()
         app.tapInPage("Get them all")
         app.allowInAndroid()
         site.waitForWords("all asked for", 90_000)
         val sum = sha256(content)
-        app.waitUntil("every file is there and whole", 90_000) {
-            val sums = app.shell("sha256sum /sdcard/Download/e2e-small-*").lines().filter(String::isNotBlank)
-            sums.size == count && sums.all { it.startsWith(sum) }
-        }
+        fun missing() = app.shell("sha256sum ${files.joinToString(" ")}").let { sums -> files.filter { "$sum  $it" !in sums } }
+        val end = SystemClock.uptimeMillis() + 90_000
+        while (missing().isNotEmpty() && SystemClock.uptimeMillis() < end) SystemClock.sleep(1_000)
+        assertEquals("every file is there and whole", emptyList<String>(), missing())
+        val copies = app.shell("ls /sdcard/Download").lines().filter { it.startsWith("e2e-small-") }
+        assertEquals("and none is there twice: $copies", count, copies.size)
         // Android says so only ten seconds after a promise that was not kept.
         SystemClock.sleep(12_000)
         assertEquals("the app never ended", pid, app.pid())
@@ -158,7 +161,7 @@ class LibraryTest : FeatureTest() {
             "/rapid", "Several files", "#fff",
             "<h1>Several files</h1>" + files.keys.joinToString("") { "<a class=big href='/rapid-$it.bin'>File $it</a>" },
         )
-        app.shell("rm -f /sdcard/Download/e2e-rapid-*")
+        app.shell("rm -f ${files.keys.joinToString(" ") { "/sdcard/Download/e2e-rapid-$it.bin" }}")
         open("/rapid", "Several files")
         val pid = app.pid()
         app.tapInPage("File 1")
@@ -168,18 +171,21 @@ class LibraryTest : FeatureTest() {
         app.waitUntil("all are in the list") { files.keys.all { app.find(By.text("e2e-rapid-$it.bin"), 0) != null } }
 
         fun buttons(name: String) = app.device.findObjects(By.desc(name))
-        fun touch(name: String, index: Int) = try {
-            buttons(name).getOrNull(index)?.click()
+        fun unlessItChanges(action: () -> Unit) = try {
+            action()
         } catch (error: StaleObjectException) {
             Log.i("E2E", "It changed in that moment")
         }
+        fun touch(name: String, index: Int) = unlessItChanges { buttons(name).getOrNull(index)?.click() }
         repeat(12) { round ->
             for (index in 4 downTo 0) touch("Pause", index)
             for (index in 4 downTo 0) touch("Continue", index)
             // Two taps on the same place, faster than anything can answer.
-            buttons(if (round % 2 == 0) "Pause" else "Continue").firstOrNull()?.visibleCenter?.let {
-                app.device.click(it.x, it.y)
-                app.device.click(it.x, it.y)
+            unlessItChanges {
+                buttons(if (round % 2 == 0) "Pause" else "Continue").firstOrNull()?.visibleCenter?.let {
+                    app.device.click(it.x, it.y)
+                    app.device.click(it.x, it.y)
+                }
             }
             if (round == 5) {
                 app.device.pressHome()
@@ -192,7 +198,7 @@ class LibraryTest : FeatureTest() {
         // Two of them are not wanted any more, while they run.
         repeat(2) { gone ->
             app.waitUntil("${4 - gone} are left") {
-                if (app.device.findObjects(REMOVE).size > 4 - gone) app.device.findObjects(REMOVE).first().click()
+                unlessItChanges { if (app.device.findObjects(REMOVE).size > 4 - gone) app.device.findObjects(REMOVE).first().click() }
                 SystemClock.sleep(500)
                 app.device.findObjects(REMOVE).size == 4 - gone
             }

@@ -434,7 +434,7 @@ private fun ShieldIndicator(tab: TabInfo, onClick: () -> Unit) {
     }
     Row(
         Modifier.height(PILL_HEIGHT).widthIn(min = 40.dp).clickable(role = Role.Button, onClick = onClick)
-            .clearAndSetSemantics { contentDescription = label }.testTag(SHIELD_INDICATOR).padding(horizontal = 6.dp),
+            .testTag(SHIELD_INDICATOR).clearAndSetSemantics { contentDescription = label }.padding(horizontal = 6.dp),
         Arrangement.Center, Alignment.CenterVertically,
     ) {
         if (tab.shieldEnabled) {

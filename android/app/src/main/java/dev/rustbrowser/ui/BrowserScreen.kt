@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -132,6 +133,9 @@ fun BrowserScreen(engine: BrowserEngine) {
     }
     val back = { screens = ArrayList(screens.dropLast(1)) }
     val toPage = { screens = ArrayList() }
+    /** Going back leads to the same place in a list. A screen that was left begins at its top again. */
+    val places = rememberSaveableStateHolder()
+    LaunchedEffect(screens) { (Screen.entries - screens.toSet()).forEach(places::removeState) }
 
     LaunchedEffect(engine, resources) {
         // A new message replaces an older one, instead of waiting behind it.
@@ -274,22 +278,23 @@ fun BrowserScreen(engine: BrowserEngine) {
         }
 
         if (screen != null) BackHandler(onBack = back)
-        when (screen) {
-            null -> Unit
-            Screen.TABS -> TabsScreen(engine, state, privateTabs, { privateTabs = it }, back)
-            Screen.BOOKMARKS -> BookmarksScreen(engine, back, ::openAddress)
-            Screen.HISTORY -> HistoryScreen(engine, back, ::openAddress)
-            Screen.DOWNLOADS -> DownloadsScreen(engine, back)
-            Screen.SAVED_PAGES -> SavedPagesScreen(engine, back, onOpened = toPage)
-            Screen.SETTINGS -> SettingsScreen(engine, back, ::show, onClearData = { overlay = Overlay.CLEAR_DATA })
-            Screen.SEARCH_ENGINES -> SearchEnginesScreen(engine, back)
-            Screen.USER_CONTENT -> UserContentScreen(engine, back)
-            Screen.PERFORMANCE -> PerformanceScreen(engine, state, back)
-            Screen.NETWORK -> NetworkScreen(engine, tab, back)
-            Screen.ADBLOCK -> AdblockScreen(engine, state, back)
-            Screen.ABOUT -> AboutScreen(engine, back, ::show)
-            Screen.INSPECTOR -> InspectorScreen(engine, back)
-            Screen.CRASH_REPORTS -> CrashReportsScreen(engine, back)
+        if (screen != null) places.SaveableStateProvider(screen) {
+            when (screen) {
+                Screen.TABS -> TabsScreen(engine, state, privateTabs, { privateTabs = it }, back)
+                Screen.BOOKMARKS -> BookmarksScreen(engine, back, ::openAddress)
+                Screen.HISTORY -> HistoryScreen(engine, back, ::openAddress)
+                Screen.DOWNLOADS -> DownloadsScreen(engine, back)
+                Screen.SAVED_PAGES -> SavedPagesScreen(engine, back, onOpened = toPage)
+                Screen.SETTINGS -> SettingsScreen(engine, back, ::show, onClearData = { overlay = Overlay.CLEAR_DATA })
+                Screen.SEARCH_ENGINES -> SearchEnginesScreen(engine, back)
+                Screen.USER_CONTENT -> UserContentScreen(engine, back)
+                Screen.PERFORMANCE -> PerformanceScreen(engine, state, back)
+                Screen.NETWORK -> NetworkScreen(engine, tab, back)
+                Screen.ADBLOCK -> AdblockScreen(engine, state, back)
+                Screen.ABOUT -> AboutScreen(engine, back, ::show)
+                Screen.INSPECTOR -> InspectorScreen(engine, back)
+                Screen.CRASH_REPORTS -> CrashReportsScreen(engine, back)
+            }
         }
         if (screen != null) {
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())

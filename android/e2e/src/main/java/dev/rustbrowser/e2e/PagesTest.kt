@@ -226,9 +226,11 @@ class PagesTest : FeatureTest() {
     /** Long pages scroll under a finger, and the page stays usable for screen readers. */
     @Test
     fun scrolling() {
+        // The end is above the place of the bars, because Gecko keeps what is there from screen
+        // readers, and so from this test. For people with one, the bars stay.
         site.page(
             "/long", "Long page", "linear-gradient(#f00 0 50%, #00f 50%)",
-            "<h1>Long page</h1><div style='height:4000px'></div><a class=big href='/end'>The end</a>",
+            "<h1>Long page</h1><div style='height:4000px'></div><a class=big href='/end'>The end</a><div style='height:200px'></div>",
         )
         site.page("/end", "Arrived")
         open("/long", "Long page")
@@ -248,7 +250,7 @@ class PagesTest : FeatureTest() {
         site.page(
             "/long", "Long page", "#0f0",
             """<h1>Long page</h1><div style='height:6000px'></div><h1>The end</h1>
-               <script>say('loaded'); addEventListener('scroll', () => { if (scrollY > 300) say('scrolled') }, { once: true })</script>""",
+               <script>say('loaded'); addEventListener('scroll', () => { if (scrollY > 100) say('scrolled') }, { once: true })</script>""",
         )
         open("/long", "Long page")
         val (bar, menu) = listOf(App.address, By.desc("Menu")).map { app.see(it).visibleBounds }

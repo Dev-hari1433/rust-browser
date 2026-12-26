@@ -18,7 +18,7 @@ echo "Processor types: $(adb shell getprop ro.product.cpu.abilist)"
 adb install --abi "$1" "$apk"
 adb install apk/e2e.apk
 adb shell dumpsys package "$app" | grep primaryCpuAbi
-echo "Runner: $(nproc) processors, $(free -m | awk '/Mem/ {print $2}') MB"
+echo "Runner: $(nproc) processors ($(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2- || true)), $(free -m | awk '/Mem/ {print $2}') MB"
 
 # Old Android versions let only root switch airplane mode.
 if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -lt 30 ]; then

@@ -238,8 +238,10 @@ class PromptsTest : FeatureTest() {
         app.tapInList("Open in new tab")
         tabCount(2)
         app.holdInPage("Hold this link")
-        app.tapInList("Copy link")
-        app.see("Copied")
+        app.withLongMessages {
+            app.tapInList("Copy link")
+            app.see("Copied")
+        }
         app.waitForClipboardPreview()
         app.tap(App.address)
         app.tap("Paste and go")
