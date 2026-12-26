@@ -314,7 +314,7 @@ class App {
 
     /** The color in the middle of the page, or somewhere else on the screen. */
     fun color(x: Float = 0.5f, y: Float = 0.6f): Int {
-        val picture = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "There is no screenshot" }
+        val picture = takeScreenshot()
             .copy(Bitmap.Config.ARGB_8888, false)
         return picture.getPixel((picture.width * x).toInt(), (picture.height * y).toInt())
     }
@@ -517,7 +517,7 @@ class App {
             null
         }
         // The size with all bars, which `device.displayHeight` leaves out on old versions.
-        val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "There is no screenshot" }
+        val screen = takeScreenshot()
         val x = found?.x ?: (screen.width * place.first).toInt()
         val y = found?.y ?: (screen.height * place.second).toInt()
         Log.i(TAG, "Key at $x, $y, ${if (found == null) "by its usual place" else "found"}")
@@ -651,16 +651,18 @@ class App {
         return text
     }
 
+    /** A busy emulator sometimes needs more than one request. */
+    private fun takeScreenshot(): Bitmap {
+        repeat(6) {
+            instrumentation.uiAutomation.takeScreenshot()?.let { return it }
+            SystemClock.sleep(2_000)
+        }
+        error("There is no screenshot")
+    }
+
     fun screenshot(name: String): Bitmap {
         val directory = checkNotNull(instrumentation.targetContext.getExternalFilesDir("screenshots"))
-        // A busy emulator sometimes needs more than one request.
-        var shot = instrumentation.uiAutomation.takeScreenshot()
-        for (attempt in 1..5) {
-            if (shot != null) break
-            SystemClock.sleep(2_000)
-            shot = instrumentation.uiAutomation.takeScreenshot()
-        }
-        val picture = checkNotNull(shot) { "There is no screenshot" }
+        val picture = takeScreenshot()
             .copy(Bitmap.Config.ARGB_8888, false)
         File(directory, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return picture

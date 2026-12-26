@@ -372,8 +372,10 @@ fun MenuEntriesScreen(engine: BrowserEngine, onBack: () -> Unit) {
             itemsIndexed(order, key = { _, entry -> entry.id }) { index, entry ->
                 val shown = entry.id !in current.menuHidden
                 val name = stringResource(entry.label)
+                fun show(on: Boolean) = change { copy(menuHidden = if (on) menuHidden - entry.id else menuHidden + entry.id) }
                 Row(
-                    Modifier.animateItem().fillMaxWidth().heightIn(min = 56.dp).padding(start = 20.dp, end = 12.dp),
+                    // Screen readers use the switch, which says the same.
+                    Modifier.animateItem().clickable { show(!shown) }.fillMaxWidth().heightIn(min = 56.dp).padding(start = 20.dp, end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(entry.icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -385,8 +387,7 @@ fun MenuEntriesScreen(engine: BrowserEngine, onBack: () -> Unit) {
                         Icon(Icons.Default.KeyboardArrowDown, stringResource(R.string.move_down, name))
                     }
                     Switch(
-                        shown, { on -> change { copy(menuHidden = if (on) menuHidden - entry.id else menuHidden + entry.id) } },
-                        Modifier.semantics { contentDescription = name },
+                        shown, ::show, Modifier.semantics { contentDescription = name },
                     )
                 }
             }

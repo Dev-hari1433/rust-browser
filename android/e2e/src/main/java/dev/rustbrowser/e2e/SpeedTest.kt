@@ -38,7 +38,7 @@ class SpeedTest : FeatureTest() {
         frames("tab overview opening") {
             repeat(4) {
                 app.openTabs()
-                app.see("New tab")
+                app.see(By.res("tab-0"))
                 app.back()
                 app.see(App.address)
             }

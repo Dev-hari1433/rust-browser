@@ -89,15 +89,14 @@ class BarsTest : FeatureTest() {
         site.forget()
         app.menu("Reload")
         site.waitForWords("cookie:kept=1")
-        site.forget()
         app.menu("Shred site data")
         app.see(By.textStartsWith("Delete everything that 127.0.0.1"))
         app.screenshot("shred-question")
-        app.tap("Shred")
-        SystemClock.sleep(3_000)
         site.forget()
-        app.type(site.url("/data?again"))
+        app.tap("Shred")
+        // The page is loaded again, and starts with nothing. Then it sets its cookie once more.
         site.waitForWords("cookie:")
+        assertFalse("the old cookie is gone at once", site.heard("cookie:kept=1"))
 
         app.menu("New tab")
         open("/other", "Other")
@@ -119,7 +118,7 @@ class BarsTest : FeatureTest() {
         open("/start", "Start")
         app.tap(App.address)
         app.withLongMessages {
-            app.tap(By.desc("Copy clean link"))
+            app.tap("Copy clean link")
             app.see("Link copied without tracking")
         }
         app.waitForClipboardPreview()
