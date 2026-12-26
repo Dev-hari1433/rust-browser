@@ -4,7 +4,11 @@
 
 {
   const page = window.wrappedJSObject;
-  const report = (level, message) => setTimeout(() => globalThis.reportToApp?.(level, message));
+  const report = (level, message) => {
+    if (globalThis.reportToApp) globalThis.reportToApp(level, message);
+    // This script was faster than content.js.
+    else (globalThis.unreported ??= []).push([level, message]);
+  };
   const text = (value) => {
     try {
       return typeof value === "object" && value !== null ? JSON.stringify(value) ?? String(value) : String(value);

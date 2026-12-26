@@ -7,9 +7,23 @@ const isTop = window === window.top;
 // What the app hears from the page itself. Frames only talk to the background script.
 const port = isTop ? browser.runtime.connectNative("page") : null;
 
+// The engine drops what is sent before the app listens. The app says when it does.
+let unsent = [];
+
 port?.onMessage.addListener((message) => {
+  if (message.type === "welcome" && unsent) {
+    const messages = unsent;
+    unsent = null;
+    messages.forEach((unsentMessage) => port.postMessage(unsentMessage));
+  }
   if (message.type === "read") port.postMessage({ type: "html", id: message.id, html: read(message.limit) });
 });
+
+function tell(message) {
+  if (!port) return;
+  if (!unsent) port.postMessage(message);
+  else if (unsent.length < 1000) unsent.push(message);
+}
 
 function read(limit) {
   const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "";
@@ -18,7 +32,7 @@ function read(limit) {
 }
 
 browser.runtime.sendMessage({ type: "hello" }).then((answer) => {
-  if (answer) port?.postMessage({ type: "hello", tab: answer.tab });
+  if (answer) tell({ type: "hello", tab: answer.tab });
 }, () => {});
 
 // --- Hiding what remains of ads ---
@@ -77,4 +91,5 @@ if (document.readyState === "loading") {
 
 // --- For console.js ---
 
-globalThis.reportToApp = (level, message) => port?.postMessage({ type: "console", level, message: message.slice(0, 4000) });
+globalThis.reportToApp = (level, message) => tell({ type: "console", level, message: message.slice(0, 4000) });
+globalThis.unreported?.forEach(([level, message]) => globalThis.reportToApp(level, message));

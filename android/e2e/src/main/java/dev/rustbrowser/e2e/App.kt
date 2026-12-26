@@ -47,12 +47,30 @@ class App {
     }
 
     fun start() {
-        shellInTime("am force-stop $APP")
         startedAt = "${System.currentTimeMillis() / 1000}.000"
-        closeCrashDialog(0)
-        // Not `-W`: on Android 14 that sometimes never comes back. The address bar tells it as well.
-        shellInTime("am start -n $APP/.MainActivity")
+        for (attempt in 1..3) {
+            shellInTime("am force-stop $APP")
+            waitUntilEnded()
+            closeCrashDialog(0)
+            // Not `-W`: when Android forgets the start, that never comes back.
+            shellInTime("am start -n $APP/.MainActivity")
+            val end = SystemClock.uptimeMillis() + 20_000
+            while (pid().isEmpty() && SystemClock.uptimeMillis() < end) SystemClock.sleep(300)
+            if (pid().isNotEmpty()) break
+            // Nothing of the browser has run yet, so this is no fault of it.
+            Log.e(TAG, "STUCK Android has not created the process, attempt $attempt")
+        }
         check(find(address, 60_000) != null) { "The app does not show its address bar" }
+    }
+
+    /**
+     * Android 14 can lose the start of an app that was ended in the same moment: the news of
+     * the end arrives before the start waits for it (`ProcessList.handleProcessStart`), and
+     * the icon stays on the screen. Nobody is that fast by hand.
+     */
+    fun waitUntilEnded() {
+        waitUntil("the old process is gone") { pid().isEmpty() }
+        SystemClock.sleep(1_000)
     }
 
     /**
@@ -432,7 +450,11 @@ class App {
 
     /** Opens the technical details, reads them and closes them again. */
     fun report(): String {
-        refuseRequests()
+        // The question can come at any moment, and lies over the menu.
+        waitUntil("nothing covers the menu") {
+            refuseRequests()
+            find(By.desc("Menu"), 1_000) != null
+        }
         menu("Technical details of this page")
         val end = SystemClock.uptimeMillis() + 15_000
         var text = ""

@@ -104,6 +104,7 @@ class PageExtension(
                             }
                         },
                     )
+                    port.postMessage(JSONObject().put("type", "welcome"))
                 }
             },
             "page",

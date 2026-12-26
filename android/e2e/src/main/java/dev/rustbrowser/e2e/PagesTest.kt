@@ -58,7 +58,8 @@ class PagesTest : FeatureTest() {
         app.tap(By.pkg(APP).clazz("android.widget.EditText"))
         site.waitForWords("focused")
         app.waitUntil("the keyboard is open") { "mInputShown=true" in app.shell("dumpsys input_method") }
-        app.shell("input text lighthouse")
+        // One key after the other, as with fingers.
+        for (letter in "lighthouse") app.shell("input text $letter")
         app.screenshot("keyboard")
         app.device.pressEnter()
         app.seeInPage("Got POST word=lighthouse")

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
 import dev.rustbrowser.MainActivity
 
 /**
@@ -19,9 +20,13 @@ class RestartActivity : Activity() {
         super.onCreate(savedInstanceState)
         val own = Process.myPid()
         // Only ever lists processes of this app.
-        getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty()
+        fun others() = getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty()
             .filter { it.pid != own && it.uid == Process.myUid() }
-            .forEach { Process.killProcess(it.pid) }
+        others().forEach { Process.killProcess(it.pid) }
+        // Android can forget to start a process whose predecessor is just ending, and would
+        // then show nothing but the icon.
+        val end = SystemClock.uptimeMillis() + PATIENCE
+        while (others().isNotEmpty() && SystemClock.uptimeMillis() < end) SystemClock.sleep(50)
         startActivity(
             Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
@@ -31,6 +36,8 @@ class RestartActivity : Activity() {
     }
 
     companion object {
+        private const val PATIENCE = 3_000L
+
         fun restart(context: Context) = context.startActivity(
             Intent(context, RestartActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
