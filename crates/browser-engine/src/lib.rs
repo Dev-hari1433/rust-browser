@@ -53,6 +53,28 @@ pub struct EngineSettings {
     pub dark: Option<bool>,
     /// Report what pages write to their console.
     pub console: bool,
+    /// Give pages less exact answers about this device, except on the sites named here
+    /// and their subdomains.
+    pub block_fingerprinting: bool,
+    pub exact_sites: Vec<String>,
+    /// Let the page that plays something go on in the background.
+    pub background_playback: bool,
+    pub pages: PageRules,
+}
+
+/// How pages are changed as soon as they start, before their own scripts run. Hosts are
+/// given without the ones below them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PageRules {
+    /// Look up which server is behind the name of a host, to recognise trackers.
+    pub uncloak: bool,
+    /// Where pages may not run scripts.
+    pub scriptless: Vec<String>,
+    /// Where to cut ads out of what YouTube's player is told.
+    pub youtube_ads: Vec<String>,
+    pub youtube_shorts: Vec<String>,
+    pub youtube_promoted: Vec<String>,
+    pub youtube_members: Vec<String>,
 }
 
 pub type Reply<T> = Box<dyn FnOnce(Result<T, EngineError>) + Send>;
@@ -145,6 +167,11 @@ pub enum EngineCommand {
         cache: bool,
         reply: Reply<()>,
     },
+    /// Deletes cookies and everything else that one site stores. Replies when it is done.
+    ClearSite {
+        host: String,
+        reply: Reply<()>,
+    },
     /// Forgets what the private pages left in memory, once all of them are closed.
     ClearPrivateData,
 }
@@ -176,6 +203,7 @@ impl fmt::Debug for EngineCommand {
             Self::SaveBody { .. } => "SaveBody",
             Self::DropBody(_) => "DropBody",
             Self::ClearBrowsingData { .. } => "ClearBrowsingData",
+            Self::ClearSite { .. } => "ClearSite",
             Self::ClearPrivateData => "ClearPrivateData",
         })
     }

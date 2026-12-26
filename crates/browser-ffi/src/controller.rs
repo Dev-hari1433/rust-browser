@@ -35,7 +35,7 @@ use crate::prompts::{Prompts, Resolution};
 use crate::services::Services;
 use crate::types::{
     BrowserListener, BrowserState, ClearOptions, DownloadInfo, FindState, InternalPage,
-    PromptAnswer, TabHistoryEntry, TabInfo, TabSummary,
+    PromptAnswer, ShieldChoices, TabHistoryEntry, TabInfo, TabSummary,
 };
 
 /// How long to collect changes before writing the session to disk.
@@ -100,6 +100,15 @@ pub(crate) enum Input {
     SetZoom(u32),
     SetDesktopMode(bool),
     SetShield(bool),
+    SetShields(ShieldChoices),
+    /// Whom the page in the active tab wanted to reach, and how often.
+    BlockedHosts(Reply<Vec<(String, u32)>>),
+    /// Deletes what the site in the active tab stored.
+    ClearSite,
+    SiteCleared {
+        host: String,
+        done: bool,
+    },
     ToggleReader,
     PageRead {
         tab: TabId,
@@ -232,6 +241,7 @@ impl Controller {
             finding: false,
             find: None,
             page: PageFacts::default(),
+            configured: None,
         };
         runtime.spawn(running.run(inputs));
         Ok(())
@@ -256,6 +266,7 @@ struct PageFacts {
     /// The address and whether the tab is private. `None` to look again.
     of: Option<(Option<Url>, bool)>,
     shield_enabled: bool,
+    shields: Option<ShieldChoices>,
     bookmarked: bool,
 }
 
@@ -290,6 +301,8 @@ struct Running {
     finding: bool,
     find: Option<FindState>,
     page: PageFacts,
+    /// What the engine was last told, to leave it alone if nothing changed.
+    configured: Option<EngineSettings>,
 }
 
 impl Running {
@@ -350,7 +363,7 @@ impl Running {
         self.created.elapsed().as_millis().try_into().unwrap_or(u64::MAX)
     }
 
-    fn configure_engine(&self) {
+    fn configure_engine(&mut self) {
         let config = &self.config;
         let dark = match config.theme {
             _ if config.force_dark => Some(true),
@@ -358,13 +371,21 @@ impl Running {
             Theme::Light => Some(false),
             Theme::Dark | Theme::Amoled => Some(true),
         };
-        self.send(EngineCommand::Configure(EngineSettings {
+        let settings = EngineSettings {
             doh: config.doh_mode,
             doh_endpoint: config.doh_endpoint.clone(),
             global_privacy_control: config.global_privacy_control,
             dark,
             console: config.developer_tools,
-        }));
+            block_fingerprinting: config.block_fingerprinting,
+            exact_sites: self.services.exact_sites(),
+            background_playback: config.background_playback,
+            pages: self.services.page_rules(config),
+        };
+        if self.configured.as_ref() != Some(&settings) {
+            self.send(EngineCommand::Configure(settings.clone()));
+            self.configured = Some(settings);
+        }
     }
 
     fn restore(&mut self) {
@@ -488,10 +509,22 @@ impl Running {
                 }
             }
             Input::SetShield(enabled) => {
-                if self.change_site(|site| site.shield_exempt = !enabled).is_some() {
-                    self.page.of = None;
-                    self.reload();
-                }
+                self.change_shields(|site, _| site.shield_exempt = !enabled);
+            }
+            Input::SetShields(choices) => {
+                self.change_shields(|site, config| choices.apply_to(site, config));
+            }
+            Input::BlockedHosts(reply) => {
+                let hosts = self.session.active().map(Tab::blocked_hosts);
+                let _ = reply.send(hosts.unwrap_or_default());
+            }
+            Input::ClearSite => self.clear_site(),
+            Input::SiteCleared { host, done: true } => {
+                self.message(format!("What {host} stored on this phone is gone."));
+                self.reload();
+            }
+            Input::SiteCleared { host, done: false } => {
+                self.message(format!("What {host} stored could not be deleted."));
             }
             Input::ToggleReader => self.toggle_reader(),
             Input::GoInsecure => self.go_insecure(),
@@ -602,7 +635,8 @@ impl Running {
             }
             EngineEvent::RequestBlocked { tab, url, reason, is_ad } => {
                 if let Some(id) = tab {
-                    let _ = self.session.count_blocked_request(id);
+                    let host = url.host_str().unwrap_or_default();
+                    let _ = self.session.count_blocked_request(id, host);
                     if is_ad && self.tab(id).is_some_and(|tab| !tab.is_private()) {
                         self.services.count_blocked();
                     }
@@ -1146,6 +1180,44 @@ impl Running {
         Some((tab.id(), site))
     }
 
+    /// Changes what is blocked on the site in the active tab, and loads it that way.
+    fn change_shields(
+        &mut self,
+        change: impl FnOnce(&mut browser_storage::SiteSettings, &BrowserConfig),
+    ) {
+        let config = self.config.clone();
+        if self.change_site(|site| change(site, &config)).is_none() {
+            return;
+        }
+        self.page.of = None;
+        self.configure_engine();
+        // The rules against cookie notices are only in memory while some site needs them.
+        if self.services.blocker.shields().wants_notices() != self.services.has_notices() {
+            let (services, inputs) = (self.services.clone(), self.inputs.clone());
+            self.network.spawn(async move {
+                services.install_filters().await;
+                if let Some(inputs) = inputs.upgrade() {
+                    let _ = inputs.send(Input::PageLookChanged);
+                }
+            });
+        }
+        self.reload();
+    }
+
+    fn clear_site(&mut self) {
+        let Some(host) = self.session.active().and_then(Tab::url).and_then(Url::host_str) else {
+            return self.message("There is no website in this tab.");
+        };
+        let (host, inputs) = (host.to_owned(), self.inputs.clone());
+        let name = host.clone();
+        let reply = Box::new(move |result: Result<(), browser_engine::EngineError>| {
+            if let Some(inputs) = inputs.upgrade() {
+                let _ = inputs.send(Input::SiteCleared { host: name, done: result.is_ok() });
+            }
+        });
+        self.send(EngineCommand::ClearSite { host, reply });
+    }
+
     fn reload(&mut self) {
         if let Some(tab) = self.session.active_id() {
             self.reload_tab(tab);
@@ -1538,7 +1610,7 @@ impl Running {
         let hibernated = self.session.tabs().iter().filter(|tab| tab.is_hibernated()).count();
         self.services.live_tabs.store(live, Ordering::Relaxed);
         self.services.hibernated_tabs.store(hibernated, Ordering::Relaxed);
-        let (blocked_total, saved_bytes) = self.services.blocked_total();
+        let (blocked_total, saved_bytes, saved_millis) = self.services.blocked_total();
         let state = BrowserState {
             active_tab: self.session.active().map(|tab| self.info(tab)),
             tabs: self.session.tabs().iter().map(TabSummary::from).collect(),
@@ -1546,6 +1618,7 @@ impl Running {
             blocked_requests: self.services.policy.stats().blocked,
             blocked_total,
             saved_bytes,
+            saved_millis,
             find: self.find,
         };
         self.state.send_if_modified(|current| {
@@ -1563,6 +1636,7 @@ impl Running {
         }
         let services = &self.services;
         self.page.shield_enabled = of.0.as_ref().is_some_and(|url| services.blocker.protects(url));
+        self.page.shields = of.0.as_ref().map(|url| services.shield_choices(url, of.1));
         self.page.bookmarked = of.0.as_ref().is_some_and(|url| {
             services.storage.is_bookmarked(url.as_str()).unwrap_or_else(|error| {
                 tracing::error!(%error, "could not look for a bookmark");
@@ -1597,6 +1671,9 @@ impl Running {
             desktop_mode: details.desktop_mode,
             zoom_percent: details.zoom_percent,
             shield_enabled: self.page.shield_enabled,
+            shields: self.page.shields.unwrap_or_else(|| {
+                ShieldChoices::new(browser_storage::SiteSettings::default(), &self.config)
+            }),
             blocked_on_page: details.blocked_requests,
             security: details.security.into(),
             reader_active: details.reader_active,

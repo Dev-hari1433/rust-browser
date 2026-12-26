@@ -17,6 +17,8 @@ pub enum ResourceKind {
     Media,
     /// `fetch()`, `XMLHttpRequest`, beacons and event streams.
     Fetch,
+    /// Tells a server something without waiting for an answer.
+    Ping,
     Worker,
     Other,
 }
@@ -31,6 +33,8 @@ pub struct RequestInfo {
     pub initiator: Option<Url>,
     /// Address of the page shown in the tab, which decides whose rules apply.
     pub page: Option<Url>,
+    /// The name behind the name of the host (CNAME), if it was looked up.
+    pub canonical: Option<String>,
     /// Whether this request follows an HTTP redirect.
     pub is_redirect: bool,
     /// Whether a private tab makes it, so that no log may mention it.
@@ -45,6 +49,7 @@ impl RequestInfo {
             kind: ResourceKind::Document,
             initiator: None,
             page: None,
+            canonical: None,
             is_redirect: false,
             private: false,
         }

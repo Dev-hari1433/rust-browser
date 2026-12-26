@@ -1,17 +1,39 @@
 //! Choices that apply to one website.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Row, params};
 
 use crate::error::Result;
 use crate::storage::Storage;
 use crate::text::key;
 
+/// How much is blocked on a site. The numbers are what the database holds and must never
+/// change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SiteBlocking {
+    Off = 0,
+    Standard = 1,
+    Aggressive = 2,
+}
+
+impl SiteBlocking {
+    fn from_number(number: i64) -> Option<Self> {
+        [Self::Off, Self::Standard, Self::Aggressive].into_iter().find(|it| *it as i64 == number)
+    }
+}
+
 /// What the user changed for a site; the default is an unchanged one. Sites are
 /// identified by `browser_core::site_of`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SiteSettings {
-    /// Do not block ads and trackers here.
+    /// The shield is down: nothing of what follows is blocked here.
     pub shield_exempt: bool,
+    /// `None` here and below for what applies to all sites.
+    pub blocking: Option<SiteBlocking>,
+    pub https_upgrade: Option<bool>,
+    pub block_scripts: bool,
+    /// Give exact answers about this device, as some games need them.
+    pub allow_fingerprinting: bool,
+    pub block_notices: Option<bool>,
     pub desktop_mode: bool,
     /// `None` for the browser's normal zoom.
     pub zoom_percent: Option<u32>,
@@ -31,16 +53,11 @@ impl Storage {
         self.read(|db| {
             let settings = db
                 .prepare_cached(
-                    "SELECT shield_exempt, desktop_mode, zoom_percent FROM site_settings
-                     WHERE site = ?1",
+                    "SELECT shield_exempt, desktop_mode, zoom_percent, blocking, https_upgrade,
+                         block_scripts, allow_fingerprinting, block_notices
+                     FROM site_settings WHERE site = ?1",
                 )?
-                .query_row([site], |row| {
-                    Ok(SiteSettings {
-                        shield_exempt: row.get(0)?,
-                        desktop_mode: row.get(1)?,
-                        zoom_percent: row.get(2)?,
-                    })
-                })
+                .query_row([site], settings_in)
                 .optional()?;
             Ok(settings.unwrap_or_default())
         })
@@ -59,20 +76,34 @@ impl Storage {
         self.write(|db| {
             db.execute(
                 "INSERT OR REPLACE INTO site_settings
-                     (site, shield_exempt, desktop_mode, zoom_percent)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![site, settings.shield_exempt, settings.desktop_mode, settings.zoom_percent],
+                     (site, shield_exempt, desktop_mode, zoom_percent, blocking, https_upgrade,
+                      block_scripts, allow_fingerprinting, block_notices)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    site,
+                    settings.shield_exempt,
+                    settings.desktop_mode,
+                    settings.zoom_percent,
+                    settings.blocking.map(|blocking| blocking as i64),
+                    settings.https_upgrade,
+                    settings.block_scripts,
+                    settings.allow_fingerprinting,
+                    settings.block_notices,
+                ],
             )?;
             Ok(())
         })
     }
 
-    /// The sites on which nothing is blocked, for the content blocker.
-    pub fn exempt_sites(&self) -> Result<Vec<String>> {
+    /// All sites with choices, for the content blocker.
+    pub fn changed_sites(&self) -> Result<Vec<(String, SiteSettings)>> {
         self.read(|db| {
-            let mut statement =
-                db.prepare("SELECT site FROM site_settings WHERE shield_exempt ORDER BY site")?;
-            let rows = statement.query_map([], |row| row.get(0))?;
+            let mut statement = db.prepare(
+                "SELECT shield_exempt, desktop_mode, zoom_percent, blocking, https_upgrade,
+                     block_scripts, allow_fingerprinting, block_notices, site
+                 FROM site_settings ORDER BY site",
+            )?;
+            let rows = statement.query_map([], |row| Ok((row.get(8)?, settings_in(row)?)))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -138,6 +169,20 @@ impl Storage {
     }
 }
 
+/// Reads the columns in the order in which both queries name them.
+fn settings_in(row: &Row<'_>) -> rusqlite::Result<SiteSettings> {
+    Ok(SiteSettings {
+        shield_exempt: row.get(0)?,
+        desktop_mode: row.get(1)?,
+        zoom_percent: row.get(2)?,
+        blocking: row.get::<_, Option<i64>>(3)?.and_then(SiteBlocking::from_number),
+        https_upgrade: row.get(4)?,
+        block_scripts: row.get(5)?,
+        allow_fingerprinting: row.get(6)?,
+        block_notices: row.get(7)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,8 +192,16 @@ mod tests {
     #[test]
     fn settings_are_kept_per_site() {
         let (storage, _) = memory();
-        let settings =
-            SiteSettings { shield_exempt: true, desktop_mode: false, zoom_percent: Some(150) };
+        let settings = SiteSettings {
+            shield_exempt: true,
+            zoom_percent: Some(150),
+            blocking: Some(SiteBlocking::Aggressive),
+            https_upgrade: Some(false),
+            block_scripts: true,
+            allow_fingerprinting: true,
+            block_notices: Some(true),
+            ..Default::default()
+        };
         storage.set_site_settings("Example.com", settings).unwrap();
         storage
             .set_site_settings("b.example", SiteSettings { desktop_mode: true, ..settings })
@@ -158,7 +211,15 @@ mod tests {
         assert_eq!(storage.site_settings("example.com").unwrap(), settings);
         assert_eq!(storage.site_settings("c.example").unwrap(), zoomed);
         assert_eq!(storage.site_settings("other.example").unwrap(), SiteSettings::default());
-        assert_eq!(storage.exempt_sites().unwrap(), ["b.example", "example.com"]);
+        let sites = storage.changed_sites().unwrap();
+        let names: Vec<_> = sites.iter().map(|(site, _)| site.as_str()).collect();
+        assert_eq!(names, ["b.example", "c.example", "example.com"]);
+        assert_eq!((sites[1].1, sites[2].1), (zoomed, settings));
+        for blocking in [SiteBlocking::Off, SiteBlocking::Standard] {
+            let settings = SiteSettings { blocking: Some(blocking), ..settings };
+            storage.set_site_settings("c.example", settings).unwrap();
+            assert_eq!(storage.site_settings("c.example").unwrap(), settings);
+        }
     }
 
     #[test]

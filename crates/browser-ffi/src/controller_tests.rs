@@ -5,7 +5,9 @@ use browser_core::Url;
 use browser_engine::EngineError;
 
 use super::*;
-use crate::types::{DownloadState, LoadState, Permission, Prompt, PromptKind, Settings, Theme};
+use crate::types::{
+    Blocking, DownloadState, LoadState, Permission, Prompt, PromptKind, Settings, Theme,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -55,6 +57,10 @@ impl Recorder {
                 std::fs::write(&path, "from the engine").unwrap();
                 reply(Ok(15));
                 format!("save {body}")
+            }
+            EngineCommand::ClearSite { host, reply } => {
+                reply(Ok(()));
+                format!("clear site {host}")
             }
             EngineCommand::ClearBrowsingData { sites, cache, reply } => {
                 reply(Ok(()));
@@ -172,7 +178,7 @@ impl Fixture {
             listener: Arc::new(listener),
         };
         controller.spawn(runtime.handle(), environment, receiver).unwrap();
-        assert!(commands.recv_timeout(TIMEOUT).unwrap().starts_with("configure Off None"));
+        assert!(commands.recv_timeout(TIMEOUT).unwrap().starts_with("configure Off Some("));
         Self {
             inputs,
             services,
@@ -609,7 +615,7 @@ fn blocked_ads_are_counted_for_good() {
     fixture.engine(blocked(true));
     fixture.engine(blocked(false));
     let state = fixture.wait_for_state(|state| state.blocked_total == 1);
-    assert!(state.saved_bytes > 0);
+    assert_eq!((state.saved_bytes, state.saved_millis), (40_000, 50));
     fixture.send(Input::SetVisible(false));
     fixture.expect_commands(&["SetVisible"]);
     fixture.send(Input::Find("x".into()));
@@ -625,7 +631,7 @@ fn developer_tools_record_only_normal_tabs() {
         .change_config(|config| Ok(BrowserConfig { developer_tools: true, ..config.clone() }))
         .unwrap();
     fixture.send(Input::ConfigChanged);
-    fixture.expect_commands(&["configure Off None true"]);
+    fixture.expect_commands(&["configure Off Some(true) true"]);
     fixture.send(Input::NewTab { private: true });
     fixture.expect_commands(&["activate tab-2"]);
     for tab in [1, 2] {
@@ -640,7 +646,12 @@ fn developer_tools_record_only_normal_tabs() {
 
 #[test]
 fn dark_pages_show_at_once() {
-    let fixture = Fixture::at_home();
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = Fixture::start_in(directory, |config| {
+        config.homepage = HOME.into();
+        config.theme = browser_core::Theme::Light;
+    });
+    fixture.expect_commands(&["activate tab-1"]);
     fixture.open(1, "https://a.test/");
     let change = |config: &BrowserConfig| Ok(BrowserConfig { force_dark: true, ..config.clone() });
     fixture.services.change_config(change).unwrap();
@@ -704,7 +715,7 @@ fn choices_for_a_site_are_remembered() {
     fixture.send(Input::SetDesktopMode(true));
     fixture.expect_commands(&["SetDesktopMode", "Reload"]);
     fixture.send(Input::SetShield(false));
-    fixture.expect_commands(&["Reload"]);
+    fixture.expect_commands(&["configure Off Some(true) false", "Reload"]);
     let info = fixture.wait_for_tab(|tab| tab.zoom_percent == 150 && !tab.shield_enabled);
     assert!(info.desktop_mode);
 
@@ -727,7 +738,7 @@ fn private_tabs_leave_no_trace() {
     fixture.arrive(2, "https://secret.test/");
     fixture.wait_for_tab(|tab| tab.private && tab.state == LoadState::Complete);
     fixture.send(Input::SetShield(false));
-    fixture.expect_commands(&["Reload"]);
+    fixture.expect_commands(&["configure Off Some(true) false", "Reload"]);
     fixture.wait_for_tab(|tab| !tab.shield_enabled);
     let prompt = browser_engine::Prompt::Permission(browser_engine::Permission::Geolocation);
     fixture.engine(EngineEvent::Prompt { tab: TabId(2), id: 1, prompt });
@@ -752,7 +763,7 @@ fn private_tabs_leave_no_trace() {
         storage.history("", 10, 0).unwrap().into_iter().map(|item| item.url).collect();
     assert_eq!(visited, ["https://normal.test/"]);
     assert_eq!(storage.permissions().unwrap(), []);
-    assert_eq!(storage.exempt_sites().unwrap(), [""; 0]);
+    assert_eq!(storage.changed_sites().unwrap(), []);
     assert!(fixture.services.blocker.protects(&url("https://secret.test/")));
     // Everything in the profile, whatever the format.
     for entry in walk(fixture.directory.path()) {
@@ -760,6 +771,100 @@ fn private_tabs_leave_no_trace() {
         let found = bytes.windows(6).any(|window| window == b"secret");
         assert!(!found, "{}", entry.display());
     }
+}
+
+#[test]
+fn the_shields_of_a_site_can_be_chosen_one_by_one() {
+    let fixture = Fixture::started();
+    fixture.arrive(1, "https://www.site.test/a");
+    let info = fixture.wait_for_tab(|tab| tab.host == "www.site.test");
+    let general = ShieldChoices {
+        up: true,
+        blocking: Blocking::Standard,
+        https_upgrade: true,
+        block_scripts: false,
+        block_fingerprinting: true,
+        block_notices: false,
+    };
+    assert_eq!(info.shields, general);
+
+    let chosen = ShieldChoices {
+        blocking: Blocking::Aggressive,
+        block_scripts: true,
+        block_fingerprinting: false,
+        ..general
+    };
+    fixture.send(Input::SetShields(chosen));
+    fixture.expect_commands(&["configure Off Some(true) false", "Reload"]);
+    fixture.wait_for_tab(|tab| tab.shields == chosen);
+    let services = &fixture.services;
+    let rules = services.page_rules(&services.config());
+    assert_eq!((rules.uncloak, rules.scriptless), (true, vec!["site.test".to_owned()]));
+    assert_eq!(services.exact_sites(), ["site.test"]);
+    let stored = services.storage.site_settings("site.test").unwrap();
+    assert_eq!(stored.https_upgrade, None, "what does not differ follows the general choice");
+
+    // Back to the general choices, nothing is left.
+    fixture.send(Input::SetShields(general));
+    fixture.expect_commands(&["configure Off Some(true) false", "Reload"]);
+    fixture.wait_for_tab(|tab| tab.shields == general);
+    assert_eq!(services.storage.changed_sites().unwrap(), []);
+}
+
+#[test]
+fn youtube_is_only_changed_where_the_shield_is_up() {
+    let fixture = Fixture::started();
+    let services = &fixture.services;
+    let rules = || services.page_rules(&services.config());
+    let all = ["www.youtube.com", "m.youtube.com", "music.youtube.com", "www.youtube-nocookie.com"];
+    assert_eq!(rules().youtube_ads, all);
+    assert_eq!(rules().youtube_promoted, all);
+    assert!(rules().youtube_shorts.is_empty() && rules().youtube_members.is_empty());
+
+    fixture.arrive(1, "https://m.youtube.com/watch?v=x");
+    fixture.wait_for_tab(|tab| tab.host == "m.youtube.com");
+    fixture.send(Input::SetShield(false));
+    fixture.expect_commands(&["configure Off Some(true) false", "Reload"]);
+    assert!(!rules().youtube_ads.contains(&"m.youtube.com".to_owned()));
+    assert_eq!(rules().youtube_ads.len(), 3);
+
+    let change = |config: &BrowserConfig| {
+        Ok(BrowserConfig { hide_shorts: true, block_ads: false, ..config.clone() })
+    };
+    services.change_config(change).unwrap();
+    assert!(rules().youtube_ads.is_empty());
+    assert_eq!(rules().youtube_shorts.len(), 3);
+}
+
+#[test]
+fn a_page_knows_whom_it_could_not_reach() {
+    let fixture = Fixture::started();
+    fixture.arrive(1, "https://a.test/");
+    for address in ["https://ads.test/1", "https://ads.test/2", "https://track.test/"] {
+        fixture.engine(EngineEvent::RequestBlocked {
+            tab: Some(TabId(1)),
+            url: url(address),
+            reason: "ad".into(),
+            is_ad: true,
+        });
+    }
+    let hosts = || {
+        let (reply, answer) = std::sync::mpsc::channel();
+        fixture.send(Input::BlockedHosts(reply));
+        answer.recv_timeout(TIMEOUT).unwrap()
+    };
+    assert_eq!(hosts(), [("ads.test".to_owned(), 2), ("track.test".to_owned(), 1)]);
+    fixture.arrive(1, "https://b.test/");
+    assert_eq!(hosts(), []);
+}
+
+#[test]
+fn a_site_can_be_made_to_forget() {
+    let fixture = Fixture::started();
+    fixture.arrive(1, "https://www.site.test/a");
+    fixture.send(Input::ClearSite);
+    fixture.expect_commands(&["clear site www.site.test", "Reload"]);
+    assert!(fixture.note().contains("www.site.test"));
 }
 
 fn walk(directory: &std::path::Path) -> Vec<PathBuf> {

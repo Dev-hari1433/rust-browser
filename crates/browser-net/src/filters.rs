@@ -3,7 +3,7 @@
 //! The directory holds each list as text, `lists.json` with what is needed to ask
 //! the server for changes, and `engine.dat` with the compiled rules, because parsing
 //! the lists takes much longer than reading the result. Everything can be deleted at
-//! any time; only the built-in rules are left then.
+//! any time; the copies that came with the browser are used then.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -31,12 +31,48 @@ use url::Url;
 use crate::blocker::{BUILT_IN_RULES, COOKIE_NOTICE_RULES, engine_from_lists};
 use crate::client::{HttpClient, HttpError, read_body};
 
-const SOURCES: [Source; 3] = [
-    Source::new("easylist", "https://easylist.to/easylist/easylist.txt"),
-    Source::new("easyprivacy", "https://easylist.to/easylist/easyprivacy.txt"),
+/// Copies of the lists for the time until the first download. See `lists/README.md`.
+macro_rules! bundled {
+    ($name:literal) => {
+        Some(include_bytes!(concat!("../lists/", $name, ".txt.gz")).as_slice())
+    };
+}
+
+const UBLOCK: &str = "https://ublockorigin.github.io/uAssetsCDN/filters/";
+
+const SOURCES: [Source; 9] = [
+    Source {
+        bundled: bundled!("easylist"),
+        ..Source::new("easylist", "https://easylist.to/easylist/easylist.txt")
+    },
+    Source {
+        bundled: bundled!("easyprivacy"),
+        ..Source::new("easyprivacy", "https://easylist.to/easylist/easyprivacy.txt")
+    },
+    Source { bundled: bundled!("ubo-filters"), ..Source::ublock("ubo-filters", "filters.min.txt") },
+    Source {
+        // Short on purpose: it only holds what cannot wait for the other lists.
+        min_rules: 50,
+        bundled: bundled!("ubo-quick-fixes"),
+        ..Source::ublock("ubo-quick-fixes", "quick-fixes.min.txt")
+    },
+    Source { bundled: bundled!("ubo-privacy"), ..Source::ublock("ubo-privacy", "privacy.min.txt") },
+    Source { bundled: bundled!("ubo-unbreak"), ..Source::ublock("ubo-unbreak", "unbreak.min.txt") },
+    Source {
+        bundled: bundled!("adguard-mobile"),
+        ..Source::new(
+            "adguard-mobile",
+            "https://filters.adtidy.org/extension/ublock/filters/11.txt",
+        )
+    },
     Source {
         annoyances: true,
         ..Source::new("cookie-notices", "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt")
+    },
+    Source {
+        annoyances: true,
+        bundled: bundled!("ubo-cookies"),
+        ..Source::ublock("ubo-cookies", "annoyances-cookies.txt")
     },
 ];
 
@@ -52,7 +88,7 @@ const MAX_VERSION: usize = 60;
 const DEFAULT_EXPIRY_HOURS: u16 = 4 * 24;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 /// Part of the cache key: change it when rules are compiled differently.
-const ENGINE_VERSION: &[u8] = b"1";
+const ENGINE_VERSION: &[u8] = b"2";
 
 #[derive(Debug, Error)]
 pub enum FilterError {
@@ -79,14 +115,33 @@ pub struct UpdateReport {
 #[derive(Clone, Copy, Debug)]
 struct Source {
     name: &'static str,
+    /// What follows [`UBLOCK`] if `is_ublock`, otherwise the whole address.
     url: &'static str,
+    is_ublock: bool,
     /// Only used if the user also wants cookie notices gone.
     annoyances: bool,
+    min_rules: usize,
+    /// Compressed with gzip.
+    bundled: Option<&'static [u8]>,
 }
 
 impl Source {
     const fn new(name: &'static str, url: &'static str) -> Self {
-        Self { name, url, annoyances: false }
+        Self { name, url, is_ublock: false, annoyances: false, min_rules: MIN_RULES, bundled: None }
+    }
+
+    const fn ublock(name: &'static str, file: &'static str) -> Self {
+        Self { is_ublock: true, ..Self::new(name, file) }
+    }
+
+    fn address(&self) -> Result<Url, HttpError> {
+        let base = if self.is_ublock { UBLOCK } else { "" };
+        Url::parse(&format!("{base}{}", self.url)).map_err(|_| HttpError::Redirect)
+    }
+
+    fn bundled_text(&self) -> Option<String> {
+        let bytes = read_bounded(MultiGzDecoder::new(self.bundled?), MAX_LIST).ok()??;
+        String::from_utf8(bytes).ok()
     }
 }
 
@@ -97,7 +152,7 @@ pub struct ListInfo {
     /// As the authors of the list write it, if they do.
     pub version: Option<String>,
     /// When the server last confirmed the list, in seconds since 1970. `None` if it
-    /// was never downloaded.
+    /// was never downloaded, so that the copy that came with the browser is in use.
     pub updated_at: Option<u64>,
     pub rules: u64,
 }
@@ -148,7 +203,7 @@ impl FilterStore {
     }
 
     /// Whether to use rules against cookie notices as well. The caller should then
-    /// [`load`](Self::load) and install the rules again.
+    /// [`load_notices`](Self::load_notices) and install them.
     pub fn set_annoyances(&self, wanted: bool) {
         self.annoyances.store(wanted, Ordering::Relaxed);
     }
@@ -165,49 +220,73 @@ impl FilterStore {
             .into_iter()
             .map(|source| {
                 let state = states.get(source.name).filter(|_| self.list_path(source).is_file());
+                let describe = |text: &str| (list_version(text), rules(text).count() as u64);
                 // Older versions did not note these.
                 let counted = state.filter(|state| state.rules == 0).and_then(|_| {
                     let text = String::from_utf8(read_file(&self.list_path(source), MAX_LIST)?);
-                    text.ok().map(|text| (list_version(&text), rules(&text).count() as u64))
+                    text.ok().map(|text| describe(&text))
                 });
                 let known = state.map(|state| (state.version.clone(), state.rules));
-                let (version, rules) = counted.or(known).unwrap_or_default();
+                let bundled = || source.bundled_text().map(|text| describe(&text));
+                let (version, rules) = counted.or(known).or_else(bundled).unwrap_or_default();
                 let updated_at = state.map(|state| state.checked_at);
                 ListInfo { name: source.name, version, updated_at, rules }
             })
             .collect()
     }
 
-    /// The rules from all stored lists and the built-in ones. Takes a while, so it
-    /// must not run on a thread that has other things to do. Whatever is missing or
-    /// damaged is left out.
+    /// The rules against ads and trackers from all stored lists and the built-in ones.
+    /// Takes a while, so it must not run on a thread that has other things to do.
+    /// Whatever is missing or damaged is replaced by the copy that came with the browser.
     pub fn load(&self) -> Engine {
+        self.load_rules(false, BUILT_IN_RULES, "engine.dat")
+    }
+
+    /// The same for the rules against cookie notices. `None` if they are not wanted.
+    pub fn load_notices(&self) -> Option<Engine> {
+        self.annoyances
+            .load(Ordering::Relaxed)
+            .then(|| self.load_rules(true, COOKIE_NOTICE_RULES, "notices.dat"))
+    }
+
+    fn load_rules(&self, annoyances: bool, built_in: &str, cache: &str) -> Engine {
         let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
         let states = self.read_states();
-        let sources = self.active();
-        let annoyances = sources.iter().any(|source| source.annoyances);
+        let sources = || self.sources.iter().filter(|source| source.annoyances == annoyances);
         let expected = engine_key(
-            annoyances,
-            sources.iter().map(|source| Some(states.get(source.name)?.sha256.as_str())),
+            built_in,
+            sources().map(|source| {
+                let state = states.get(source.name).map(|state| state.sha256.clone());
+                state.or_else(|| source.bundled.map(digest))
+            }),
         );
-        if let Some(engine) = self.cached_engine(&expected) {
+        let path = self.directory.join(cache);
+        if let Some(engine) = cached_engine(&path, &expected) {
             return engine;
         }
 
-        let lists: Vec<Option<String>> = sources
-            .iter()
-            .map(|source| String::from_utf8(read_file(&self.list_path(source), MAX_LIST)?).ok())
-            .collect();
-        // Describes what was really read, which an update may just have replaced.
-        let digests: Vec<_> =
-            lists.iter().map(|list| Some(digest(list.as_ref()?.as_bytes()))).collect();
-        let key = engine_key(annoyances, digests.iter().map(Option::as_deref));
-        let built_in = annoyances.then(|| COOKIE_NOTICE_RULES.to_owned());
-        let engine = engine_from_lists(built_in.into_iter().chain(lists.into_iter().flatten()));
+        // The digests describe what was really read, which an update may just have
+        // replaced.
+        let (lists, digests): (Vec<_>, Vec<_>) = sources()
+            .map(|source| {
+                let stored = read_file(&self.list_path(source), MAX_LIST)
+                    .and_then(|bytes| String::from_utf8(bytes).ok());
+                match stored {
+                    Some(text) => {
+                        let digest = digest(text.as_bytes());
+                        (Some(text), Some(digest))
+                    }
+                    None => (source.bundled_text(), source.bundled.map(digest)),
+                }
+            })
+            .unzip();
+        let key = engine_key(built_in, digests.into_iter());
+        let lists = lists.into_iter().flatten().map(|list| for_this_browser(&list));
+        let engine = engine_from_lists(std::iter::once(built_in.to_owned()).chain(lists));
 
         let mut file = key.to_vec();
         file.extend(engine.serialize());
-        if let Err(error) = write_atomically(&self.engine_path(), &file) {
+        if let Err(error) = write_atomically(&path, &file) {
             tracing::warn!(%error, "could not store the compiled filter lists");
         }
         engine
@@ -277,7 +356,8 @@ impl FilterStore {
         let headers = if is_intact { validators(&previous) } else { Vec::new() };
         let is_conditional = !headers.is_empty();
 
-        let url = Url::parse(source.url).map_err(|_| HttpError::Redirect)?;
+        let url = source.address()?;
+        let min_rules = source.min_rules;
         let gzip = (ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
         let download = async {
             let response = client.get(&url, headers.into_iter().chain([gzip])).await?;
@@ -299,7 +379,7 @@ impl FilterStore {
 
         in_background(move || {
             let text = decode(&headers, body)?;
-            check_list(&text)?;
+            check_list(&text, min_rules)?;
             let sha256 = digest(text.as_bytes());
             let changed = !is_intact || sha256 != previous.sha256;
             if changed {
@@ -317,19 +397,6 @@ impl FilterStore {
             Ok((state, changed))
         })
         .await
-    }
-
-    fn cached_engine(&self, key: &[u8; 32]) -> Option<Engine> {
-        let file = read_file(&self.engine_path(), MAX_ENGINE)?;
-        let serialized = file.strip_prefix(key)?;
-        let mut engine = Engine::default();
-        match engine.deserialize(serialized) {
-            Ok(()) => Some(engine),
-            Err(error) => {
-                tracing::warn!(?error, "ignoring a damaged filter cache");
-                None
-            }
-        }
     }
 
     fn read_states(&self) -> States {
@@ -351,8 +418,82 @@ impl FilterStore {
         self.directory.join("lists.json")
     }
 
+    #[cfg(test)]
     fn engine_path(&self) -> PathBuf {
         self.directory.join("engine.dat")
+    }
+}
+
+fn cached_engine(path: &Path, key: &[u8; 32]) -> Option<Engine> {
+    let file = read_file(path, MAX_ENGINE)?;
+    let serialized = file.strip_prefix(key)?;
+    let mut engine = Engine::default();
+    match engine.deserialize(serialized) {
+        Ok(()) => Some(engine),
+        Err(error) => {
+            tracing::warn!(?error, "ignoring a damaged filter cache");
+            None
+        }
+    }
+}
+
+/// Leaves out the parts of a list that are meant for other blockers. The parser takes
+/// the marks for comments and would use all parts, even those that contradict.
+fn for_this_browser(list: &str) -> String {
+    let mut text = String::with_capacity(list.len());
+    // Whether each open block applies, together with the blocks around it, and whether
+    // its counterpart after `!#else` would.
+    let mut blocks: Vec<(bool, bool)> = Vec::new();
+    for line in list.lines() {
+        let applies = blocks.last().is_none_or(|(applies, _)| *applies);
+        let line = line.trim_end();
+        if let Some(condition) = line.strip_prefix("!#if ") {
+            let holds = holds(condition);
+            blocks.push((applies && holds, applies && !holds));
+        } else if line == "!#else" {
+            if let Some(block) = blocks.last_mut() {
+                block.0 = block.1;
+            }
+        } else if line == "!#endif" {
+            blocks.pop();
+        } else if applies && !line.starts_with('!') {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// Evaluates a condition such as `(adguard && !env_mobile) || env_firefox`.
+fn holds(condition: &str) -> bool {
+    /// What is true for this browser. All other names are not.
+    const FACTS: [&str; 4] = ["env_firefox", "env_mobile", "cap_user_stylesheet", "true"];
+
+    let condition = condition.trim();
+    let split = |operator: &str| {
+        let mut depth = 0_i32;
+        condition.char_indices().find_map(|(position, character)| {
+            match character {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            let (left, right) = condition.split_at_checked(position)?;
+            (depth == 0).then_some((left, right.strip_prefix(operator)?))
+        })
+    };
+    if let Some((left, right)) = split("||") {
+        return holds(left) || holds(right);
+    }
+    if let Some((left, right)) = split("&&") {
+        return holds(left) && holds(right);
+    }
+    if let Some(negated) = condition.strip_prefix('!') {
+        return !holds(negated);
+    }
+    match condition.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')) {
+        Some(inner) => holds(inner),
+        None => FACTS.contains(&condition),
     }
 }
 
@@ -384,16 +525,13 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 /// Identifies the input that compiled rules were made from.
-fn engine_key<'a>(annoyances: bool, lists: impl Iterator<Item = Option<&'a str>>) -> [u8; 32] {
+fn engine_key(built_in: &str, lists: impl Iterator<Item = Option<String>>) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(ENGINE_VERSION);
-    hasher.update(BUILT_IN_RULES);
-    if annoyances {
-        hasher.update(COOKIE_NOTICE_RULES);
-    }
+    hasher.update(built_in);
     for list in lists {
         hasher.update(b"\n");
-        hasher.update(list.unwrap_or("none"));
+        hasher.update(list.as_deref().unwrap_or("none"));
     }
     hasher.finalize().into()
 }
@@ -426,11 +564,11 @@ fn decode(headers: &HeaderMap, body: Bytes) -> Result<String, FilterError> {
 
 /// Tells a list from the login page of a public network, an error message or a
 /// fragment. A bad list would silently turn protection off until the next update.
-fn check_list(text: &str) -> Result<(), FilterError> {
+fn check_list(text: &str, min_rules: usize) -> Result<(), FilterError> {
     if !text.trim_start_matches('\u{feff}').trim_start().starts_with(['[', '!']) {
         return Err(FilterError::NotAList("no filter list header"));
     }
-    if rules(text).take(MIN_RULES).count() < MIN_RULES {
+    if rules(text).take(min_rules).count() < min_rules {
         return Err(FilterError::NotAList("too few rules"));
     }
     Ok(())
@@ -758,10 +896,14 @@ mod tests {
         assert!(blocks(&engine, "a.example") && !blocks(&engine, "b.example"));
         assert!(!blocks(&engine, "cdn.cookielaw.org"));
 
+        assert!(store.load_notices().is_none());
         store.set_annoyances(true);
-        assert!(blocks(&store.load(), "cdn.cookielaw.org"), "built-in rules come first");
+        let notices = || store.load_notices().unwrap();
+        assert!(blocks(&notices(), "cdn.cookielaw.org"), "built-in rules come first");
         assert!(store.update(&client(), false).await.unwrap().changed);
-        assert!(blocks(&store.load(), "b.example"));
+        assert!(blocks(&notices(), "b.example") && blocks(&notices(), "cdn.cookielaw.org"));
+        assert!(!blocks(&notices(), "a.example"));
+        assert!(blocks(&store.load(), "a.example") && !blocks(&store.load(), "b.example"));
         assert_eq!(store.info().len(), 2);
 
         // As an older version left it.
@@ -771,7 +913,86 @@ mod tests {
         assert_eq!(store.info(), [info[0].clone(), store.info()[1].clone()]);
 
         store.set_annoyances(false);
-        assert!(!blocks(&store.load(), "cdn.cookielaw.org"));
+        assert!(store.load_notices().is_none());
+    }
+
+    #[test]
+    fn parts_for_other_blockers_are_left_out() {
+        for (condition, expected) in [
+            ("env_firefox", true),
+            ("env_chromium", false),
+            ("!env_mobile", false),
+            ("!cap_html_filtering", true),
+            ("env_mobile && !ext_ubol", true),
+            ("(adguard && !adguard_ext_safari) || env_firefox", true),
+            ("(adguard || env_chromium) && env_firefox", false),
+            ("!(env_firefox)", false),
+            ("", false),
+            (")(", false),
+        ] {
+            assert_eq!(holds(condition), expected, "{condition}");
+        }
+        let list = "! comment\na\n!#if env_chromium\nb\n!#if env_firefox\nc\n!#endif\n!#else\n\
+                    d\r\n!#if env_mobile\ne\n!#endif\n!#endif\nf\n!#endif\n!#else\ng";
+        assert_eq!(for_this_browser(list), "a\nd\ne\nf\ng\n");
+    }
+
+    /// The lists that a new installation starts with.
+    #[test]
+    fn bundled_lists_work_without_a_network() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FilterStore::new(directory.path());
+        store.set_annoyances(true);
+        for source in &store.sources {
+            let Some(text) = source.bundled_text() else {
+                assert_eq!(source.name, "cookie-notices", "every other list is bundled");
+                continue;
+            };
+            check_list(&text, source.min_rules).unwrap();
+            source.address().unwrap();
+        }
+        let info = store.info();
+        assert_eq!(info.len(), SOURCES.len());
+        assert!(info.iter().all(|list| list.rules > 0 || list.name == "cookie-notices"));
+        assert!(info.iter().all(|list| list.updated_at.is_none()));
+
+        let blocker = crate::ContentBlocker::new();
+        blocker.install(store.load());
+        blocker.install_notices(store.load_notices());
+        assert!(cached_engine(&store.engine_path(), &[0; 32]).is_none(), "not for these lists");
+        let blocks = |page: &str, kind, url: &str| {
+            let page = Some(Url::parse(page).unwrap());
+            let url = Url::parse(url).unwrap();
+            let request = crate::RequestInfo { kind, page, ..crate::RequestInfo::document(url) };
+            crate::RequestPolicy::evaluate(&crate::AdblockPolicy(blocker.clone()), &request)
+                .is_some()
+        };
+        use crate::ResourceKind::{Fetch, Script};
+        let (news, video) = ("https://www.news.example/", "https://m.youtube.com/watch?v=x");
+        for ad in [
+            "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+            "https://www.google-analytics.com/analytics.js",
+            "https://cdn.taboola.com/libtrc/loader.js",
+        ] {
+            assert!(blocks(news, Script, ad), "{ad}");
+        }
+        assert!(!blocks(news, Script, "https://cdn.jsdelivr.net/npm/vue"));
+        for needed in [
+            "https://m.youtube.com/s/player/1234/player_ias.vflset/en_US/base.js",
+            "https://m.youtube.com/youtubei/v1/player?prettyPrint=false",
+            "https://m.youtube.com/youtubei/v1/next?prettyPrint=false",
+            "https://m.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            "https://rr1---sn-4g5e.googlevideo.com/videoplayback?expire=1",
+            "https://m.youtube.com/api/timedtext?v=x",
+        ] {
+            assert!(!blocks(video, Fetch, needed), "{needed}");
+        }
+        for unwanted in [
+            "https://m.youtube.com/pagead/adview?ai=x",
+            "https://googleads.g.doubleclick.net/pagead/id",
+        ] {
+            assert!(blocks(video, Fetch, unwanted), "{unwanted}");
+        }
     }
 
     #[test]

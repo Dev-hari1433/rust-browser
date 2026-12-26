@@ -19,7 +19,7 @@ pub const HOME: &str = "about:home";
 /// What earlier versions wrote for a homepage that nobody had chosen.
 const OLD_HOMEPAGE: &str = "https://servo.org/";
 /// Written to new files, to tell them from those of earlier versions.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -57,12 +57,36 @@ pub enum ToolbarPosition {
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
     /// Follow the device.
-    #[default]
     System,
     Light,
+    #[default]
     Dark,
     /// Dark on pure black, which saves power on OLED screens.
     Amoled,
+}
+
+/// How much is done about ads and trackers.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blocking {
+    Off,
+    /// What the filter lists say, with all exceptions that keep pages working.
+    #[default]
+    Standard,
+    /// Third parties get no exceptions, and trackers that hide behind a name of the
+    /// page's own site are looked up. Can break pages.
+    Aggressive,
+}
+
+/// What the button in the middle of the toolbar does.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickAction {
+    #[default]
+    Search,
+    NewTab,
+    Home,
+    Bookmarks,
 }
 
 /// Everything the user can configure. Unknown or missing fields fall back to
@@ -93,6 +117,10 @@ pub struct BrowserConfig {
     pub restore_session: bool,
     /// Block ads and trackers with filter lists.
     pub block_ads: bool,
+    /// Whether blocking is strict. Needs `block_ads`; see [`Blocking::Aggressive`].
+    pub aggressive_blocking: bool,
+    /// Give pages less exact answers about this device.
+    pub block_fingerprinting: bool,
     /// Block cookie notices too. Needs `block_ads`.
     pub block_annoyances: bool,
     /// Remove click and campaign identifiers from the addresses of pages.
@@ -103,6 +131,20 @@ pub struct BrowserConfig {
     pub theme: Theme,
     /// Show websites with dark colours, whether or not they have a dark design.
     pub force_dark: bool,
+    /// Take the colours from the wallpaper of the phone, where Android offers that.
+    pub dynamic_colors: bool,
+    /// Let the toolbar slide away while the page scrolls down.
+    pub hide_toolbar: bool,
+    pub quick_action: QuickAction,
+    /// Show on the start page what was blocked.
+    pub show_statistics: bool,
+    /// Keep videos playing when the app is in the background.
+    pub background_playback: bool,
+    /// These three only change YouTube.
+    pub hide_shorts: bool,
+    pub hide_promoted: bool,
+    /// Videos for members of a channel, and games.
+    pub hide_members_only: bool,
     /// Keep a log of requests and console messages, in memory only.
     pub developer_tools: bool,
     /// Answer diagnostic requests on this device, for use over `adb forward`.
@@ -126,12 +168,22 @@ impl Default for BrowserConfig {
             blocked_hosts: Vec::new(),
             restore_session: true,
             block_ads: true,
+            aggressive_blocking: false,
+            block_fingerprinting: true,
             block_annoyances: false,
             strip_tracking: true,
             save_history: true,
             toolbar_position: ToolbarPosition::default(),
             theme: Theme::default(),
             force_dark: false,
+            dynamic_colors: false,
+            hide_toolbar: true,
+            quick_action: QuickAction::default(),
+            show_statistics: true,
+            background_playback: true,
+            hide_shorts: false,
+            hide_promoted: true,
+            hide_members_only: false,
             developer_tools: false,
             diagnostic_server: false,
             max_live_tabs: 8,
@@ -140,6 +192,15 @@ impl Default for BrowserConfig {
 }
 
 impl BrowserConfig {
+    /// What applies to sites without a choice of their own.
+    pub fn blocking(&self) -> Blocking {
+        match (self.block_ads, self.aggressive_blocking) {
+            (false, _) => Blocking::Off,
+            (true, false) => Blocking::Standard,
+            (true, true) => Blocking::Aggressive,
+        }
+    }
+
     pub fn homepage_url(&self) -> Result<Url, ConfigError> {
         Url::parse(&self.homepage)
             .map_err(|error| ConfigError::Invalid { field: "homepage", reason: error.to_string() })
@@ -187,6 +248,10 @@ impl BrowserConfig {
     fn migrate(&mut self) {
         if self.version == 0 && self.homepage == OLD_HOMEPAGE {
             self.homepage = HOME.into();
+        }
+        // Until version 4 this was the default, so most likely nobody chose it.
+        if self.version < 4 && self.theme == Theme::System {
+            self.theme = Theme::Dark;
         }
         self.version = VERSION;
     }
@@ -256,6 +321,30 @@ mod tests {
 
         fs::write(&path, r#"{"homepage": "https://mine.example/"}"#).unwrap();
         assert_eq!(BrowserConfig::load(&path).unwrap().homepage, "https://mine.example/");
+    }
+
+    #[test]
+    fn the_old_default_theme_becomes_dark_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+        fs::write(&path, r#"{"version": 3, "theme": "system"}"#).unwrap();
+        let mut config = BrowserConfig::load(&path).unwrap();
+        assert_eq!(config.theme, Theme::Dark);
+        config.theme = Theme::System;
+        config.save(&path).unwrap();
+        assert_eq!(BrowserConfig::load(&path).unwrap().theme, Theme::System, "a choice");
+        fs::write(&path, r#"{"version": 3, "theme": "light"}"#).unwrap();
+        assert_eq!(BrowserConfig::load(&path).unwrap().theme, Theme::Light);
+    }
+
+    #[test]
+    fn blocking_combines_both_choices() {
+        let blocking = |block_ads, aggressive_blocking| {
+            BrowserConfig { block_ads, aggressive_blocking, ..Default::default() }.blocking()
+        };
+        assert_eq!(BrowserConfig::default().blocking(), Blocking::Standard);
+        assert_eq!(blocking(true, true), Blocking::Aggressive);
+        assert_eq!(blocking(false, true), Blocking::Off);
     }
 
     #[test]

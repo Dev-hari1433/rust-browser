@@ -344,10 +344,8 @@ impl SessionManager {
         self.update_details(id, |details| details.offline = offline)
     }
 
-    pub fn count_blocked_request(&mut self, id: TabId) -> Result<(), SessionError> {
-        self.update_details(id, |details| {
-            details.blocked_requests = details.blocked_requests.saturating_add(1);
-        })
+    pub fn count_blocked_request(&mut self, id: TabId, host: &str) -> Result<(), SessionError> {
+        self.update(id, |tab| tab.count_blocked(host))
     }
 
     /// Records that a new thumbnail was stored.
@@ -838,7 +836,7 @@ mod tests {
         assert_eq!(changes(&|session| session.set_security(tab, Security::Secure)), once);
         assert_eq!(changes(&|session| session.set_reader_active(tab, true)), once);
         assert_eq!(changes(&|session| session.mark_live(tab)), once);
-        assert_eq!(changes(&|session| session.count_blocked_request(tab)).len(), 2);
+        assert_eq!(changes(&|session| session.count_blocked_request(tab, "a.test")).len(), 2);
         assert_eq!(changes(&|session| session.thumbnail_updated(tab)).len(), 2);
         assert_eq!(
             *session.active().unwrap().details(),

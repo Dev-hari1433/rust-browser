@@ -1,22 +1,24 @@
 //! What the browser uses from several threads: settings, storage and the network.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use browser_core::{BrowserConfig, CrashReports};
+use browser_core::{BrowserConfig, CrashReports, Url, site_of};
+use browser_engine::PageRules;
 use browser_ext::{Extensions, UserScript, UserStyle};
 use browser_net::{
     ContentBlocker, DohConfig, FilterError, FilterStore, HttpClient, PolicyEngine, Resolver,
-    tls_config,
+    SiteRules, tls_config,
 };
-use browser_storage::{PrivateOverlay, SiteSettings, Storage, UserContentKind};
+use browser_storage::{PrivateOverlay, SiteBlocking, SiteSettings, Storage, UserContentKind};
 
 use crate::diagnostics::ConsoleLog;
 use crate::saved::SavedPages;
 use crate::thumbnails::Thumbnails;
-use crate::types::BrowserError;
+use crate::types::{Blocking, BrowserError, ShieldChoices};
 
 /// How often to look whether the filter lists are due for an update.
 const FILTER_CHECK: Duration = Duration::from_secs(6 * 60 * 60);
@@ -24,6 +26,11 @@ const FILTER_CHECK: Duration = Duration::from_secs(6 * 60 * 60);
 /// What an ad or tracker takes on average, scripts and pictures together. Nobody can know
 /// the size of something that was never loaded.
 const AVERAGE_BLOCKED_BYTES: u64 = 40_000;
+/// What they hold up a page on average, as other browsers estimate it.
+const AVERAGE_BLOCKED_MILLIS: u64 = 50;
+/// The sites that show YouTube's player.
+const YOUTUBE: [&str; 4] =
+    ["www.youtube.com", "m.youtube.com", "music.youtube.com", "www.youtube-nocookie.com"];
 /// Name of the counter in the database; must never change.
 const BLOCKED: &str = "blocked";
 
@@ -39,6 +46,8 @@ pub(crate) struct Services {
     /// Choices made in private tabs.
     pub private: PrivateOverlay,
     pub blocker: ContentBlocker,
+    /// The sites with choices of their own, those of private tabs included.
+    sites: RwLock<BTreeMap<String, SiteSettings>>,
     pub policy: Arc<PolicyEngine>,
     pub resolver: Resolver,
     pub client: HttpClient,
@@ -74,17 +83,12 @@ impl Services {
             Storage::in_memory()
         })?;
         let blocker = ContentBlocker::new();
-        blocker.set_enabled(config.block_ads);
-        match storage.exempt_sites() {
-            Ok(sites) => blocker.replace_exempt(sites),
-            Err(error) => tracing::error!(%error, "could not read the sites without a shield"),
-        }
+        blocker.shields().configure(&config);
         let tls = tls_config([]).map_err(BrowserError::start)?;
         let resolver = Resolver::new(doh_config(&config)?, tls.clone());
         let policy = PolicyEngine::with_blocker(&config, blocker.clone());
         policy.log().set_detailed(config.developer_tools);
         let filters = FilterStore::new(data_dir.join("filters"));
-        filters.set_annoyances(config.block_annoyances);
         let extensions = Extensions::default();
         extensions.set_force_dark(config.force_dark);
         let blocked = storage.counter(BLOCKED).unwrap_or_else(|error| {
@@ -111,8 +115,10 @@ impl Services {
             config_path,
             storage,
             blocker,
+            sites: RwLock::default(),
             resolver,
         };
+        services.load_sites();
         services.load_user_content();
         Ok(services)
     }
@@ -144,10 +150,12 @@ impl Services {
         self.blocked_unsaved.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// How much was blocked since the installation, and the bytes that probably saved.
-    pub fn blocked_total(&self) -> (u64, u64) {
+    /// How much was blocked since the installation, and the bytes and milliseconds that
+    /// probably saved.
+    pub fn blocked_total(&self) -> (u64, u64, u64) {
         let blocked = self.blocked.load(Ordering::Relaxed);
-        (blocked, blocked.saturating_mul(AVERAGE_BLOCKED_BYTES))
+        let each = |average| blocked.saturating_mul(average);
+        (blocked, each(AVERAGE_BLOCKED_BYTES), each(AVERAGE_BLOCKED_MILLIS))
     }
 
     pub fn save_counters(&self) {
@@ -180,17 +188,20 @@ impl Services {
             .map_err(|error| BrowserError::Invalid(error.to_string()))?;
         config.save(&self.config_path)?;
         self.resolver.configure(doh);
-        self.blocker.set_enabled(config.block_ads);
-        self.policy.set_https_only(config.https_only);
+        self.blocker.shields().configure(&config);
         self.policy.set_strip_tracking(config.strip_tracking);
         self.policy.log().set_detailed(config.developer_tools);
         if !config.developer_tools {
             self.console.clear();
         }
-        self.filters.set_annoyances(config.block_annoyances);
         self.extensions.set_force_dark(config.force_dark);
         *current = config;
         Ok(())
+    }
+
+    /// Whether rules against cookie notices are in memory.
+    pub fn has_notices(&self) -> bool {
+        self.blocker.has_notices()
     }
 
     pub fn site_settings(&self, site: &str, private: bool) -> SiteSettings {
@@ -221,23 +232,71 @@ impl Services {
         if let Err(error) = saved {
             tracing::error!(%error, "could not save the settings of a site");
         }
-        self.blocker.set_exempt(site, settings.shield_exempt);
+        let mut sites = self.sites.write().unwrap_or_else(PoisonError::into_inner);
+        self.blocker.shields().set_site(site, rules_of(&settings));
+        sites.insert(site.to_owned(), settings);
+    }
+
+    /// The choices that apply to the site of an address.
+    pub fn shield_choices(&self, url: &Url, private: bool) -> ShieldChoices {
+        let settings = site_of(url).map(|site| self.site_settings(&site, private));
+        ShieldChoices::new(settings.unwrap_or_default(), &self.config())
+    }
+
+    /// What the engine needs to know about single sites, and about YouTube.
+    pub fn page_rules(&self, config: &BrowserConfig) -> PageRules {
+        let shields = self.blocker.shields();
+        let youtube = |wanted: bool, applies: &dyn Fn(&ShieldChoices) -> bool| {
+            let sites = self.sites.read().unwrap_or_else(PoisonError::into_inner);
+            let hosts = YOUTUBE.into_iter().filter(|host| {
+                let site = host.strip_prefix("www.").unwrap_or(host);
+                let settings = sites.get(site).copied().unwrap_or_default();
+                wanted && applies(&ShieldChoices::new(settings, config))
+            });
+            hosts.map(str::to_owned).collect::<Vec<_>>()
+        };
+        PageRules {
+            uncloak: shields.wants_strict_blocking(),
+            scriptless: self.sites_where(|site| site.block_scripts && !site.shield_exempt),
+            youtube_ads: youtube(true, &|site| site.up && site.blocking != Blocking::Off),
+            youtube_shorts: youtube(config.hide_shorts, &|site| site.up),
+            youtube_promoted: youtube(config.hide_promoted, &|site| site.up),
+            youtube_members: youtube(config.hide_members_only, &|site| site.up),
+        }
+    }
+
+    /// Where pages get exact answers about this device.
+    pub fn exact_sites(&self) -> Vec<String> {
+        self.sites_where(|site| site.allow_fingerprinting || site.shield_exempt)
+    }
+
+    fn sites_where(&self, matches: impl Fn(&SiteSettings) -> bool) -> Vec<String> {
+        let sites = self.sites.read().unwrap_or_else(PoisonError::into_inner);
+        sites.iter().filter(|(_, it)| matches(it)).map(|(site, _)| site.clone()).collect()
+    }
+
+    /// Applies the choices that are stored, and no others.
+    fn load_sites(&self) {
+        let stored = self.storage.changed_sites().unwrap_or_else(|error| {
+            tracing::error!(%error, "could not read the choices for single sites");
+            Vec::new()
+        });
+        let rules = stored.iter().map(|(site, settings)| (site.clone(), rules_of(settings)));
+        self.blocker.shields().replace_sites(rules);
+        *self.sites.write().unwrap_or_else(PoisonError::into_inner) = stored.into_iter().collect();
     }
 
     /// Forgets the choices that were made in private tabs.
     pub fn end_private_session(&self) {
         self.private.clear();
-        match self.storage.exempt_sites() {
-            Ok(sites) => self.blocker.replace_exempt(sites),
-            Err(error) => tracing::error!(%error, "could not read the sites without a shield"),
-        }
+        self.load_sites();
     }
 
     /// Loads the filter lists and keeps them up to date for as long as it runs.
     pub async fn maintain_filters(self: Arc<Self>) {
         self.install_filters().await;
         loop {
-            if self.blocker.is_enabled()
+            if self.blocker.shields().wants_blocking()
                 && let Err(error) = self.update_filters(false).await
             {
                 tracing::warn!(%error, "could not update the filter lists");
@@ -264,10 +323,27 @@ impl Services {
     /// Building the rules takes long, so it happens on a thread of its own.
     pub async fn install_filters(self: &Arc<Self>) {
         let services = self.clone();
-        let load = move || services.blocker.install(services.filters.load());
+        let load = move || {
+            services.filters.set_annoyances(services.blocker.shields().wants_notices());
+            services.blocker.install(services.filters.load());
+            services.blocker.install_notices(services.filters.load_notices());
+        };
         if tokio::task::spawn_blocking(load).await.is_err() {
             tracing::error!("could not load the filter lists");
         }
+    }
+}
+
+fn rules_of(settings: &SiteSettings) -> SiteRules {
+    SiteRules {
+        down: settings.shield_exempt,
+        blocking: settings.blocking.map(|blocking| match blocking {
+            SiteBlocking::Off => browser_core::Blocking::Off,
+            SiteBlocking::Standard => browser_core::Blocking::Standard,
+            SiteBlocking::Aggressive => browser_core::Blocking::Aggressive,
+        }),
+        https_upgrade: settings.https_upgrade,
+        block_notices: settings.block_notices,
     }
 }
 

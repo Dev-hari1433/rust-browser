@@ -20,7 +20,9 @@ pub mod site;
 pub mod tab;
 pub mod tombstone;
 
-pub use config::{BrowserConfig, ConfigError, DohMode, HOME, Theme, ToolbarPosition};
+pub use config::{
+    Blocking, BrowserConfig, ConfigError, DohMode, HOME, QuickAction, Theme, ToolbarPosition,
+};
 pub use crash::{CrashReport, CrashReports, LaunchGuard};
 pub use downloads::{
     Action, Download, DownloadError, DownloadId, DownloadManager, DownloadResponse, DownloadState,

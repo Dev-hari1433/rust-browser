@@ -20,9 +20,9 @@ use crate::port::{
 };
 use crate::services::{Services, crash_reports};
 use crate::types::{
-    AppFacts, Bookmark, BrowserError, BrowserListener, BrowserOptions, CertificateInfo, CheckStep,
-    HistoryItem, NetworkState, PageEvent, Performance, Permission, PromptAnswer, Settings,
-    SitePermission, Suggestion,
+    AppFacts, BlockedHost, Bookmark, BrowserError, BrowserListener, BrowserOptions,
+    CertificateInfo, CheckStep, HistoryItem, NetworkState, PageEvent, Performance, Permission,
+    PromptAnswer, Settings, ShieldChoices, SitePermission, Suggestion,
 };
 
 /// The controller answers at once, unless it is gone.
@@ -251,6 +251,24 @@ impl Browser {
 
     pub fn set_shield(&self, enabled: bool) {
         self.input(Input::SetShield(enabled));
+    }
+
+    /// Changes what is blocked on the site in the active tab.
+    pub fn set_shields(&self, choices: ShieldChoices) {
+        self.input(Input::SetShields(choices));
+    }
+
+    /// Whom the page in the active tab wanted to reach but could not, most often first.
+    pub fn blocked_on_page(&self) -> Vec<BlockedHost> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        self.input(Input::BlockedHosts(reply));
+        let hosts = answer.recv_timeout(ANSWER).unwrap_or_default().into_iter();
+        hosts.map(|(host, count)| BlockedHost { host, count: count.into() }).collect()
+    }
+
+    /// Deletes cookies and everything else that the site in the active tab stored.
+    pub fn clear_site_data(&self) {
+        self.input(Input::ClearSite);
     }
 
     /// Searches the page. An empty text ends the search.

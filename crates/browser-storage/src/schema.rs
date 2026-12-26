@@ -153,10 +153,19 @@ CREATE TABLE user_content (
 );
 ";
 
+const SHIELDS_PER_SITE: &str = "
+ALTER TABLE site_settings ADD COLUMN blocking INTEGER;
+ALTER TABLE site_settings ADD COLUMN https_upgrade INTEGER;
+ALTER TABLE site_settings ADD COLUMN block_scripts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE site_settings ADD COLUMN allow_fingerprinting INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE site_settings ADD COLUMN block_notices INTEGER;
+";
+
 const STEPS: &[&[&str]] = &[
     &[BOOKMARKS_AND_HISTORY, HISTORY_REMOVED_TRIGGER],
     &[SITES_AND_DOWNLOADS],
     &[START_PAGE_AND_EXTRAS],
+    &[SHIELDS_PER_SITE],
 ];
 
 pub(crate) const LATEST: i64 = STEPS.len() as i64;
@@ -232,6 +241,24 @@ pub(crate) mod tests {
         migrate(&mut connection).unwrap();
         assert_eq!(version(&connection).unwrap(), LATEST);
         check_tables(&connection).unwrap();
+    }
+
+    #[test]
+    fn choices_from_before_the_shields_are_kept() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        migrate_to(&mut connection, 3).unwrap();
+        let insert = "INSERT INTO site_settings (site, shield_exempt, desktop_mode, zoom_percent)
+                      VALUES ('a.test', 1, 0, 120)";
+        connection.execute_batch(insert).unwrap();
+        migrate(&mut connection).unwrap();
+        let found: (bool, u32, Option<i64>, bool) = connection
+            .query_row(
+                "SELECT shield_exempt, zoom_percent, blocking, block_scripts FROM site_settings",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(found, (true, 120, None, false));
     }
 
     #[test]

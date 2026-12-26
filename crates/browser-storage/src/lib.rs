@@ -27,7 +27,7 @@ pub use history::HistoryItem;
 pub use private::PrivateOverlay;
 pub use saved_pages::SavedPage;
 pub use shortcuts::Shortcut;
-pub use sites::{SitePermission, SiteSettings};
+pub use sites::{SiteBlocking, SitePermission, SiteSettings};
 pub use storage::{Clock, Storage};
 pub use suggestions::{Suggestion, SuggestionKind};
 pub use user_content::{UserContent, UserContentKind};

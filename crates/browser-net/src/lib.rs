@@ -20,6 +20,7 @@ pub mod policy;
 pub mod probe;
 pub mod request;
 pub mod resolver;
+pub mod shields;
 mod stats;
 pub mod suggest;
 #[cfg(test)]
@@ -43,6 +44,7 @@ pub use policy::{
 pub use probe::{CheckStage, CheckStep};
 pub use request::{RequestInfo, ResourceKind};
 pub use resolver::{ResolveError, Resolver};
+pub use shields::{Shields, SiteRules};
 pub use stats::PolicyStats;
 pub use suggest::search_suggestions;
 pub use tracking::{TrackingParamPolicy, strip_tracking};

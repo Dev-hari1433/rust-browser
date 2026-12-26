@@ -67,8 +67,16 @@ mod tests {
     use super::*;
     use crate::storage::tests::{memory, on_disk};
 
-    const DESKTOP: SiteSettings =
-        SiteSettings { shield_exempt: false, desktop_mode: true, zoom_percent: None };
+    const DESKTOP: SiteSettings = SiteSettings {
+        shield_exempt: false,
+        blocking: None,
+        https_upgrade: None,
+        block_scripts: false,
+        allow_fingerprinting: false,
+        block_notices: None,
+        desktop_mode: true,
+        zoom_percent: None,
+    };
 
     #[test]
     fn private_settings_cover_the_normal_ones_until_cleared() {

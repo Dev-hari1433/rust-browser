@@ -82,6 +82,8 @@ mirror!(Security <=> core::Security {
 mirror!(DohMode <=> core::DohMode { Off, Opportunistic, Strict });
 mirror!(ToolbarPosition <=> core::ToolbarPosition { Top, Bottom });
 mirror!(Theme <=> core::Theme { System, Light, Dark, Amoled });
+mirror!(Blocking <=> core::Blocking { Off, Standard, Aggressive });
+mirror!(QuickAction <=> core::QuickAction { Search, NewTab, Home, Bookmarks });
 mirror!(Permission <=> engine::Permission {
     Geolocation, Camera, Microphone, CameraAndMicrophone, Notifications
 });
@@ -171,6 +173,7 @@ pub struct TabInfo {
     pub zoom_percent: u32,
     /// Whether ads and trackers are blocked on this site.
     pub shield_enabled: bool,
+    pub shields: ShieldChoices,
     pub blocked_on_page: u32,
     pub security: Security,
     pub reader_active: bool,
@@ -181,6 +184,56 @@ pub struct TabInfo {
     pub offline: bool,
     /// Whether going back closes the tab, because another one opened it.
     pub closes_on_back: bool,
+}
+
+/// What is blocked on a site: its own choices, and for the rest the general ones.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct ShieldChoices {
+    /// If not, only `https_upgrade` still applies.
+    pub up: bool,
+    pub blocking: Blocking,
+    pub https_upgrade: bool,
+    pub block_scripts: bool,
+    pub block_fingerprinting: bool,
+    pub block_notices: bool,
+}
+
+impl ShieldChoices {
+    pub(crate) fn new(site: storage::SiteSettings, config: &core::BrowserConfig) -> Self {
+        let blocking = site.blocking.map(|blocking| match blocking {
+            storage::SiteBlocking::Off => core::Blocking::Off,
+            storage::SiteBlocking::Standard => core::Blocking::Standard,
+            storage::SiteBlocking::Aggressive => core::Blocking::Aggressive,
+        });
+        Self {
+            up: !site.shield_exempt,
+            blocking: blocking.unwrap_or(config.blocking()).into(),
+            https_upgrade: site.https_upgrade.unwrap_or(config.https_only),
+            block_scripts: site.block_scripts,
+            block_fingerprinting: config.block_fingerprinting && !site.allow_fingerprinting,
+            block_notices: site.block_notices.unwrap_or(config.block_annoyances),
+        }
+    }
+
+    /// Keeps only what differs from the general choices, so that a site follows them in
+    /// everything else.
+    pub(crate) fn apply_to(self, site: &mut storage::SiteSettings, config: &core::BrowserConfig) {
+        let blocking = match self.blocking {
+            Blocking::Off => storage::SiteBlocking::Off,
+            Blocking::Standard => storage::SiteBlocking::Standard,
+            Blocking::Aggressive => storage::SiteBlocking::Aggressive,
+        };
+        site.shield_exempt = !self.up;
+        site.blocking = (self.blocking != config.blocking().into()).then_some(blocking);
+        site.https_upgrade =
+            (self.https_upgrade != config.https_only).then_some(self.https_upgrade);
+        site.block_scripts = self.block_scripts;
+        if config.block_fingerprinting {
+            site.allow_fingerprinting = !self.block_fingerprinting;
+        }
+        site.block_notices =
+            (self.block_notices != config.block_annoyances).then_some(self.block_notices);
+    }
 }
 
 /// A tab as the tab switcher shows it.
@@ -230,6 +283,8 @@ pub struct BrowserState {
     pub blocked_total: u64,
     /// A rough guess at what they would have taken to load.
     pub saved_bytes: u64,
+    /// The same for the time.
+    pub saved_millis: u64,
     /// Set while a search in the page is under way and has a result.
     pub find: Option<FindState>,
 }
@@ -397,6 +452,10 @@ pub struct Settings {
     pub https_only: bool,
     pub global_privacy_control: bool,
     pub block_ads: bool,
+    /// Strict blocking, which can break pages. Only together with `block_ads`.
+    pub aggressive_blocking: bool,
+    /// Gives pages less exact answers about this device.
+    pub block_fingerprinting: bool,
     /// Cookie notices too. Only together with `block_ads`.
     pub block_annoyances: bool,
     /// Removes click identifiers from the addresses of pages.
@@ -408,6 +467,19 @@ pub struct Settings {
     pub toolbar_position: ToolbarPosition,
     pub theme: Theme,
     pub force_dark: bool,
+    /// Colours from the wallpaper of the phone, on Android 12 and later.
+    pub dynamic_colors: bool,
+    /// The toolbar slides away while the page scrolls down.
+    pub hide_toolbar: bool,
+    pub quick_action: QuickAction,
+    /// What was blocked, on the start page.
+    pub show_statistics: bool,
+    /// Videos keep playing when the app is in the background.
+    pub background_playback: bool,
+    /// These three only change YouTube.
+    pub hide_shorts: bool,
+    pub hide_promoted: bool,
+    pub hide_members_only: bool,
     pub max_live_tabs: u32,
     /// Records requests and console messages, in memory only.
     pub developer_tools: bool,
@@ -425,6 +497,8 @@ impl From<&core::BrowserConfig> for Settings {
             https_only: config.https_only,
             global_privacy_control: config.global_privacy_control,
             block_ads: config.block_ads,
+            aggressive_blocking: config.aggressive_blocking,
+            block_fingerprinting: config.block_fingerprinting,
             block_annoyances: config.block_annoyances,
             strip_tracking: config.strip_tracking,
             restore_session: config.restore_session,
@@ -434,6 +508,14 @@ impl From<&core::BrowserConfig> for Settings {
             toolbar_position: config.toolbar_position.into(),
             theme: config.theme.into(),
             force_dark: config.force_dark,
+            dynamic_colors: config.dynamic_colors,
+            hide_toolbar: config.hide_toolbar,
+            quick_action: config.quick_action.into(),
+            show_statistics: config.show_statistics,
+            background_playback: config.background_playback,
+            hide_shorts: config.hide_shorts,
+            hide_promoted: config.hide_promoted,
+            hide_members_only: config.hide_members_only,
             max_live_tabs: config.max_live_tabs,
             developer_tools: config.developer_tools,
             diagnostic_server: config.diagnostic_server,
@@ -454,6 +536,8 @@ impl Settings {
             https_only: self.https_only,
             global_privacy_control: self.global_privacy_control,
             block_ads: self.block_ads,
+            aggressive_blocking: self.aggressive_blocking,
+            block_fingerprinting: self.block_fingerprinting,
             block_annoyances: self.block_annoyances,
             strip_tracking: self.strip_tracking,
             restore_session: self.restore_session,
@@ -463,6 +547,14 @@ impl Settings {
             toolbar_position: self.toolbar_position.into(),
             theme: self.theme.into(),
             force_dark: self.force_dark,
+            dynamic_colors: self.dynamic_colors,
+            hide_toolbar: self.hide_toolbar,
+            quick_action: self.quick_action.into(),
+            show_statistics: self.show_statistics,
+            background_playback: self.background_playback,
+            hide_shorts: self.hide_shorts,
+            hide_promoted: self.hide_promoted,
+            hide_members_only: self.hide_members_only,
             max_live_tabs: self.max_live_tabs,
             developer_tools: self.developer_tools,
             diagnostic_server: self.diagnostic_server,

@@ -39,6 +39,38 @@ pub struct EngineSettings {
     pub dark: Option<bool>,
     /// Report what pages write to their console.
     pub console: bool,
+    /// Give pages less exact answers about this device, except on these sites.
+    pub block_fingerprinting: bool,
+    pub exact_sites: Vec<String>,
+    /// Let the page that plays something go on in the background.
+    pub background_playback: bool,
+    pub pages: PageRules,
+}
+
+/// How pages are changed before their own scripts run. See `PageRules` in
+/// `browser-engine`.
+#[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
+pub struct PageRules {
+    pub uncloak: bool,
+    pub scriptless: Vec<String>,
+    pub youtube_ads: Vec<String>,
+    pub youtube_shorts: Vec<String>,
+    pub youtube_promoted: Vec<String>,
+    pub youtube_members: Vec<String>,
+}
+
+impl From<engine::PageRules> for PageRules {
+    fn from(rules: engine::PageRules) -> Self {
+        let engine::PageRules {
+            uncloak,
+            scriptless,
+            youtube_ads,
+            youtube_shorts,
+            youtube_promoted,
+            youtube_members,
+        } = rules;
+        Self { uncloak, scriptless, youtube_ads, youtube_shorts, youtube_promoted, youtube_members }
+    }
 }
 
 /// What the engine has to do. See `EngineCommand` for the details.
@@ -67,6 +99,7 @@ pub enum EngineCall {
     SaveBody { request: u64, body: u64, path: String },
     DropBody { body: u64 },
     ClearBrowsingData { request: u64, sites: bool, cache: bool },
+    ClearSite { request: u64, host: String },
     ClearPrivateData,
 }
 
@@ -348,6 +381,10 @@ fn to_call(command: EngineCommand, pending: &Pending) -> EngineCall {
                 global_privacy_control: settings.global_privacy_control,
                 dark: settings.dark,
                 console: settings.console,
+                block_fingerprinting: settings.block_fingerprinting,
+                exact_sites: settings.exact_sites,
+                background_playback: settings.background_playback,
+                pages: settings.pages.into(),
             },
         },
         Command::SetVisible(visible) => EngineCall::SetVisible { visible },
@@ -394,6 +431,9 @@ fn to_call(command: EngineCommand, pending: &Pending) -> EngineCall {
             sites,
             cache,
         },
+        Command::ClearSite { host, reply } => {
+            EngineCall::ClearSite { request: pending.add(Waiting::Done(reply)), host }
+        }
         Command::ClearPrivateData => EngineCall::ClearPrivateData,
     }
 }
@@ -417,6 +457,8 @@ pub struct PageRequest {
     pub initiator: Option<String>,
     /// The page shown in the tab.
     pub page: Option<String>,
+    /// The name behind the name of the host, if it was looked up.
+    pub canonical: Option<String>,
     pub private: bool,
 }
 
@@ -446,7 +488,8 @@ impl PageRequest {
             "image" | "imageset" => ResourceKind::Image,
             "font" => ResourceKind::Font,
             "media" => ResourceKind::Media,
-            "xmlhttprequest" | "beacon" | "ping" | "websocket" => ResourceKind::Fetch,
+            "xmlhttprequest" | "websocket" => ResourceKind::Fetch,
+            "beacon" | "ping" => ResourceKind::Ping,
             _ => ResourceKind::Other,
         };
         Some(RequestInfo {
@@ -455,6 +498,7 @@ impl PageRequest {
             kind,
             initiator: address(&self.initiator),
             page: address(&self.page).filter(|_| kind != ResourceKind::Document),
+            canonical: self.canonical.clone(),
             is_redirect: false,
             private: self.private,
         })
@@ -536,6 +580,7 @@ mod tests {
             kind: kind.into(),
             initiator: None,
             page: None,
+            canonical: None,
             private: false,
         };
         let verdict = |request: PageRequest| {

@@ -95,6 +95,9 @@ pub struct TransitionError {
     pub input: &'static str,
 }
 
+/// A page can make up any number of names.
+const MAX_BLOCKED_HOSTS: usize = 300;
+
 /// How far the connection to the current page can be trusted.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Security {
@@ -167,6 +170,8 @@ pub struct Tab {
     /// How often the page crashed since the tab last moved to another one.
     crashes: u32,
     pub(crate) details: TabDetails,
+    /// Whom the requests counted in the details would have gone to, and how many.
+    blocked_hosts: Vec<(String, u32)>,
     state: TabState,
     url: Option<Url>,
     title: Option<String>,
@@ -190,6 +195,7 @@ impl Tab {
             opener: None,
             crashes: 0,
             details: TabDetails::default(),
+            blocked_hosts: Vec::new(),
             state: TabState::Blank,
             url: None,
             title: None,
@@ -254,6 +260,22 @@ impl Tab {
     /// or because there is none. A pop-up has a page before it has an address.
     pub fn shows_home(&self) -> bool {
         self.details.home || (self.url.is_none() && !self.live)
+    }
+
+    /// Where the blocked requests of the current page wanted to go, most often first.
+    pub fn blocked_hosts(&self) -> Vec<(String, u32)> {
+        let mut hosts = self.blocked_hosts.clone();
+        hosts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        hosts
+    }
+
+    pub(crate) fn count_blocked(&mut self, host: &str) {
+        self.details.blocked_requests = self.details.blocked_requests.saturating_add(1);
+        if let Some((_, count)) = self.blocked_hosts.iter_mut().find(|(known, _)| known == host) {
+            *count = count.saturating_add(1);
+        } else if self.blocked_hosts.len() < MAX_BLOCKED_HOSTS {
+            self.blocked_hosts.push((host.to_owned(), 1));
+        }
     }
 
     pub fn opener(&self) -> Option<TabId> {
@@ -463,6 +485,7 @@ impl Tab {
 
     fn forget_load(&mut self) {
         self.details.blocked_requests = 0;
+        self.blocked_hosts.clear();
         self.details.security = Security::None;
     }
 
@@ -706,6 +729,23 @@ mod tests {
         assert_eq!(tab.details().blocked_requests, 3);
         assert!(tab.apply(TabInput::Reload).unwrap(), "the count alone is a change");
         assert_eq!(*tab.details(), TabDetails::default());
+    }
+
+    #[test]
+    fn blocked_hosts_are_counted_until_the_next_load() {
+        let mut tab = tab_after([TabInput::Navigate(url("a"))]);
+        for host in ["b.test", "a.test", "c.test", "c.test"] {
+            tab.count_blocked(host);
+        }
+        let expected = [("c.test", 2), ("a.test", 1), ("b.test", 1)];
+        assert_eq!(tab.blocked_hosts(), expected.map(|(host, count)| (host.to_owned(), count)));
+        for number in 0..1000 {
+            tab.count_blocked(&format!("{number}.test"));
+        }
+        assert_eq!(tab.blocked_hosts().len(), MAX_BLOCKED_HOSTS);
+        assert_eq!(tab.details().blocked_requests, 1004, "the number stays exact");
+        tab.apply(TabInput::Reload).unwrap();
+        assert!(tab.blocked_hosts().is_empty());
     }
 
     #[test]

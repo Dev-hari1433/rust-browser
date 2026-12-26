@@ -7,18 +7,18 @@
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use adblock::Engine;
 use adblock::cosmetic_filter_cache::{ProceduralOrActionFilter, UrlSpecificResources};
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
-use browser_core::site_of;
+use browser_core::Blocking;
 use url::Url;
 
 use crate::policy::{BlockReason, Decision, RequestPolicy};
 use crate::request::{RequestInfo, ResourceKind};
+use crate::shields::Shields;
 
 /// Pages whose cosmetic rules are remembered. Looking them up copies every generic
 /// selector, and a page asks again each time it adds elements.
@@ -38,15 +38,17 @@ pub struct ContentBlocker(Arc<Shared>);
 struct Shared {
     /// Replaced as a whole, so that requests only wait for a pointer to be swapped.
     rules: RwLock<Arc<Rules>>,
-    enabled: AtomicBool,
-    exempt: RwLock<HashSet<String>>,
+    /// Against cookie notices. Apart from the rest, because some sites have them on
+    /// while others do not. `None` as long as no site needs them.
+    notices: RwLock<Option<Arc<Rules>>>,
+    shields: Shields,
 }
 
 impl fmt::Debug for ContentBlocker {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ContentBlocker")
-            .field("enabled", &self.is_enabled())
+            .field("shields", &self.0.shields)
             .finish_non_exhaustive()
     }
 }
@@ -61,10 +63,17 @@ impl ContentBlocker {
     /// Starts with the built-in rules, until better ones are installed.
     pub fn new() -> Self {
         Self(Arc::new(Shared {
-            rules: RwLock::new(Arc::new(Rules::new(engine_from_lists([])))),
-            enabled: AtomicBool::new(true),
-            exempt: RwLock::default(),
+            rules: RwLock::new(Arc::new(Rules::new(engine_from_lists(
+                [BUILT_IN_RULES.to_owned()],
+            )))),
+            notices: RwLock::default(),
+            shields: Shields::default(),
         }))
+    }
+
+    /// What applies where.
+    pub fn shields(&self) -> &Shields {
+        &self.0.shields
     }
 
     /// Replaces all rules, normally with the result of
@@ -78,57 +87,55 @@ impl ContentBlocker {
         // The old rules are freed here, after the lock.
     }
 
-    pub fn set_enabled(&self, enabled: bool) {
-        self.0.enabled.store(enabled, Ordering::Relaxed);
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.0.enabled.load(Ordering::Relaxed)
-    }
-
-    /// Turns blocking off (or on again) for one site, named as by [`site_of`].
-    pub fn set_exempt(&self, site: &str, exempt: bool) {
-        let mut sites = self.0.exempt.write().unwrap_or_else(PoisonError::into_inner);
-        if exempt {
-            sites.insert(site.to_owned());
-        } else {
-            sites.remove(site);
+    /// The same for the rules against cookie notices, from
+    /// [`FilterStore::load_notices`](crate::FilterStore::load_notices).
+    pub fn install_notices(&self, engine: Option<Engine>) {
+        let mut rules = engine.map(|engine| Arc::new(Rules::new(engine)));
+        {
+            let mut current = self.0.notices.write().unwrap_or_else(PoisonError::into_inner);
+            std::mem::swap(&mut *current, &mut rules);
         }
     }
 
-    pub fn replace_exempt(&self, sites: impl IntoIterator<Item = String>) {
-        let sites = sites.into_iter().collect();
-        *self.0.exempt.write().unwrap_or_else(PoisonError::into_inner) = sites;
+    pub fn has_notices(&self) -> bool {
+        self.0.notices.read().unwrap_or_else(PoisonError::into_inner).is_some()
     }
 
     /// Whether blocking applies on this page: it is on, and the page is a website
-    /// that is not exempt.
+    /// whose shield is up.
     pub fn protects(&self, page: &Url) -> bool {
-        self.is_enabled()
-            && site_of(page).is_some_and(|site| {
-                !self.0.exempt.read().unwrap_or_else(PoisonError::into_inner).contains(&site)
-            })
+        self.0.shields.blocking(page) != Blocking::Off
+    }
+
+    /// The sets of rules that apply on a page.
+    fn rules_for(&self, page: &Url) -> impl Iterator<Item = Arc<Rules>> {
+        let ads = self
+            .protects(page)
+            .then(|| self.0.rules.read().unwrap_or_else(PoisonError::into_inner).clone());
+        let notices = self
+            .0
+            .shields
+            .blocks_notices(page)
+            .then(|| self.0.notices.read().unwrap_or_else(PoisonError::into_inner).clone());
+        ads.into_iter().chain(notices.flatten())
     }
 
     /// CSS that hides the ads known to be on this page. It does not cover the rules
     /// for all sites that name a class or an id, because there are far too many:
     /// see [`generic_selectors`](Self::generic_selectors).
     pub fn stylesheet(&self, page: &Url) -> Option<String> {
-        if !self.protects(page) {
-            return None;
-        }
-        let resources = self.rules().cosmetic_resources(page);
         // One rule per selector, because an engine drops the whole rule if it does
         // not understand one selector in it.
-        let mut rules: Vec<String> = resources
-            .hide_selectors
-            .iter()
-            .filter(|selector| is_safe_selector(selector))
-            .map(|selector| format!("{selector}{{display:none!important}}\n"))
-            .chain(resources.procedural_actions.iter().filter_map(|filter| styled_rule(filter)))
-            .collect();
+        let mut rules: Vec<String> = Vec::new();
+        for resources in self.rules_for(page).map(|rules| rules.cosmetic_resources(page)) {
+            let hidden = resources.hide_selectors.iter().filter(|it| is_safe_selector(it));
+            rules.extend(hidden.map(|selector| format!("{selector}{{display:none!important}}\n")));
+            let styled = resources.procedural_actions.iter();
+            rules.extend(styled.filter_map(|filter| styled_rule(filter)));
+        }
         // Sets have no order of their own; the same page should get the same sheet.
         rules.sort_unstable();
+        rules.dedup();
 
         let mut stylesheet =
             String::with_capacity(rules.iter().map(String::len).sum::<usize>().min(MAX_STYLESHEET));
@@ -143,20 +150,20 @@ impl ContentBlocker {
     /// Selectors to hide because of classes and ids that occur on the page. Each one
     /// belongs in a CSS rule of its own, as in [`stylesheet`](Self::stylesheet).
     pub fn generic_selectors(&self, page: &Url, classes: &[String], ids: &[String]) -> Vec<String> {
-        if !self.protects(page) {
-            return Vec::new();
-        }
-        let rules = self.rules();
-        let resources = rules.cosmetic_resources(page);
-        if resources.generichide {
-            return Vec::new();
-        }
         let mut room = MAX_GENERIC_SELECTORS;
         let mut seen = HashSet::new();
-        rules
-            .engine
-            .hidden_class_id_selectors(bounded(classes), bounded(ids), &resources.exceptions)
-            .into_iter()
+        self.rules_for(page)
+            .flat_map(|rules| {
+                let resources = rules.cosmetic_resources(page);
+                if resources.generichide {
+                    return Vec::new();
+                }
+                rules.engine.hidden_class_id_selectors(
+                    bounded(classes),
+                    bounded(ids),
+                    &resources.exceptions,
+                )
+            })
             .filter(|selector| is_safe_selector(selector))
             .filter(|selector| seen.insert(selector.clone()))
             .take_while(|selector| {
@@ -167,14 +174,60 @@ impl ContentBlocker {
             .collect()
     }
 
-    fn rules(&self) -> Arc<Rules> {
-        self.0.rules.read().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
     fn blocks(&self, page: &Url, request: &RequestInfo) -> bool {
-        // The method only matters to rules that name one.
-        Request::new(request.url.as_str(), page.as_str(), type_name(request.kind), &request.method)
-            .is_ok_and(|request| self.rules().engine.check_network_request(&request).should_block())
+        let is_strict = self.0.shields.blocking(page) == Blocking::Aggressive;
+        let blocks = |url: &Url| {
+            // The method only matters to rules that name one.
+            let kind = type_name(request.kind);
+            let Ok(question) = Request::new(url.as_str(), page.as_str(), kind, &request.method)
+            else {
+                return false;
+            };
+            // Strict blocking only concerns what comes from somewhere else.
+            let is_strict = is_strict && question.is_third_party;
+            (is_strict && request.kind == ResourceKind::Ping)
+                || self.rules_for(page).any(|rules| {
+                    let result = rules.engine.check_network_request(&question);
+                    result.should_block() || (is_strict && result.filter.is_some())
+                })
+        };
+        if blocks(&request.url) {
+            return true;
+        }
+        // A tracker behind a name of the page's own site.
+        let real = request.canonical.as_deref().filter(|_| is_strict).and_then(|host| {
+            let mut url = request.url.clone();
+            url.set_host(Some(host)).ok()?;
+            Some(url)
+        });
+        real.is_some_and(|url| blocks(&url))
+    }
+}
+
+/// What YouTube cannot work without: its player, its pictures, and the addresses from
+/// which it gets pages, comments and settings. Lists have blocked some of these by
+/// mistake, and then buttons do nothing. Ads that come this way are cut out of the
+/// answers instead: see `youtube.js` in the app.
+fn is_essential(url: &Url) -> bool {
+    /// Parts of the interface under `/youtubei/v1/` that only collect data.
+    const COLLECTORS: [&str; 3] = ["log_event", "log_interaction", "att/log"];
+    let Some(host) = url.host_str() else { return false };
+    let is_of = |domain: &str| {
+        host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    };
+    if is_of("ytimg.com") {
+        return true;
+    }
+    let path = url.path();
+    if is_of("googlevideo.com") {
+        return path.starts_with("/videoplayback") || path.starts_with("/initplayback");
+    }
+    if !is_of("youtube.com") {
+        return false;
+    }
+    match path.strip_prefix("/youtubei/v1/") {
+        Some(name) => !COLLECTORS.contains(&name),
+        None => path.starts_with("/s/") || path == "/iframe_api",
     }
 }
 
@@ -230,7 +283,7 @@ impl RequestPolicy for AdblockPolicy {
         }
         // Without a page, nothing says whose rules apply or what is third-party.
         let page = request.page.as_ref().or(request.initiator.as_ref())?;
-        if !self.0.protects(page) || !self.0.blocks(page, request) {
+        if is_essential(&request.url) || !self.0.blocks(page, request) {
             return None;
         }
         let host = request.url.host_str().unwrap_or_default();
@@ -249,6 +302,7 @@ fn type_name(kind: ResourceKind) -> &'static str {
         ResourceKind::Font => "font",
         ResourceKind::Media => "media",
         ResourceKind::Fetch => "xmlhttprequest",
+        ResourceKind::Ping => "ping",
         ResourceKind::Other => "other",
     }
 }
@@ -325,10 +379,9 @@ fn is_self_contained(text: &str) -> bool {
     quote.is_none() && brackets.is_empty()
 }
 
-/// Compiles filter lists together with the built-in rules.
+/// Compiles filter lists.
 pub(crate) fn engine_from_lists(lists: impl IntoIterator<Item = String>) -> Engine {
     let mut set = FilterSet::new(false);
-    set.add_filter_list(BUILT_IN_RULES.to_owned(), ParseOptions::default());
     for list in lists {
         set.add_filter_list(list, ParseOptions::default());
     }
@@ -460,17 +513,26 @@ pub(crate) const COOKIE_NOTICE_RULES: &str = "\
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use browser_core::BrowserConfig;
 
+    use super::*;
+    use crate::shields::SiteRules;
+
+    const DOWN: SiteRules =
+        SiteRules { down: true, blocking: None, https_upgrade: None, block_notices: None };
     const PAGE: &str = "https://www.news.example/story";
 
     fn url(text: &str) -> Url {
         Url::parse(text).unwrap()
     }
 
+    fn compile(rules: &str) -> Engine {
+        engine_from_lists([BUILT_IN_RULES.to_owned(), rules.to_owned()])
+    }
+
     fn blocker(rules: &str) -> ContentBlocker {
         let blocker = ContentBlocker::new();
-        blocker.install(engine_from_lists([rules.to_owned()]));
+        blocker.install(compile(rules));
         blocker
     }
 
@@ -543,6 +605,7 @@ mod tests {
             (ResourceKind::Font, "font"),
             (ResourceKind::Media, "media"),
             (ResourceKind::Fetch, "xmlhttprequest"),
+            (ResourceKind::Ping, "ping"),
             (ResourceKind::Other, "other"),
         ] {
             let info = request(kind, PAGE, "https://cdn.example/thing");
@@ -572,25 +635,121 @@ mod tests {
         let ad = |page| request(ResourceKind::Image, page, "https://ad.doubleclick.net/pixel");
         assert!(blocker.protects(&url(PAGE)));
 
-        blocker.set_exempt("news.example", true);
+        blocker.shields().set_site("news.example", DOWN);
         assert!(!blocker.protects(&url(PAGE)));
         assert!(!blocked(&blocker, &ad(PAGE)));
         assert_eq!(blocker.stylesheet(&url(PAGE)), None);
         assert!(blocker.generic_selectors(&url(PAGE), &names(&["adsbygoogle"]), &[]).is_empty());
         assert!(blocked(&blocker, &ad(other)));
 
-        blocker.replace_exempt(["news.example.org".to_owned()]);
+        blocker.shields().replace_sites([("news.example.org".to_owned(), DOWN)]);
         assert!(blocked(&blocker, &ad(PAGE)));
         assert!(!blocked(&blocker, &ad(other)));
-        blocker.set_exempt("news.example.org", false);
+        blocker.shields().set_site("news.example.org", SiteRules::default());
         assert!(blocked(&blocker, &ad(other)));
 
         // Clones, such as the one inside the policy, share the setting.
-        blocker.clone().set_enabled(false);
-        assert!(!blocker.is_enabled());
+        let config = BrowserConfig { block_ads: false, ..Default::default() };
+        blocker.clone().shields().configure(&config);
         assert!(!blocked(&blocker, &ad(PAGE)));
         assert_eq!(blocker.stylesheet(&url(PAGE)), None);
         assert!(!blocker.protects(&url("about:blank")));
+    }
+
+    fn aggressive() -> SiteRules {
+        SiteRules { blocking: Some(Blocking::Aggressive), ..Default::default() }
+    }
+
+    #[test]
+    fn aggressive_blocking_makes_no_exceptions_for_third_parties() {
+        let blocker = blocker(
+            "||ads.example^\n@@||ads.example/player.js$script\n\
+             /promo/\n@@||news.example/promo/$script",
+        );
+        let script = |target| blocked(&blocker, &request(ResourceKind::Script, PAGE, target));
+        let own = "https://static.news.example/promo/x.js";
+        assert!(!script("https://ads.example/player.js") && !script(own));
+        blocker.shields().set_site("news.example", aggressive());
+        assert!(script("https://ads.example/player.js"));
+        assert!(!script(own), "the page's own files keep their exceptions");
+        assert!(!script("https://cdn.example/library.js"));
+    }
+
+    #[test]
+    fn aggressive_blocking_looks_behind_names_and_stops_pings() {
+        let blocker = blocker("||tracker.example^$third-party");
+        let mut hidden = request(ResourceKind::Script, PAGE, "https://metrics.news.example/m.js");
+        hidden.canonical = Some("news-example.tracker.example".into());
+        let ping = |target| request(ResourceKind::Ping, PAGE, target);
+        assert!(!blocked(&blocker, &hidden));
+        assert!(!blocked(&blocker, &ping("https://cdn.example/seen")));
+        blocker.shields().set_site("news.example", aggressive());
+        assert!(blocked(&blocker, &hidden));
+        assert!(blocked(&blocker, &ping("https://cdn.example/seen")));
+        assert!(!blocked(&blocker, &ping("https://www.news.example/seen")));
+        for harmless in ["edge.cdn.example", "www.news.example", "not a host/"] {
+            hidden.canonical = Some(harmless.into());
+            assert!(!blocked(&blocker, &hidden), "{harmless}");
+        }
+    }
+
+    #[test]
+    fn cookie_notices_have_rules_of_their_own() {
+        let blocker = blocker("news.example##.ad");
+        blocker.install_notices(Some(engine_from_lists([
+            "||consent.example^\nnews.example##.notice\n##.cookie-bar".to_owned(),
+        ])));
+        let script = || {
+            blocked(&blocker, &request(ResourceKind::Script, PAGE, "https://consent.example/c.js"))
+        };
+        let bars = || blocker.generic_selectors(&url(PAGE), &names(&["cookie-bar"]), &[]);
+        assert!(!script() && bars().is_empty());
+        assert!(!blocker.stylesheet(&url(PAGE)).unwrap().contains(".notice"));
+
+        let rules = SiteRules { block_notices: Some(true), ..Default::default() };
+        blocker.shields().set_site("news.example", rules);
+        assert!(script());
+        assert_eq!(bars(), [".cookie-bar"]);
+        let sheet = blocker.stylesheet(&url(PAGE)).unwrap();
+        assert!(sheet.contains(".notice") && sheet.contains(".ad{"));
+
+        // Also without blocking ads.
+        let rules = SiteRules { blocking: Some(Blocking::Off), ..rules };
+        blocker.shields().set_site("news.example", rules);
+        assert!(script() && !blocker.stylesheet(&url(PAGE)).unwrap().contains(".ad{"));
+        blocker.install_notices(None);
+        assert!(!script());
+    }
+
+    #[test]
+    fn youtube_keeps_what_it_needs_whatever_lists_say() {
+        let blocker =
+            blocker("||youtube.com^\n||ytimg.com^\n||googlevideo.com^\n||ytimg.com.evil^");
+        let page = "https://m.youtube.com/watch?v=x";
+        let fetch = |target| blocked(&blocker, &request(ResourceKind::Fetch, page, target));
+        blocker.shields().set_site("youtube.com", aggressive());
+        for needed in [
+            "https://s.ytimg.com/yts/jsbin/player.js",
+            "https://i.ytimg.com/vi/x/hqdefault.jpg",
+            "https://m.youtube.com/s/player/1234/player_ias.vflset/base.js",
+            "https://m.youtube.com/s/mweb/base.js",
+            "https://m.youtube.com/youtubei/v1/player?prettyPrint=false",
+            "https://www.youtube.com/youtubei/v1/next?key=1",
+            "https://www.youtube.com/youtubei/v1/browse",
+            "https://www.youtube.com/youtubei/v1/share/get_share_panel",
+            "https://rr1---sn-4g5e.googlevideo.com/videoplayback?expire=1",
+        ] {
+            assert!(!fetch(needed), "{needed}");
+        }
+        for unwanted in [
+            "https://www.youtube.com/youtubei/v1/log_event?alt=json",
+            "https://www.youtube.com/pagead/interaction/",
+            "https://www.youtube.com/api/stats/ads?ver=2",
+            "https://s.ytimg.com.evil/x.js",
+            "https://notyoutube.com.evil/s/x.js",
+        ] {
+            assert_eq!(fetch(unwanted), !unwanted.contains("notyoutube"), "{unwanted}");
+        }
     }
 
     #[test]
@@ -652,14 +811,14 @@ mod tests {
     fn new_rules_replace_remembered_ones() {
         let blocker = blocker("news.example##.old");
         assert!(blocker.stylesheet(&url(PAGE)).unwrap().contains(".old"));
-        blocker.install(engine_from_lists(["news.example##.new".to_owned()]));
+        blocker.install(compile("news.example##.new"));
         let sheet = blocker.stylesheet(&url(PAGE)).unwrap();
         assert!(sheet.contains(".new") && !sheet.contains(".old"));
     }
 
     #[test]
     fn only_a_few_pages_are_remembered() {
-        let rules = Rules::new(engine_from_lists([]));
+        let rules = Rules::new(compile(""));
         let first = rules.cosmetic_resources(&url("https://news.example/0"));
         let again = rules.cosmetic_resources(&url("https://news.example/0#part"));
         assert!(Arc::ptr_eq(&first, &again));
