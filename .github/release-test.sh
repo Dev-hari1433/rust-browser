@@ -22,11 +22,13 @@ echo "Runner: $(nproc) processors, $(free -m | awk '/Mem/ {print $2}') MB"
 
 # Old Android versions let only root switch airplane mode.
 if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -lt 30 ]; then
-  adb root
+  # The connection can break at the first try.
+  adb root || { sleep 5; timeout 60 adb wait-for-device; adb root; }
   timeout 60 adb wait-for-device
 fi
 
 failed=0
+crashed=0
 # One class at a time, so that a fault of the emulator in one hides nothing about the others.
 for class in $CLASSES; do
   timeout 180 adb wait-for-device || true
@@ -44,6 +46,12 @@ for class in $CLASSES; do
   timeout 1800 adb shell am instrument -w -e class "$app.e2e.$class" \
     "$app.e2e/androidx.test.runner.AndroidJUnitRunner" | tee "results/$class.txt" || echo "$class did not end"
   kill "$watch" "$log" || true
+  # Pages may crash, some on purpose. The browser itself must not, whatever the tests saw.
+  if grep -qE 'F DEBUG +: Cmdline: dev\.rustbrowser$|Process: dev\.rustbrowser, PID' "results/logcat-$class.txt"; then
+    echo "The browser itself crashed during $class"
+    crashed=1
+    failed=1
+  fi
   if ! grep -q '^OK (' "results/$class.txt"; then
     failed=1
     echo "=== Load of the emulator during $class"
@@ -62,4 +70,14 @@ for class in $CLASSES; do
     "results/logcat-$class.txt" | tail -n 80 || true
   timeout 60 adb pull "/sdcard/Android/data/$app.e2e/files/screenshots" results/ > /dev/null || true
 done
+if [ "$crashed" = 1 ]; then
+  # The log has no more than the address when ARM64 code is translated. This says whose it is.
+  adb root || true
+  timeout 60 adb wait-for-device || true
+  for file in $(adb shell 'grep -lE "^Cmdline: dev.rustbrowser$" /data/tombstones/tombstone_?? 2> /dev/null' | tr -d '\r'); do
+    echo "=== $file"
+    adb shell cat "$file" | grep -v '^    0000' | grep -m1 -B12 -A12 -e '--->' | cut -c1-200 || true
+    adb shell head -n 120 "$file" | cut -c1-200 || true
+  done
+fi
 exit "$failed"

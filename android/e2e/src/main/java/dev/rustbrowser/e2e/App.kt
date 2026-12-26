@@ -60,7 +60,15 @@ class App {
             // Nothing of the browser has run yet, so this is no fault of it.
             Log.e(TAG, "STUCK Android has not created the process, attempt $attempt")
         }
-        check(find(address, 60_000) != null) { "The app does not show its address bar" }
+        waitUntil("the address bar is there", 60_000) {
+            // The test in which it happened has failed, or `release-test.sh` fails for it. This
+            // one is about something else.
+            find(By.text("The browser closed unexpectedly"), 0)?.let {
+                Log.e(TAG, "CRASHED before this test")
+                find(By.text("Not now"), 1_000)?.click()
+            }
+            find(address, 1_000) != null
+        }
     }
 
     /**
@@ -335,7 +343,7 @@ class App {
                 if (find(ADDRESS_FIELD, 0) == null) {
                     // A slow phone can lose a touch, or the page before asks for something.
                     refuseRequests()
-                    tap(address)
+                    find(address, 2_000)?.click()
                     find(ADDRESS_FIELD, 3_000)
                 }
                 find(ADDRESS_FIELD, 0)?.takeIf { textOf(it) != text }?.text = text
@@ -445,17 +453,24 @@ class App {
 
     /** Some sites ask for the location while they load. */
     private fun refuseRequests() {
-        if (find(By.textStartsWith("This site wants to use"), 0) != null) tap("Block")
+        if (find(By.textStartsWith("This site wants to use"), 0) != null) {
+            find(By.text("Block"), 1_000)?.click()
+        }
     }
 
     /** Opens the technical details, reads them and closes them again. */
     fun report(): String {
         // The question can come at any moment, and lies over the menu.
-        waitUntil("nothing covers the menu") {
+        waitUntil("the menu opens") {
             refuseRequests()
-            find(By.desc("Menu"), 1_000) != null
+            try {
+                find(By.desc("Menu"), 1_000)?.click()
+            } catch (error: StaleObjectException) {
+                Log.i(TAG, "The menu button was just replaced")
+            }
+            find(By.text("New private tab"), 5_000) != null
         }
-        menu("Technical details of this page")
+        tapInList("Technical details of this page")
         val end = SystemClock.uptimeMillis() + 15_000
         var text = ""
         while (SystemClock.uptimeMillis() < end && "Time:" !in text) {
