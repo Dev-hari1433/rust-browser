@@ -14,7 +14,7 @@ use browser_engine::{
 use browser_net::{BlockReason, Decision, RequestInfo, ResourceKind, file_name};
 
 use crate::types::{
-    ConsoleLevel, DateKind, DohMode, LoadError, PageEvent, Permission, SelectOption,
+    ConsoleLevel, CookieBlocking, DateKind, DohMode, LoadError, PageEvent, Permission, SelectOption,
 };
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -44,6 +44,13 @@ pub struct EngineSettings {
     pub exact_sites: Vec<String>,
     /// Let the page that plays something go on in the background.
     pub background_playback: bool,
+    pub cookies: CookieBlocking,
+    /// Refuse windows that open although nobody tapped anything.
+    pub block_popups: bool,
+    /// Let the user zoom where the page forbids it.
+    pub force_zoom: bool,
+    /// Allow players to use the phone's component for encrypted videos.
+    pub protected_media: bool,
     pub pages: PageRules,
 }
 
@@ -53,6 +60,8 @@ pub struct EngineSettings {
 pub struct PageRules {
     pub uncloak: bool,
     pub scriptless: Vec<String>,
+    pub all_scriptless: bool,
+    pub scripted: Vec<String>,
     pub youtube_ads: Vec<String>,
     pub youtube_shorts: Vec<String>,
     pub youtube_promoted: Vec<String>,
@@ -64,12 +73,23 @@ impl From<engine::PageRules> for PageRules {
         let engine::PageRules {
             uncloak,
             scriptless,
+            all_scriptless,
+            scripted,
             youtube_ads,
             youtube_shorts,
             youtube_promoted,
             youtube_members,
         } = rules;
-        Self { uncloak, scriptless, youtube_ads, youtube_shorts, youtube_promoted, youtube_members }
+        Self {
+            uncloak,
+            scriptless,
+            all_scriptless,
+            scripted,
+            youtube_ads,
+            youtube_shorts,
+            youtube_promoted,
+            youtube_members,
+        }
     }
 }
 
@@ -385,6 +405,10 @@ fn to_call(command: EngineCommand, pending: &Pending) -> EngineCall {
                 block_fingerprinting: settings.block_fingerprinting,
                 exact_sites: settings.exact_sites,
                 background_playback: settings.background_playback,
+                cookies: settings.cookies.into(),
+                block_popups: settings.block_popups,
+                force_zoom: settings.force_zoom,
+                protected_media: settings.protected_media,
                 pages: settings.pages.into(),
             },
         },

@@ -113,7 +113,7 @@ private val DARK_BRAND = BrandColors(
     canvas = listOf(Color(0xFF0F111A), Color(0xFF1C1F33)),
     ember = listOf(Color(0xFFFF5722), Color(0xFFFF8A00)),
     onEmber = Color(0xFF2B0E00),
-    glass = Color(0x1AFFFFFF),
+    glass = Color(0x73121624),
     glassEdge = Color(0x24FFFFFF),
 )
 

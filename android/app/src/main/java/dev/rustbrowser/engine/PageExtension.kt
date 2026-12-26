@@ -61,6 +61,8 @@ class PageExtension(
             JSONObject()
                 .put("uncloak", rules.uncloak)
                 .put("scriptless", JSONArray(rules.scriptless))
+                .put("allScriptless", rules.allScriptless)
+                .put("scripted", JSONArray(rules.scripted))
                 .put("ads", JSONArray(rules.youtubeAds))
                 .put("shorts", JSONArray(rules.youtubeShorts))
                 .put("promoted", JSONArray(rules.youtubePromoted))

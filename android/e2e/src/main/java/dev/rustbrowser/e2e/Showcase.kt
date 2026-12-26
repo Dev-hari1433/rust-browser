@@ -16,7 +16,7 @@ class Showcase : FeatureTest() {
     private fun visit(address: String, words: String) {
         app.type(address)
         app.waitUntil("$address shows \"$words\"", 90_000) { words in app.pageTexts() }
-        app.find(By.desc("Reload"), 45_000)
+        runCatching { app.loaded(45_000) }
         SystemClock.sleep(6_000)
     }
 
@@ -67,7 +67,7 @@ class Showcase : FeatureTest() {
         app.openSettings()
         take("settings")
         app.back()
-        app.menu("Home page")
+        app.goHome()
         app.see(By.res("start-page"))
         addShortcut("Wikipedia", "https://en.wikipedia.org/")
         addShortcut("Rust", "https://www.rust-lang.org/")

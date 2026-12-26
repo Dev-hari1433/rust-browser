@@ -1,6 +1,7 @@
 package dev.rustbrowser.engine
 
 import android.content.Context
+import android.content.Intent
 import android.util.Log
 import android.view.View
 import androidx.annotation.MainThread
@@ -63,6 +64,9 @@ interface Engine : EnginePort {
 
     /** Connects to a site that is likely to be opened next. Nothing is sent to it yet. */
     fun preconnect(url: String)
+
+    /** Returns whether it was about something that the engine showed outside of the app. */
+    fun onIntent(intent: Intent): Boolean
 }
 
 /** What the engine tells the app rather than Rust. */
@@ -117,7 +121,7 @@ class BrowserEngine(
     private val _state = MutableStateFlow(
         BrowserState(
             activeTab = null, tabs = emptyList(), canUndoClose = false,
-            blockedRequests = 0uL, blockedTotal = 0uL, savedBytes = 0uL, savedMillis = 0uL, find = null,
+            groups = emptyList(), blockedRequests = 0uL, blockedTotal = 0uL, savedBytes = 0uL, savedMillis = 0uL, find = null,
         ),
     )
     val state: StateFlow<BrowserState> = _state.asStateFlow()
@@ -319,6 +323,8 @@ class BrowserEngine(
     fun preconnect(url: String) {
         if (url.startsWith("https://")) onEngine { preconnect(url) }
     }
+
+    fun onIntent(intent: Intent): Boolean = _engine.value?.onIntent(intent) == true
 
     fun createView(context: Context, engine: Engine): View = engine.createView(context)
 

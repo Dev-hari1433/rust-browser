@@ -1,6 +1,7 @@
 package dev.rustbrowser.engine
 
 import android.content.Context
+import android.content.Intent
 import android.view.View
 import dev.rustbrowser.device.Favicons
 import dev.rustbrowser.ffi.AppFacts
@@ -46,6 +47,7 @@ class BrowserEngineTest {
         override fun preconnect(url: String) {
             calls += "preconnect $url"
         }
+        override fun onIntent(intent: Intent) = false
         override fun exitFullScreen() {
             fault?.let { throw it }
             calls += "exit full screen"
@@ -200,11 +202,21 @@ class BrowserEngineTest {
             homepage = "about:home", searchName = "", searchTemplate = "", searchSuggestions = false, httpsOnly = true,
             globalPrivacyControl = true, blockAds = true, blockAnnoyances = false, aggressiveBlocking = false,
             blockFingerprinting = true, dynamicColors = false, hideToolbar = true,
-            quickAction = dev.rustbrowser.ffi.QuickAction.SEARCH, showStatistics = true, backgroundPlayback = true,
+            showStatistics = true, backgroundPlayback = true,
             hideShorts = false, hidePromoted = true, hideMembersOnly = false, stripTracking = true,
             restoreSession = true, saveHistory = true, dohMode = dev.rustbrowser.ffi.DohMode.OFF, dohEndpoint = "",
             toolbarPosition = dev.rustbrowser.ffi.ToolbarPosition.TOP, theme = dev.rustbrowser.ffi.Theme.SYSTEM,
             forceDark = false, maxLiveTabs = 8u, developerTools = false, diagnosticServer = false,
+            privateSearchName = null, httpsStrict = true, blockScripts = false,
+            blockCookies = dev.rustbrowser.ffi.CookieBlocking.CROSS_SITE, forgetSites = false, disabledLists = emptyList(),
+            customLists = emptyList(), blockPopups = true, openExternalApps = true, blockLocation = false, blockCamera = false,
+            blockMicrophone = false, blockNotifications = false, privateScreenshotsBlocked = true, lockPrivateTabs = false,
+            closeTabsOnExit = false, bottomToolbar = true, pinNavigation = false, homeButton = true,
+            toolbarShortcut = dev.rustbrowser.ffi.ToolbarShortcut.OFF, menuOrder = emptyList(), menuHidden = emptyList(),
+            wallpaper = "random", topSites = dev.rustbrowser.ffi.TopSites.FAVORITES, hiddenTopSites = emptyList(),
+            freshStartMinutes = 0u, tabGroups = true, linksStayInGroup = true, archiveDays = 0u, offerUndo = true,
+            tabsAsList = false, pictureInPicture = true, protectedMedia = true, defaultZoom = 100u, forceZoom = false,
+            offerReader = true, pullToRefresh = true, downloadFolder = null, askWhereToSave = false, parallelDownloads = 3u,
         )
     }
 }

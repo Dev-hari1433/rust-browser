@@ -106,6 +106,7 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(if (abi == "arm64-v8a") libs.geckoview.arm64 else libs.geckoview.x64)
     implementation(libs.jna) { artifact { type = "aar" } }
+    implementation(libs.zxing.core)
 
     testImplementation(libs.coroutines.test)
     testImplementation(libs.junit)

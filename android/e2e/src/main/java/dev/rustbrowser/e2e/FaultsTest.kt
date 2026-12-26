@@ -100,11 +100,11 @@ class FaultsTest : FeatureTest() {
         assertExampleLoads()
         app.type("no-such-site.invalid")
         assertShown("This site cannot be found")
-        app.tap(By.desc("Back"))
+        app.back()
         val back = waitFor { "Example Domain" in app.pageTexts() }
         assertTrue("The page before is not back: ${app.pageTexts()} in ${app.visibleTexts()}", back)
         assertTrue("TLS: verified" in app.report())
-        app.tap(By.desc("Reload"))
+        app.menu("Reload")
         assertTrue(waitFor { "HTTP status: 200" in app.report() })
         app.device.pressBack()
         assertShown(By.res("start-page"))

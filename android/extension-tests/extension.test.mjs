@@ -70,7 +70,7 @@ const request = (url, more = {}) => ({
 });
 const later = (millis, value) => new Promise((resolve) => setTimeout(resolve, millis, value));
 const plain = (value) => JSON.parse(JSON.stringify(value));
-const NOTHING = { uncloak: false, scriptless: [], ads: [], shorts: [], promoted: [], members: [] };
+const NOTHING = { uncloak: false, scriptless: [], allScriptless: false, scripted: [], ads: [], shorts: [], promoted: [], members: [] };
 
 test("a request does what the app says", async () => {
   const extension = background(async ({ url }) => (url.includes("ads") ? { cancel: true } : {}));
@@ -123,6 +123,17 @@ test("scripts can be forbidden on one site, with the frames in it", async () => 
   assert.match(await policy({ url: "https://frame.example/", ...frame }), /script-src 'none'/);
   assert.equal(await policy({ url: "https://notnews.example/", type: "main_frame" }), undefined);
   assert.equal(await policy({ url: "https://news.example/x.js" }), undefined);
+});
+
+test("scripts can be forbidden everywhere but on one site", async () => {
+  const extension = background(async () => ({}));
+  await extension.push({ ...NOTHING, allScriptless: true, scripted: ["news.example"] });
+  const isForbidden = async (url) => {
+    const { responseHeaders } = await extension.received(request(url, { type: "main_frame" }));
+    return Boolean(responseHeaders);
+  };
+  assert.equal(await isForbidden("https://www.news.example/"), false);
+  assert.equal(await isForbidden("https://other.example/"), true);
 });
 
 test("names of the page's own site are looked up only for strict blocking", async () => {

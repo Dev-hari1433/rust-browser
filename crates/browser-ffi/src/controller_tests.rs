@@ -1323,3 +1323,267 @@ fn the_lock_survives_a_link_that_leads_nowhere() {
         tab.security == secure && !tab.loading && tab.url.as_deref() == Some("https://a.test/")
     });
 }
+
+#[test]
+fn groups_hold_their_tabs_together() {
+    let fixture = Fixture::at_home();
+    fixture.open(1, "https://a.test/");
+    for (tab, address) in [(2, "https://b.test/"), (3, "https://c.test/")] {
+        fixture.send(Input::OpenInTab { text: address.into(), private: false, background: true });
+        fixture.expect_commands(&[&format!("load tab-{tab} {address}")]);
+    }
+    let tabs = vec![TabId(1), TabId(3)];
+    fixture.send(Input::CreateGroup { tabs, name: "Trip".into(), color: None });
+    let state = fixture.wait_for_state(|state| !state.groups.is_empty());
+    let group = state.groups[0].id;
+    let grouped: Vec<_> = state.tabs.iter().map(|tab| (tab.id, tab.group)).collect();
+    assert_eq!(grouped, [(1, Some(group)), (3, Some(group)), (2, None)]);
+
+    // A link stays with the page that it is on.
+    fixture.send(Input::OpenLink { url: "https://a.test/next".into(), background: true });
+    fixture.expect_commands(&["load tab-4 https://a.test/next"]);
+    let state = fixture.wait_for_state(|state| state.tabs.len() == 4);
+    assert_eq!((state.tabs[1].id, state.tabs[1].group), (4, Some(group)));
+    let group = GroupId(group);
+    fixture.send(Input::NewTabInGroup(group));
+    fixture.expect_commands(&["activate tab-5"]);
+    fixture.wait_for_state(|state| state.tabs[3].id == 5 && state.tabs[3].group.is_some());
+
+    fixture.send(Input::ChangeGroup { group, name: "Rome".into(), color: 4 });
+    fixture.wait_for_state(|state| state.groups[0].name == "Rome" && state.groups[0].color == 4);
+    fixture.send(Input::CloseGroup(group));
+    let state = fixture.wait_for_state(|state| state.tabs.len() == 1);
+    assert!(state.groups.is_empty() && state.can_undo_close);
+    fixture.send(Input::UndoClose);
+    fixture.wait_for_state(|state| state.tabs.len() == 4 && state.groups[0].name == "Rome");
+    fixture.send(Input::DissolveGroup(group));
+    fixture.wait_for_state(|state| state.tabs.len() == 4 && state.groups.is_empty());
+}
+
+#[test]
+fn any_closed_tab_can_be_opened_again() {
+    let fixture = Fixture::at_home();
+    fixture.open(1, "https://a.test/");
+    fixture.send(Input::OpenInTab {
+        text: "https://b.test/".into(),
+        private: false,
+        background: true,
+    });
+    fixture.expect_commands(&["load tab-2 https://b.test/"]);
+    fixture.send(Input::CloseNormalTabs);
+    fixture.expect_commands(&["close tab-1", "close tab-2", "activate tab-3"]);
+    let closed = || {
+        let (reply, answer) = mpsc::channel();
+        fixture.send(Input::ClosedTabs(reply));
+        answer.recv_timeout(TIMEOUT).unwrap()
+    };
+    let urls: Vec<_> = closed().into_iter().map(|tab| tab.url).collect();
+    assert_eq!(urls, ["https://b.test/", "https://a.test/"]);
+    fixture.send(Input::Reopen(TabId(1)));
+    fixture.expect_commands(&["activate tab-4", "load tab-4 https://a.test/"]);
+    assert_eq!(closed().len(), 1);
+    fixture.send(Input::ForgetClosedTabs);
+    assert!(closed().is_empty());
+}
+
+#[test]
+fn downloads_can_ask_where_to_go() {
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = Fixture::start_in(directory, |config| {
+        config.homepage = HOME.into();
+        config.ask_where_to_save = true;
+    });
+    fixture.expect_commands(&["activate tab-1"]);
+    fixture.open(1, "https://a.test/");
+    let file = |body: u64| EngineEvent::DownloadRequested {
+        tab: TabId(1),
+        url: url("https://a.test/file"),
+        file_name: "report.pdf".into(),
+        mime: None,
+        total: Some(15),
+        tag: None,
+        body: Some(body),
+    };
+    fixture.engine(file(7));
+    let prompt = fixture.prompts.recv_timeout(TIMEOUT).unwrap();
+    let suggested = PromptKind::SaveFile { file_name: "report.pdf".into(), total: Some(15) };
+    assert_eq!((prompt.host.as_deref(), prompt.kind), (Some("a.test"), suggested));
+    let folder = Some("content://tree/work".to_owned());
+    let answer = PromptAnswer::Save { file_name: "../mine.pdf".into(), folder: folder.clone() };
+    fixture.send(Input::AnswerPrompt(prompt.id, answer));
+    fixture.expect_commands(&["save 7"]);
+    let saved = loop {
+        // The first news is that there are none yet.
+        if let Some(saved) = fixture.downloads.recv_timeout(TIMEOUT).unwrap().pop() {
+            break saved;
+        }
+    };
+    assert!(saved.file_name.ends_with("mine.pdf") && !saved.file_name.contains('/'));
+    assert!(saved.folder == folder && saved.created_at_millis > 0);
+    fixture.send(Input::RenameDownload(DownloadId(saved.id as i64), "yours.pdf".into()));
+    while fixture.downloads.recv_timeout(TIMEOUT).unwrap()[0].file_name != "yours.pdf" {}
+
+    // Whoever does not answer gets nothing.
+    fixture.engine(file(8));
+    let prompt = fixture.prompts.recv_timeout(TIMEOUT).unwrap();
+    fixture.send(Input::AnswerPrompt(prompt.id, PromptAnswer::Dismiss));
+    fixture.expect_commands(&["DropBody"]);
+    assert_eq!(fixture.services.storage.downloads().unwrap().len(), 1);
+}
+
+#[test]
+fn sites_without_encryption_open_if_the_user_does_not_mind() {
+    let start = |https_strict| {
+        let directory = tempfile::tempdir().unwrap();
+        let fixture = Fixture::start_in(directory, |config| {
+            config.homepage = HOME.into();
+            config.https_strict = https_strict;
+        });
+        fixture.expect_commands(&["activate tab-1"]);
+        fixture.send(Input::Open("old.test".into()));
+        fixture.expect_commands(&["activate tab-1", "load tab-1 https://old.test/"]);
+        fixture
+    };
+    let fixture = start(false);
+    fixture.fail(1, "https://old.test/", LoadError::ConnectionRefused);
+    fixture.expect_commands(&["load tab-1 http://old.test/"]);
+
+    // Somebody could be in between.
+    let fixture = start(false);
+    fixture.fail(1, "https://old.test/", LoadError::BadCertificate);
+    fixture.wait_for_tab(|tab| tab.error.is_some() && tab.can_go_insecure);
+    // It was the site's own wish to be encrypted.
+    let fixture = start(false);
+    fixture.send(Input::Open("https://safe.test/".into()));
+    fixture.expect_commands(&["activate tab-1", "load tab-1 https://safe.test/"]);
+    fixture.fail(1, "https://safe.test/", LoadError::ConnectionRefused);
+    fixture.wait_for_tab(|tab| tab.error.is_some() && tab.host == "safe.test");
+
+    let fixture = start(true);
+    fixture.fail(1, "https://old.test/", LoadError::ConnectionRefused);
+    fixture.wait_for_tab(|tab| tab.error.is_some() && tab.can_go_insecure);
+}
+
+#[test]
+fn closed_sites_are_forgotten_when_the_app_is_left() {
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = Fixture::start_in(directory, |config| {
+        config.homepage = HOME.into();
+        config.forget_sites = true;
+    });
+    fixture.expect_commands(&["clear true false", "activate tab-1"]);
+    fixture.open(1, "https://www.a.test/");
+    fixture.open(1, "https://login.a.test/");
+    fixture.send(Input::OpenInTab {
+        text: "https://b.test/".into(),
+        private: false,
+        background: true,
+    });
+    fixture.expect_commands(&["load tab-2 https://b.test/"]);
+    fixture.send(Input::Close(TabId(1)));
+    fixture.expect_commands(&["close tab-1", "activate tab-2"]);
+    fixture.send(Input::SetVisible(false));
+    let mut commands: Vec<_> =
+        (0..3).map(|_| fixture.commands.recv_timeout(TIMEOUT).unwrap()).collect();
+    commands.sort();
+    let expected = ["SetVisible", "clear site login.a.test", "clear site www.a.test"];
+    assert_eq!(commands, expected, "and not b.test, which is still open");
+}
+
+#[test]
+fn nobody_is_asked_for_what_is_never_allowed() {
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = Fixture::start_in(directory, |config| {
+        config.homepage = HOME.into();
+        config.block_camera = true;
+        config.open_external_apps = false;
+    });
+    fixture.expect_commands(&["activate tab-1"]);
+    fixture.open(1, "https://a.test/");
+    let ask = |id, permission| EngineEvent::Prompt {
+        tab: TabId(1),
+        id,
+        prompt: browser_engine::Prompt::Permission(permission),
+    };
+    fixture.engine(ask(1, browser_engine::Permission::CameraAndMicrophone));
+    fixture.expect_commands(&["answer 1 Allow(false)"]);
+    fixture.services.storage.set_permission("a.test", "camera", true).unwrap();
+    fixture.engine(ask(2, browser_engine::Permission::Camera));
+    fixture.expect_commands(&["answer 2 Allow(true)"]);
+    fixture.engine(ask(3, browser_engine::Permission::Microphone));
+    let prompt = fixture.prompts.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(prompt.kind, PromptKind::Permission { permission: Permission::Microphone });
+
+    fixture.engine(EngineEvent::ForeignLink { tab: TabId(1), url: url("tel:123") });
+    assert_eq!(fixture.note(), NO_OTHER_APPS);
+}
+
+#[test]
+fn leaving_for_good_keeps_only_what_the_user_wants() {
+    for close_tabs_on_exit in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let fixture = Fixture::start_in(directory, |config| {
+            config.homepage = HOME.into();
+            config.close_tabs_on_exit = close_tabs_on_exit;
+        });
+        fixture.expect_commands(&["activate tab-1"]);
+        fixture.open(1, "https://a.test/");
+        let (reply, answer) = mpsc::channel();
+        fixture.send(Input::Exit(reply));
+        answer.recv_timeout(TIMEOUT).unwrap();
+        let saved = SessionSnapshot::load(&fixture.directory.path().join("session.json"));
+        let expected = usize::from(!close_tabs_on_exit);
+        assert_eq!(saved.unwrap().unwrap().tabs.len(), expected);
+    }
+}
+
+#[test]
+fn private_tabs_search_elsewhere_if_the_user_wants_that() {
+    let fixture = Fixture::at_home();
+    let search = |tab: u64, private: bool| {
+        fixture.send(Input::OpenInTab { text: "two words".into(), private, background: true });
+        let line = fixture.commands.recv_timeout(TIMEOUT).unwrap();
+        assert!(line.starts_with(&format!("load tab-{tab} ")), "{line}");
+        line
+    };
+    let usual = search(2, true);
+    let change = |config: &BrowserConfig| {
+        let mut config = config.clone();
+        config.private_search_engine = config.known_search_engine("Startpage");
+        assert!(config.private_search_engine.is_some());
+        Ok(config)
+    };
+    fixture.services.change_config(change).unwrap();
+    fixture.send(Input::ConfigChanged);
+    assert!(search(3, true).contains("startpage.com"));
+    assert_eq!(search(4, false).replace("tab-4", "tab-2") + " private", usual);
+}
+
+#[test]
+fn the_shields_of_a_site_can_be_reset() {
+    let fixture = Fixture::at_home();
+    fixture.open(1, "https://a.test/");
+    fixture.send(Input::SetShield(false));
+    fixture.wait_for_tab(|tab| !tab.shield_enabled);
+    fixture.send(Input::ResetShields);
+    fixture.wait_for_tab(|tab| tab.shield_enabled);
+    assert!(fixture.services.storage.changed_sites().unwrap().is_empty());
+}
+
+#[test]
+fn scripts_can_be_blocked_everywhere_but_on_some_sites() {
+    let fixture = Fixture::at_home();
+    let change =
+        |config: &BrowserConfig| Ok(BrowserConfig { block_scripts: true, ..config.clone() });
+    fixture.services.change_config(change).unwrap();
+    fixture.send(Input::ConfigChanged);
+    fixture.expect_commands(&["configure Off Some(true) false"]);
+    fixture.open(1, "https://a.test/");
+    let choices = fixture.services.shield_choices(&url("https://a.test/"), false);
+    assert!(choices.block_scripts);
+    fixture.send(Input::SetShields(ShieldChoices { block_scripts: false, ..choices }));
+    fixture.wait_for_tab(|tab| !tab.shields.block_scripts);
+    let rules = fixture.services.page_rules(&fixture.services.config());
+    assert!(rules.all_scriptless);
+    assert_eq!((rules.scripted, rules.scriptless), (vec!["a.test".to_owned()], vec![]));
+}

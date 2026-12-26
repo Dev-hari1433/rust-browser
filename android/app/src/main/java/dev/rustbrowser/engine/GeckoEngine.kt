@@ -1,6 +1,7 @@
 package dev.rustbrowser.engine
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -15,7 +16,9 @@ import androidx.annotation.MainThread
 import androidx.annotation.OptIn
 import androidx.annotation.WorkerThread
 import dev.rustbrowser.R
+import dev.rustbrowser.device.SiteNotifications
 import dev.rustbrowser.ffi.BrowserInterface
+import dev.rustbrowser.ffi.CookieBlocking
 import dev.rustbrowser.ffi.DohMode
 import dev.rustbrowser.ffi.EngineCall
 import dev.rustbrowser.ffi.EngineNews
@@ -77,6 +80,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     private val connections = GeckoWebExecutor(runtime)
     private val pages = HashMap<ULong, Page>()
     private val prompts = PagePrompts(context, ::news, host, ::forget)
+    private val notifications = SiteNotifications(context)
     private val documents = File(context.filesDir, "documents")
 
     private var view: GeckoView? = null
@@ -105,6 +109,7 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
 
     init {
         runtime.delegate = GeckoRuntime.Delegate { host.onEngineLost("The engine shut down") }
+        runtime.webNotificationDelegate = notifications
         runtime.orientationController.delegate = object : OrientationController.OrientationDelegate {
             override fun onOrientationLock(orientation: Int): GeckoResult<AllowOrDeny> {
                 host.onOrientation(orientation)
@@ -158,6 +163,8 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
     override fun control(command: MediaCommand) {
         playing?.media?.carryOut(command)
     }
+
+    override fun onIntent(intent: Intent) = notifications.open(intent)
 
     override fun preconnect(url: String) = connections.speculativeConnect(url)
 
@@ -345,6 +352,16 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         extension?.rules = settings.pages
         backgroundPlayback = settings.backgroundPlayback
         pages.values.forEach(::keep)
+        prompts.blockPopups = settings.blockPopups
+        prompts.protectedMedia = settings.protectedMedia
+        runtime.settings.setForceUserScalableEnabled(settings.forceZoom)
+        val cookies = when (settings.cookies) {
+            CookieBlocking.OFF -> ContentBlocking.CookieBehavior.ACCEPT_ALL
+            // Every site gets its own set of cookies from the others it includes.
+            CookieBlocking.CROSS_SITE -> ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+            CookieBlocking.ALL -> ContentBlocking.CookieBehavior.ACCEPT_NONE
+        }
+        runtime.settings.contentBlocking.setCookieBehavior(cookies).setCookieBehaviorPrivateMode(cookies)
         runtime.settings.setFingerprintingProtection(settings.blockFingerprinting)
         runtime.settings.setFingerprintingProtectionPrivateBrowsing(settings.blockFingerprinting)
         if (settings.exactSites != exactSites) answerExactly(settings.exactSites)

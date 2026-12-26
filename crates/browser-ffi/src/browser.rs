@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use browser_core::{DownloadId, LaunchGuard, MemoryPressure, TabId, TabIdAllocator, Url};
 use browser_engine::EngineEvent;
-use browser_net::{BlockReason, ResourceKind, certificate, probe};
+use browser_net::{BlockReason, Decision, ResourceKind, certificate, probe};
 use browser_storage::BookmarkEdit;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedSender};
@@ -208,6 +208,12 @@ impl Browser {
         self.input(Input::ClosePrivateTabs);
     }
 
+    /// Closes all others. One undo brings them back together.
+    pub fn close_normal_tabs(&self) {
+        self.input(Input::CloseNormalTabs);
+    }
+
+    /// Brings back the tab that was closed last, or the tabs that were closed together.
     pub fn undo_close_tab(&self) {
         self.input(Input::UndoClose);
     }
@@ -258,6 +264,11 @@ impl Browser {
         self.input(Input::SetShields(choices));
     }
 
+    /// The site in the active tab follows the general settings again.
+    pub fn reset_shields(&self) {
+        self.input(Input::ResetShields);
+    }
+
     /// Whom the page in the active tab wanted to reach but could not, most often first.
     pub fn blocked_on_page(&self) -> Vec<BlockedHost> {
         let (reply, answer) = std::sync::mpsc::channel();
@@ -303,6 +314,12 @@ impl Browser {
         self.input(Input::RemoveDownload(download_id(id)));
     }
 
+    /// Gives a download another name. If its file is saved already, the app has to rename
+    /// that first.
+    pub fn rename_download(&self, id: u64, name: String) {
+        self.input(Input::RenameDownload(download_id(id), name));
+    }
+
     /// The app copied a finished download to the shared folder, so the original can go.
     pub fn download_saved(&self, id: u64, public_uri: String) {
         self.input(Input::DownloadSaved(download_id(id), public_uri));
@@ -326,7 +343,10 @@ impl Browser {
         self.services.change_config(|config| Ok(settings.apply_to(config)))?;
         self.input(Input::ConfigChanged);
         self.run_diagnostic_server();
-        if before.block_annoyances != self.services.config().block_annoyances
+        let after = self.services.config();
+        let lists_changed =
+            self.services.filters.choose(&after.disabled_lists, &after.custom_lists);
+        if (lists_changed || before.block_annoyances != after.block_annoyances)
             && let Some(network) = &self.network
         {
             // The rules on the device at once, and the missing list when it arrives.
@@ -334,7 +354,7 @@ impl Browser {
             network.spawn(async move {
                 services.install_filters().await;
                 if let Err(error) = services.update_filters(false).await {
-                    tracing::warn!(%error, "could not load the list of cookie notices");
+                    tracing::warn!(%error, "could not load the new filter lists");
                 }
             });
         }
@@ -485,7 +505,11 @@ impl Browser {
 
     fn judge_one(&self, request: &PageRequest) -> Verdict {
         let Some(info) = request.info() else { return Verdict::Allow };
-        let (verdict, reason) = carry_out(self.services.policy.decide(&info), &info);
+        let decision = self.services.policy.decide(&info);
+        if let (Decision::Upgrade(url), ResourceKind::Document) = (&decision, info.kind) {
+            self.services.note_upgrade(url);
+        }
+        let (verdict, reason) = carry_out(decision, &info);
         let Some(reason) = reason else { return verdict };
         let tab = request.tab.map(TabId);
         if let (Some(tab), ResourceKind::Document) = (tab, info.kind) {

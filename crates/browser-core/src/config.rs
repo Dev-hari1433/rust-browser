@@ -9,7 +9,7 @@ use thiserror::Error;
 use url::Url;
 
 use crate::persist::write_atomically;
-use crate::search::SearchEngine;
+use crate::search::{BUILT_IN_ENGINES, SearchEngine};
 
 /// Every live page costs tens of megabytes, and the engine stops at 32.
 const LIVE_TABS: RangeInclusive<u32> = 1..=32;
@@ -19,7 +19,11 @@ pub const HOME: &str = "about:home";
 /// What earlier versions wrote for a homepage that nobody had chosen.
 const OLD_HOMEPAGE: &str = "https://servo.org/";
 /// Written to new files, to tell them from those of earlier versions.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
+const PARALLEL_DOWNLOADS: RangeInclusive<u32> = 1..=6;
+const ZOOM_PERCENT: RangeInclusive<u32> = 50..=300;
+/// Rules that hide more than ads can break more than ads, so they start switched off.
+const OPTIONAL_LISTS: &str = "ubo-annoyances";
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -78,15 +82,40 @@ pub enum Blocking {
     Aggressive,
 }
 
-/// What the button in the middle of the toolbar does.
+/// The extra button at the end of the address bar.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum QuickAction {
+pub enum ToolbarShortcut {
     #[default]
-    Search,
+    Off,
     NewTab,
-    Home,
-    Bookmarks,
+    Share,
+    Bookmark,
+    Voice,
+}
+
+/// Which cookies are refused.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CookieBlocking {
+    Off,
+    /// What a page includes from other sites gets a set of its own on every site, so that
+    /// it cannot follow anybody around.
+    #[default]
+    CrossSite,
+    All,
+}
+
+/// The sites on the start page.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopSites {
+    Off,
+    /// Chosen by the user.
+    #[default]
+    Favorites,
+    /// Taken from the history.
+    Frequent,
 }
 
 /// Everything the user can configure. Unknown or missing fields fall back to
@@ -100,12 +129,17 @@ pub struct BrowserConfig {
     /// [`HOME`] for the browser's own start page, or any website.
     pub homepage: String,
     pub search_engine: SearchEngine,
+    /// For private tabs, if they should use another one.
+    pub private_search_engine: Option<SearchEngine>,
     /// Added by the user, next to [`BUILT_IN_ENGINES`](crate::search::BUILT_IN_ENGINES).
     pub custom_search_engines: Vec<SearchEngine>,
     /// Ask the search engine for suggestions while typing, which tells it every letter.
     pub search_suggestions: bool,
     /// Upgrade plain-HTTP page loads to HTTPS (loopback hosts are exempt).
     pub https_only: bool,
+    /// Ask before a page is loaded without encryption because its site has none. Otherwise
+    /// that happens by itself. Needs `https_only`.
+    pub https_strict: bool,
     /// Expose `navigator.globalPrivacyControl`, asking sites not to sell or share data.
     pub global_privacy_control: bool,
     pub doh_mode: DohMode,
@@ -115,6 +149,8 @@ pub struct BrowserConfig {
     pub blocked_hosts: Vec<String>,
     /// Restore the previous session's tabs at launch.
     pub restore_session: bool,
+    /// Close the normal tabs when the user leaves with Exit.
+    pub close_tabs_on_exit: bool,
     /// Block ads and trackers with filter lists.
     pub block_ads: bool,
     /// Whether blocking is strict. Needs `block_ads`; see [`Blocking::Aggressive`].
@@ -123,6 +159,28 @@ pub struct BrowserConfig {
     pub block_fingerprinting: bool,
     /// Block cookie notices too. Needs `block_ads`.
     pub block_annoyances: bool,
+    /// Pages run no scripts, except on the sites where the user allows them.
+    pub block_scripts: bool,
+    pub block_cookies: CookieBlocking,
+    /// Delete what a site stored when its last tab is closed.
+    pub forget_sites: bool,
+    /// Names of filter lists that are not used.
+    pub disabled_lists: Vec<String>,
+    /// Addresses of filter lists that the user added.
+    pub custom_lists: Vec<String>,
+    /// Keep pages from opening windows that nobody asked for.
+    pub block_popups: bool,
+    /// Offer to open links in other apps.
+    pub open_external_apps: bool,
+    /// Never ask for these on behalf of a site; sites that were allowed them keep them.
+    pub block_location: bool,
+    pub block_camera: bool,
+    pub block_microphone: bool,
+    pub block_notifications: bool,
+    /// Keep private tabs out of screenshots and the list of recent apps.
+    pub private_screenshots_blocked: bool,
+    /// Ask for the screen lock before private tabs are shown again.
+    pub lock_private_tabs: bool,
     /// Remove click and campaign identifiers from the addresses of pages.
     pub strip_tracking: bool,
     /// Remember visited pages. Private tabs are never remembered.
@@ -135,16 +193,57 @@ pub struct BrowserConfig {
     pub dynamic_colors: bool,
     /// Let the toolbar slide away while the page scrolls down.
     pub hide_toolbar: bool,
-    pub quick_action: QuickAction,
+    /// The row of buttons at the bottom. Without it, they are in the address bar.
+    pub bottom_toolbar: bool,
+    /// Back and Forward at the bottom as well, apart from the gesture and the menu.
+    pub pin_navigation: bool,
+    pub home_button: bool,
+    pub toolbar_shortcut: ToolbarShortcut,
+    /// Entries of the main menu, by name, in the order the user gave them. Those that are
+    /// not named follow in their usual order.
+    pub menu_order: Vec<String>,
+    pub menu_hidden: Vec<String>,
+    /// The picture behind the start page: the name of one, `random`, `own` or `none`.
+    pub wallpaper: String,
+    pub top_sites: TopSites,
+    /// Sites that the user does not want to see among the frequent ones.
+    pub hidden_top_sites: Vec<String>,
+    /// Show the start page when the user comes back after so many minutes; 0 for never.
+    pub fresh_start_minutes: u32,
+    pub tab_groups: bool,
+    /// Links on a page of a group open in the same group.
+    pub links_stay_in_group: bool,
+    /// Put tabs away that were not used for so many days; 0 for never.
+    pub archive_days: u32,
+    /// Offer to bring a tab back after closing it.
+    pub offer_undo: bool,
+    pub tabs_as_list: bool,
     /// Show on the start page what was blocked.
     pub show_statistics: bool,
     /// Keep videos playing when the app is in the background.
     pub background_playback: bool,
+    /// Shrink a video into a small window when the user leaves the app.
+    pub picture_in_picture: bool,
+    /// Play what is encrypted, which takes a component from Google.
+    pub protected_media: bool,
     /// These three only change YouTube.
     pub hide_shorts: bool,
     pub hide_promoted: bool,
     /// Videos for members of a channel, and games.
     pub hide_members_only: bool,
+    /// For sites without a zoom level of their own.
+    pub default_zoom: u32,
+    /// Allow zooming even where the page forbids it.
+    pub force_zoom: bool,
+    /// Point out when a page can be read as an article.
+    pub offer_reader: bool,
+    pub pull_to_refresh: bool,
+    /// Android's address of the folder for downloads. `None` for the usual one.
+    pub download_folder: Option<String>,
+    /// Ask for the name and folder before every download.
+    pub ask_where_to_save: bool,
+    /// From 1 to 6.
+    pub parallel_downloads: u32,
     /// Keep a log of requests and console messages, in memory only.
     pub developer_tools: bool,
     /// Answer diagnostic requests on this device, for use over `adb forward`.
@@ -159,18 +258,34 @@ impl Default for BrowserConfig {
             version: VERSION,
             homepage: HOME.into(),
             search_engine: SearchEngine::default(),
+            private_search_engine: None,
             custom_search_engines: Vec::new(),
             search_suggestions: false,
             https_only: true,
+            https_strict: true,
             global_privacy_control: true,
             doh_mode: DohMode::default(),
             doh_endpoint: "https://cloudflare-dns.com/dns-query".into(),
             blocked_hosts: Vec::new(),
             restore_session: true,
+            close_tabs_on_exit: false,
             block_ads: true,
             aggressive_blocking: false,
             block_fingerprinting: true,
             block_annoyances: false,
+            block_scripts: false,
+            block_cookies: CookieBlocking::default(),
+            forget_sites: false,
+            disabled_lists: vec![OPTIONAL_LISTS.into()],
+            custom_lists: Vec::new(),
+            block_popups: true,
+            open_external_apps: true,
+            block_location: false,
+            block_camera: false,
+            block_microphone: false,
+            block_notifications: false,
+            private_screenshots_blocked: true,
+            lock_private_tabs: false,
             strip_tracking: true,
             save_history: true,
             toolbar_position: ToolbarPosition::default(),
@@ -178,12 +293,35 @@ impl Default for BrowserConfig {
             force_dark: false,
             dynamic_colors: false,
             hide_toolbar: true,
-            quick_action: QuickAction::default(),
+            bottom_toolbar: true,
+            pin_navigation: false,
+            home_button: true,
+            toolbar_shortcut: ToolbarShortcut::default(),
+            menu_order: Vec::new(),
+            menu_hidden: Vec::new(),
+            wallpaper: "random".into(),
+            top_sites: TopSites::default(),
+            hidden_top_sites: Vec::new(),
+            fresh_start_minutes: 0,
+            tab_groups: true,
+            links_stay_in_group: true,
+            archive_days: 0,
+            offer_undo: true,
+            tabs_as_list: false,
             show_statistics: true,
             background_playback: true,
+            picture_in_picture: true,
+            protected_media: true,
             hide_shorts: false,
             hide_promoted: true,
             hide_members_only: false,
+            default_zoom: 100,
+            force_zoom: false,
+            offer_reader: true,
+            pull_to_refresh: true,
+            download_folder: None,
+            ask_where_to_save: false,
+            parallel_downloads: 3,
             developer_tools: false,
             diagnostic_server: false,
             max_live_tabs: 8,
@@ -209,7 +347,7 @@ impl BrowserConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.homepage_url()?;
         self.search_engine.search_url("test")?;
-        for engine in &self.custom_search_engines {
+        for engine in self.custom_search_engines.iter().chain(&self.private_search_engine) {
             engine.search_url("test")?;
         }
         let endpoint = Url::parse(&self.doh_endpoint).map_err(|error| ConfigError::Invalid {
@@ -222,13 +360,37 @@ impl BrowserConfig {
                 reason: "must use https".into(),
             });
         }
-        if !LIVE_TABS.contains(&self.max_live_tabs) {
-            return Err(ConfigError::Invalid {
-                field: "max_live_tabs",
-                reason: format!("must be from {} to {}", LIVE_TABS.start(), LIVE_TABS.end()),
-            });
+        for list in &self.custom_lists {
+            if !Url::parse(list).is_ok_and(|url| url.scheme() == "https" && url.has_host()) {
+                return Err(ConfigError::Invalid {
+                    field: "custom_lists",
+                    reason: "A filter list needs an address that starts with https://".into(),
+                });
+            }
+        }
+        for (field, value, allowed) in [
+            ("max_live_tabs", self.max_live_tabs, LIVE_TABS),
+            ("parallel_downloads", self.parallel_downloads, PARALLEL_DOWNLOADS),
+            ("default_zoom", self.default_zoom, ZOOM_PERCENT),
+        ] {
+            if !allowed.contains(&value) {
+                let reason = format!("must be from {} to {}", allowed.start(), allowed.end());
+                return Err(ConfigError::Invalid { field, reason });
+            }
         }
         Ok(())
+    }
+
+    /// One of the built-in search engines or of those that the user added.
+    pub fn known_search_engine(&self, name: &str) -> Option<SearchEngine> {
+        let built_in = BUILT_IN_ENGINES.iter().map(|engine| engine.engine());
+        let custom = self.custom_search_engines.iter().cloned();
+        built_in.chain(custom).find(|engine| engine.name == name)
+    }
+
+    /// The search engine for a tab.
+    pub fn search_engine_for(&self, private: bool) -> &SearchEngine {
+        self.private_search_engine.as_ref().filter(|_| private).unwrap_or(&self.search_engine)
     }
 
     /// Loads `path`. A file that does not exist yet yields the defaults.
@@ -348,6 +510,20 @@ mod tests {
     }
 
     #[test]
+    fn private_tabs_can_have_a_search_engine_of_their_own() {
+        let mut config = BrowserConfig::default();
+        assert_eq!(config.search_engine_for(true), &config.search_engine);
+        let other = SearchEngine {
+            name: "Other".into(),
+            template: "https://other.example/?q={query}".into(),
+        };
+        config.private_search_engine = Some(other.clone());
+        config.validate().unwrap();
+        assert_eq!(config.search_engine_for(true), &other);
+        assert_eq!(config.search_engine_for(false), &config.search_engine);
+    }
+
+    #[test]
     fn choices_are_written_in_snake_case() {
         let config = BrowserConfig {
             toolbar_position: ToolbarPosition::Top,
@@ -376,6 +552,15 @@ mod tests {
                 config.validate(),
                 Err(ConfigError::Invalid { field: "max_live_tabs", .. })
             ));
+        }
+
+        for (parallel_downloads, default_zoom) in [(0, 100), (7, 100), (3, 40), (3, 400)] {
+            let config = BrowserConfig { parallel_downloads, default_zoom, ..Default::default() };
+            assert!(config.validate().is_err());
+        }
+        for list in ["http://lists.example/a.txt", "easylist", "https://"] {
+            let config = BrowserConfig { custom_lists: vec![list.into()], ..Default::default() };
+            assert!(config.validate().is_err(), "{list}");
         }
 
         let config = BrowserConfig {

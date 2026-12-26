@@ -99,14 +99,14 @@ class PrivacyTest : FeatureTest() {
         onAds()
         open("/ads", "Ads")
         app.see(By.desc("2 requests blocked on this page"))
-        app.menu("Home page")
+        app.goHome()
         app.see(By.res("start-page"))
         app.waitUntil("both are counted") { "2" in counted() }
         app.screenshot("start-page-counts")
         // Written a little later.
         SystemClock.sleep(3_000)
         app.start()
-        app.menu("Home page")
+        app.goHome()
         app.waitUntil("they are still counted") { "2" in counted() }
     }
 
@@ -201,7 +201,7 @@ class PrivacyTest : FeatureTest() {
         )
         open("/keep", "Keep")
         site.waitForWords("was::undefined")
-        app.tap(By.desc("Reload"))
+        app.menu("Reload")
         site.waitForWords("was:kept=1:1")
         site.forget()
         app.menu("Clear browsing data")

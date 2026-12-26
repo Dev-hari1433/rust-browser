@@ -94,7 +94,7 @@ fun BookmarksScreen(engine: BrowserEngine, onBack: () -> Unit, onOpen: (String) 
     }) {
         SearchField(search, R.string.search_bookmarks) { search = it }
         if (items.isEmpty()) EmptyNotice(stringResource(R.string.no_bookmarks))
-        LazyColumn {
+        LazyColumn(contentPadding = screenEnd()) {
             items(items, key = { it.id }) { item ->
                 val url = item.url
                 ListItem(
@@ -219,7 +219,7 @@ fun HistoryScreen(engine: BrowserEngine, onBack: () -> Unit, onOpen: (String) ->
     }) {
         SearchField(search, R.string.search_history) { search = it }
         if (items.isEmpty()) EmptyNotice(stringResource(R.string.no_history))
-        LazyColumn(state = list) {
+        LazyColumn(state = list, contentPadding = screenEnd()) {
             items(items, key = { it.id }) { item ->
                 ListItem(
                     headlineContent = { Text(item.title ?: item.url, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -268,7 +268,7 @@ fun SavedPagesScreen(engine: BrowserEngine, onBack: () -> Unit, onOpened: () -> 
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
-        LazyColumn {
+        LazyColumn(contentPadding = screenEnd()) {
             items(pages.value, key = { it.id }) { page ->
                 ListItem(
                     headlineContent = { Text(page.title.ifBlank { page.url }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -303,7 +303,7 @@ fun DownloadsScreen(engine: BrowserEngine, onBack: () -> Unit) {
     val downloads by engine.downloads.collectOnMainThread()
     FullScreen(stringResource(R.string.downloads), onBack) {
         if (downloads.isEmpty()) EmptyNotice(stringResource(R.string.no_downloads))
-        LazyColumn {
+        LazyColumn(contentPadding = screenEnd()) {
             items(downloads, key = { it.id.toLong() }) { DownloadItem(engine, it) }
         }
     }

@@ -5,29 +5,35 @@ import android.graphics.Bitmap
 import android.text.format.Formatter
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,10 +43,11 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -60,7 +67,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -68,6 +79,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +90,9 @@ import dev.rustbrowser.ffi.BrowserState
 import dev.rustbrowser.ffi.SearchEngine
 import dev.rustbrowser.ffi.Settings
 import dev.rustbrowser.ffi.Shortcut
+import dev.rustbrowser.ffi.Suggestion
+import dev.rustbrowser.ffi.TabInfo
+import dev.rustbrowser.ffi.TopSites
 
 /** What a new tab shows until it has an address, and the home button always. */
 @Composable
@@ -85,55 +100,71 @@ fun StartPage(
     engine: BrowserEngine,
     state: BrowserState,
     settings: Settings?,
-    wallpaper: Bitmap?,
     onOpen: (String) -> Unit,
-    /** Starts typing, for one of the search engines if there is a name. */
-    onSearch: (String?) -> Unit,
-    onSearchEngines: () -> Unit,
     onCustomize: () -> Unit,
 ) {
     val private = state.activeTab?.private == true
-    val canvas = MaterialTheme.brand.canvas
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(canvas)).testTag(if (private) PRIVATE_START_PAGE else START_PAGE)) {
-        // Someone looking over the shoulder should see at once that this tab is private.
-        if (!private && wallpaper != null) Backdrop(wallpaper)
+    Box(Modifier.fillMaxSize().testTag(if (private) PRIVATE_START_PAGE else START_PAGE)) {
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             Column(
-                Modifier.verticalScroll(rememberScrollState()).fillMaxWidth(),
+                Modifier.align(Alignment.TopCenter).verticalScroll(rememberScrollState()).widthIn(max = 520.dp).fillMaxWidth()
+                    .padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 72.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Column(
-                    Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    if (private) {
-                        PrivateHeader()
-                        Spacer(Modifier.height(24.dp))
-                        SearchPill(true) { onSearch(null) }
-                        SearchEngineChips(engine, selected = null, onPick = { onSearch(it) }, Modifier.padding(top = 12.dp))
-                        Spacer(Modifier.height(24.dp))
-                        PrivateFacts()
-                        ShredButton { engine.send { burn(privateOnly = true) } }
-                    } else {
-                        Header(onCustomize)
-                        if (settings?.showStatistics != false) {
-                            Statistics(state)
-                            Spacer(Modifier.height(28.dp))
-                        } else {
-                            Spacer(Modifier.height(48.dp))
-                        }
-                        SearchPill(false) { onSearch(null) }
-                        SearchEngineChips(
-                            engine, selected = settings?.searchName, onPick = { onSearch(it) },
-                            Modifier.padding(top = 12.dp), onAdd = onSearchEngines,
-                        )
-                        Spacer(Modifier.height(24.dp))
-                        SpeedDial(engine, onOpen)
+                if (private) {
+                    PrivateHeader()
+                    Spacer(Modifier.height(28.dp))
+                    PrivateFacts()
+                    ShredButton { engine.send { burn(privateOnly = true) } }
+                } else if (settings != null) {
+                    if (settings.showStatistics) {
+                        Statistics(state)
+                        Spacer(Modifier.height(20.dp))
                     }
+                    TopSiteGrid(engine, settings.topSites, onOpen)
                 }
             }
         }
+        if (!private) {
+            IconButton(onCustomize, Modifier.align(Alignment.BottomEnd).padding(8.dp)) {
+                Icon(painterResource(R.drawable.ic_tune), stringResource(R.string.customize_start_page), Modifier.size(22.dp))
+            }
+        }
     }
+}
+
+/**
+ * Lies behind everything, the bars of the app and of Android included, and so stays where it is
+ * whatever opens over it. [dimmed] while there is something to read over it.
+ */
+@Composable
+fun StartBackground(tab: TabInfo, settings: Settings?, picture: Bitmap?, dimmed: Boolean) {
+    val brand = MaterialTheme.brand
+    val surface = MaterialTheme.colorScheme.surface
+    val choice = settings?.wallpaper ?: Scenery.NONE
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(brand.canvas))) {
+        when {
+            // Someone looking over the shoulder should see at once that this tab is private.
+            tab.private -> PrivateGlow()
+            choice == Scenery.OWN && picture != null -> Backdrop(picture)
+            choice != Scenery.OWN -> Scenery.of(choice, seed = tab.id)?.let { Landscape(it, Modifier.fillMaxSize()) }
+        }
+        val dim by animateFloatAsState(if (dimmed) 0.88f else 0f, label = "dim")
+        Spacer(Modifier.fillMaxSize().drawBehind { drawRect(surface, alpha = dim) })
+    }
+}
+
+@Composable
+private fun PrivateGlow() {
+    val glow = MaterialTheme.brand.ember.first()
+    Spacer(
+        Modifier.fillMaxSize().drawWithCache {
+            val light = Brush.radialGradient(
+                listOf(glow.copy(alpha = 0.26f), Color.Transparent), Offset(size.width / 2, size.height * 0.24f), size.maxDimension * 0.4f,
+            )
+            onDrawBehind { drawRect(light) }
+        },
+    )
 }
 
 /** The user's picture, dimmed as far as text on it needs. */
@@ -142,21 +173,11 @@ private fun Backdrop(picture: Bitmap) {
     val image = remember(picture) { picture.asImageBitmap() }
     Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     val shade = MaterialTheme.colorScheme.surface
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(shade.copy(alpha = 0.55f), shade.copy(alpha = 0.78f)))))
-}
-
-@Composable
-private fun Header(onCustomize: () -> Unit) = Row(
-    Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically,
-) {
-    Image(painterResource(R.drawable.ic_emblem), null, Modifier.size(28.dp))
-    Text(
-        stringResource(R.string.app_name), Modifier.padding(start = 10.dp).weight(1f),
-        style = MaterialTheme.typography.titleMedium,
+    Box(
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(0f to shade.copy(alpha = 0.6f), 0.5f to shade.copy(alpha = 0.35f), 1f to shade.copy(alpha = 0.8f)),
+        ),
     )
-    IconButton(onCustomize, Modifier.offset(x = 12.dp)) {
-        Icon(painterResource(R.drawable.ic_tune), stringResource(R.string.customize_start_page), Modifier.size(22.dp))
-    }
 }
 
 // --- What the shields did ---
@@ -169,7 +190,7 @@ private fun Statistics(state: BrowserState) {
         Modifier.fillMaxWidth().testTag(SHIELD_CARD),
         shape = MaterialTheme.shapes.large, color = brand.glass, border = BorderStroke(1.dp, brand.glassEdge),
     ) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 18.dp), Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), Arrangement.spacedBy(12.dp)) {
             Statistic(state.blockedTotal.toLong(), { "%,d".format(it) }, R.string.blocked_total)
             Statistic(state.savedBytes.toLong(), { Formatter.formatShortFileSize(context, it) }, R.string.saved_data)
             Statistic(state.savedMillis.toLong(), { durationText(context.resources, it) }, R.string.saved_time)
@@ -196,7 +217,7 @@ private fun RowScope.Statistic(value: Long, format: (Long) -> String, @StringRes
     Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
         Text(
             format(if (shown.value == 1f) to else now),
-            style = MaterialTheme.typography.headlineSmall.counting.copy(brush = Brush.horizontalGradient(MaterialTheme.brand.ember)),
+            style = MaterialTheme.typography.titleLarge.counting,
             maxLines = 1, softWrap = false,
         )
         Text(
@@ -216,30 +237,6 @@ internal fun durationText(resources: Resources, millis: Long): String {
 }
 
 // --- Searching ---
-
-@Composable
-private fun SearchPill(private: Boolean, onClick: () -> Unit) {
-    val brand = MaterialTheme.brand
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(58.dp).testTag(START_SEARCH),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, brand.glassEdge),
-    ) {
-        Row(Modifier.padding(start = 20.dp, end = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(if (private) R.string.address_hint_private else R.string.address_hint),
-                Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Box(
-                Modifier.size(44.dp).background(Brush.linearGradient(brand.ember), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Default.Search, null, tint = brand.onEmber) }
-        }
-    }
-}
 
 /** Search engines for a single search, whichever is the usual one. */
 @Composable
@@ -274,42 +271,84 @@ fun SearchEngineChips(
     }
 }
 
-// --- Speed dial ---
+// --- Top sites ---
 
+/** One place in the grid. */
+private sealed interface Place {
+    data class Pinned(val shortcut: Shortcut, val index: Int) : Place
+
+    data class Frequent(val site: Suggestion) : Place
+
+    data object Add : Place
+}
+
+/** The sites that the user pinned, or those visited most. */
 @Composable
-private fun SpeedDial(engine: BrowserEngine, onOpen: (String) -> Unit) {
+private fun TopSiteGrid(engine: BrowserEngine, kind: TopSites, onOpen: (String) -> Unit) {
+    if (kind == TopSites.OFF) return
     val shortcuts = stored(engine, emptyList<Shortcut>()) { shortcuts() }
+    val frequent = stored(engine, null as List<Suggestion>?) { frequentSites(FREQUENT_SITES) }
     var editing by remember { mutableStateOf<Shortcut?>(null) }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = (maxWidth / TILE_WIDTH).toInt().coerceIn(3, 6)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // The last tile adds a site.
-            (shortcuts.value + null).withIndex().chunked(columns).forEach { row ->
-                Row(Modifier.fillMaxWidth()) {
-                    row.forEach { (index, shortcut) ->
-                        if (shortcut == null) {
-                            Tile(Modifier.weight(1f).testTag(ADD_SHORTCUT), stringResource(R.string.add_shortcut), { editing = Shortcut(id = 0, title = "", url = "") }) {
-                                Icon(Icons.Default.Add, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    val pinned = kind == TopSites.FAVORITES
+    val places = if (pinned) {
+        shortcuts.value.mapIndexed { index, shortcut -> Place.Pinned(shortcut, index) } + Place.Add
+    } else {
+        frequent.value.orEmpty().map(Place::Frequent)
+    }
+    fun show(kind: TopSites) = engine.change { updateSettings(settings().copy(topSites = kind)) }
+    Column(Modifier.fillMaxWidth().testTag(TOP_SITES), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (!pinned && frequent.value?.isEmpty() == true) {
+            Text(
+                stringResource(R.string.no_frequent_sites), Modifier.padding(24.dp),
+                style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+            )
+            TextButton({ show(TopSites.FAVORITES) }) { Text(stringResource(R.string.show_favorites)) }
+        }
+        val pages = places.chunked(SITES_PER_PAGE)
+        val pager = rememberPagerState { pages.size }
+        HorizontalPager(pager, verticalAlignment = Alignment.Top) { number ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                pages.getOrNull(number).orEmpty().chunked(COLUMNS).forEach { row ->
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEach { place ->
+                            when (place) {
+                                Place.Add -> Tile(
+                                    Modifier.weight(1f).testTag(ADD_SHORTCUT), stringResource(R.string.add_shortcut),
+                                    { editing = Shortcut(id = 0, title = "", url = "") },
+                                ) { Icon(Icons.Default.Add, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                is Place.Pinned -> {
+                                    val shortcut = place.shortcut
+                                    val index = place.index
+                                    fun move(to: Int) = shortcuts.change { moveShortcut(shortcut.id, to.toUInt()) }
+                                    SiteTile(shortcut.url, shortcut.title, Modifier.weight(1f).testTag(SHORTCUT), engine, onOpen) {
+                                        Item(R.string.edit_shortcut) { editing = shortcut }
+                                        if (index > 0) {
+                                            Item(R.string.pin_to_front) { move(0) }
+                                            Item(R.string.move_forward) { move(index - 1) }
+                                        }
+                                        if (index < shortcuts.value.lastIndex) Item(R.string.move_back) { move(index + 1) }
+                                        Item(R.string.remove) { shortcuts.change { removeShortcut(shortcut.id) } }
+                                        HorizontalDivider()
+                                        Item(R.string.show_frequent_sites) { show(TopSites.FREQUENT) }
+                                    }
+                                }
+                                is Place.Frequent -> {
+                                    val (url, title) = place.site.url to (place.site.title?.ifBlank { null } ?: shortAddress(place.site.url))
+                                    SiteTile(url, title, Modifier.weight(1f), engine, onOpen) {
+                                        Item(R.string.pin_to_favorites) { shortcuts.change { addShortcut(url, title) } }
+                                        Item(R.string.remove) { frequent.change { hideFrequentSite(url) } }
+                                        HorizontalDivider()
+                                        Item(R.string.show_favorites) { show(TopSites.FAVORITES) }
+                                    }
+                                }
                             }
-                        } else {
-                            ShortcutTile(
-                                shortcut,
-                                Modifier.weight(1f),
-                                isFirst = index == 0,
-                                isLast = index == shortcuts.value.lastIndex,
-                                onOpen = { onOpen(shortcut.url) },
-                                onOpenInTab = { engine.send { openLink(shortcut.url, background = true) } },
-                                onEdit = { editing = shortcut },
-                                onRemove = { shortcuts.change { removeShortcut(shortcut.id) } },
-                                onMove = { to -> shortcuts.change { moveShortcut(shortcut.id, to.toUInt()) } },
-                                index = index,
-                            )
                         }
+                        repeat(COLUMNS - row.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
+        if (pages.size > 1) PageDots(pages.size) { pager.currentPage }
     }
     editing?.let { shortcut ->
         ShortcutDialog(shortcut, onDismiss = { editing = null }) { changed, onFailure ->
@@ -321,39 +360,42 @@ private fun SpeedDial(engine: BrowserEngine, onOpen: (String) -> Unit) {
 }
 
 @Composable
-private fun ShortcutTile(
-    shortcut: Shortcut,
-    modifier: Modifier,
-    isFirst: Boolean,
-    isLast: Boolean,
-    index: Int,
-    onOpen: () -> Unit,
-    onOpenInTab: () -> Unit,
-    onEdit: () -> Unit,
-    onRemove: () -> Unit,
-    onMove: (Int) -> Unit,
-) {
-    var menu by remember { mutableStateOf(false) }
+private fun PageDots(count: Int, current: () -> Int) = Row(Modifier.padding(top = 10.dp).clearAndSetSemantics {}, Arrangement.spacedBy(6.dp)) {
+    val color = MaterialTheme.colorScheme.onSurface
+    repeat(count) { index ->
+        Spacer(Modifier.size(6.dp).drawBehind { drawCircle(color, alpha = if (index == current()) 0.9f else 0.35f) })
+    }
+}
 
+/** Closes the menu of a tile and then does something. */
+private class TileMenu(val close: () -> Unit) {
     @Composable
     fun Item(@StringRes label: Int, action: () -> Unit) = DropdownMenuItem(
         text = { Text(stringResource(label)) },
         onClick = {
-            menu = false
+            close()
             action()
         },
     )
-    Tile(modifier.testTag(SHORTCUT), shortcut.title, onOpen, onHold = { menu = true }) {
-        SiteIcon(shortcut.url, shortcut.title, 30.dp)
-        DropdownMenu(menu, { menu = false }) {
-            Item(R.string.open_in_new_tab, onOpenInTab)
-            Item(R.string.edit, onEdit)
-            if (!isFirst) {
-                Item(R.string.pin_to_front) { onMove(0) }
-                Item(R.string.move_forward) { onMove(index - 1) }
-            }
-            if (!isLast) Item(R.string.move_back) { onMove(index + 1) }
-            Item(R.string.remove, onRemove)
+}
+
+@Composable
+private fun SiteTile(
+    url: String,
+    title: String,
+    modifier: Modifier,
+    engine: BrowserEngine,
+    onOpen: (String) -> Unit,
+    more: @Composable TileMenu.() -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Tile(modifier, title, { onOpen(url) }, onHold = { open = true }) {
+        SiteIcon(url, title, 32.dp)
+        DropdownMenu(open, { open = false }) {
+            val menu = remember { TileMenu { open = false } }
+            menu.Item(R.string.open_in_new_tab) { engine.send { openLink(url, background = true) } }
+            menu.Item(R.string.open_in_private_tab) { engine.send { openInTab(url, private = true, background = false) } }
+            menu.more()
         }
     }
 }
@@ -428,19 +470,13 @@ fun AddressTextField(text: String, problem: String?, @StringRes label: Int = R.s
 // --- Private tabs ---
 
 @Composable
-private fun PrivateHeader() = Column(Modifier.padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun PrivateHeader() = Column(Modifier.padding(top = 36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
     val brand = MaterialTheme.brand
-    Box(contentAlignment = Alignment.BottomEnd) {
-        Box(
-            Modifier.size(76.dp).background(brand.glass, RoundedCornerShape(26.dp)),
-            contentAlignment = Alignment.Center,
-        ) { Icon(painterResource(R.drawable.ic_private), null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary) }
-        Box(
-            Modifier.offset(6.dp, 6.dp).size(30.dp).background(Brush.linearGradient(brand.ember), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) { Icon(painterResource(R.drawable.ic_shield), null, Modifier.size(17.dp), tint = brand.onEmber) }
+    Box(contentAlignment = Alignment.Center) {
+        Icon(painterResource(R.drawable.ic_shield), null, Modifier.size(104.dp), tint = brand.glass)
+        Icon(painterResource(R.drawable.ic_private), null, Modifier.size(46.dp), tint = MaterialTheme.colorScheme.primary)
     }
-    Text(stringResource(R.string.private_tab), Modifier.padding(top = 18.dp), style = MaterialTheme.typography.headlineSmall)
+    Text(stringResource(R.string.private_tab), Modifier.padding(top = 16.dp), style = MaterialTheme.typography.headlineSmall)
 }
 
 @Composable
@@ -460,7 +496,7 @@ private fun PrivateFact(@StringRes title: Int, @StringRes details: Int) = Column
 }
 
 @Composable
-private fun ShredButton(onClick: () -> Unit) = FilledTonalButton(onClick, Modifier.fillMaxWidth().padding(top = 28.dp).height(52.dp)) {
+private fun ShredButton(onClick: () -> Unit) = Button(onClick, Modifier.fillMaxWidth().padding(top = 28.dp).height(52.dp)) {
     Icon(painterResource(R.drawable.ic_burn), null, Modifier.size(20.dp))
     Text(stringResource(R.string.shred_private), Modifier.padding(start = 10.dp))
 }
@@ -470,19 +506,98 @@ private fun ShredButton(onClick: () -> Unit) = FilledTonalButton(onClick, Modifi
 @Composable
 fun CustomizeSheet(
     settings: Settings,
-    hasWallpaper: Boolean,
+    picture: Bitmap?,
     onChange: (Settings.() -> Settings) -> Unit,
     onPick: () -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) = BottomSheet(onDismiss) {
     SheetTitle(stringResource(R.string.customize_start_page))
+    BackgroundChoice(settings, picture, onChange, onPick, onRemove)
     SwitchItem(
         stringResource(R.string.show_statistics), settings.showStatistics,
         { on -> onChange { copy(showStatistics = on) } }, details = stringResource(R.string.show_statistics_details),
     )
-    SheetItem(stringResource(if (hasWallpaper) R.string.change_wallpaper else R.string.choose_wallpaper), onPick)
-    if (hasWallpaper) SheetItem(stringResource(R.string.remove_wallpaper), onRemove)
+    Text(
+        stringResource(R.string.top_sites), Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
+        style = MaterialTheme.typography.titleSmall,
+    )
+    Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+        TopSites.entries.forEach { kind ->
+            FilterChip(settings.topSites == kind, { onChange { copy(topSites = kind) } }, { Text(stringResource(kind.label)) }, shape = CircleShape)
+        }
+    }
 }
 
-private val TILE_WIDTH = 76.dp
+@get:StringRes
+val TopSites.label: Int
+    get() = when (this) {
+        TopSites.OFF -> R.string.off
+        TopSites.FAVORITES -> R.string.favorites
+        TopSites.FREQUENT -> R.string.frequently_visited
+    }
+
+/** All backgrounds side by side, as they will look. */
+@Composable
+fun BackgroundChoice(
+    settings: Settings,
+    picture: Bitmap?,
+    onChange: (Settings.() -> Settings) -> Unit,
+    onPick: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    fun choose(name: String) = onChange { copy(wallpaper = name) }
+
+    @Composable
+    fun Choice(name: String, @StringRes label: Int, onClick: () -> Unit = { choose(name) }, content: @Composable () -> Unit) {
+        val chosen = settings.wallpaper == name
+        val colors = MaterialTheme.colorScheme
+        Column(
+            Modifier.width(76.dp).selectable(chosen, role = Role.RadioButton, onClick = onClick),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                Modifier.fillMaxWidth().height(116.dp).clip(MaterialTheme.shapes.small)
+                    .border(if (chosen) 2.5.dp else 1.dp, if (chosen) colors.primary else colors.outlineVariant, MaterialTheme.shapes.small),
+                contentAlignment = Alignment.Center,
+            ) { content() }
+            Text(
+                stringResource(label), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+    Column {
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            item(Scenery.RANDOM) {
+                Choice(Scenery.RANDOM, R.string.wallpaper_random) {
+                    Row { Scenery.entries.take(3).forEach { Landscape(it, Modifier.weight(1f).fillMaxHeight()) } }
+                }
+            }
+            items(Scenery.entries, key = { it.id }) { Choice(it.id, it.label) { Landscape(it, Modifier.fillMaxSize()) } }
+            item(Scenery.OWN) {
+                Choice(Scenery.OWN, R.string.wallpaper_own, onClick = { if (picture == null) onPick() else choose(Scenery.OWN) }) {
+                    if (picture != null) {
+                        val image = remember(picture) { picture.asImageBitmap() }
+                        Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    } else {
+                        Icon(painterResource(R.drawable.ic_add), null)
+                    }
+                }
+            }
+            item(Scenery.NONE) {
+                Choice(Scenery.NONE, R.string.wallpaper_none) {
+                    Spacer(Modifier.fillMaxSize().background(Brush.verticalGradient(MaterialTheme.brand.canvas)))
+                }
+            }
+        }
+        Row(Modifier.padding(horizontal = 4.dp)) {
+            TextButton(onPick) { Text(stringResource(if (picture != null) R.string.change_wallpaper else R.string.choose_wallpaper)) }
+            if (picture != null) TextButton(onRemove) { Text(stringResource(R.string.remove_wallpaper)) }
+        }
+    }
+}
+
+private const val COLUMNS = 4
+private const val SITES_PER_PAGE = 8
+private const val FREQUENT_SITES = 24u

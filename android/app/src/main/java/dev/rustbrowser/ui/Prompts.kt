@@ -2,10 +2,12 @@ package dev.rustbrowser.ui
 
 import android.content.ActivityNotFoundException
 import android.net.Uri
+import android.text.format.Formatter
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +22,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -36,8 +41,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
@@ -46,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.rustbrowser.R
 import dev.rustbrowser.device.ExternalApps
+import dev.rustbrowser.device.Folders
 import dev.rustbrowser.device.Uploads
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.engine.Message
@@ -85,6 +93,7 @@ fun Prompts(engine: BrowserEngine) {
             is PromptKind.ContextMenu -> ContextMenu(engine, prompt, kind, answer)
             is PromptKind.SignIn -> SignInPrompt(kind, answer)
             is PromptKind.ExternalLink -> ExternalLinkPrompt(engine, prompt, kind, answer)
+            is PromptKind.SaveFile -> SaveFilePrompt(engine, prompt, kind, answer)
         }
     }
 }
@@ -343,4 +352,56 @@ private fun ExternalLinkPrompt(
             }
         }
     }, confirm = R.string.open)
+}
+
+/** Where a download goes, and under which name. */
+@Composable
+private fun SaveFilePrompt(engine: BrowserEngine, prompt: Prompt, kind: PromptKind.SaveFile, answer: (PromptAnswer) -> Unit) {
+    val context = LocalContext.current
+    val settings by engine.settings.collectOnMainThread()
+    var name by remember { mutableStateOf(kind.fileName) }
+    var picked by remember { mutableStateOf<String?>(null) }
+    val folder = picked ?: settings?.downloadFolder
+    val pick = rememberFolderPicker(engine) { picked = it }
+    AlertDialog(
+        onDismissRequest = { answer(PromptAnswer.Dismiss) },
+        title = { Text(stringResource(R.string.save_file)) },
+        text = {
+            Column {
+                val size = kind.total?.let { Formatter.formatShortFileSize(context, it.toLong()) }
+                val details = listOfNotNull(prompt.host, size).joinToString(", ")
+                if (details.isNotEmpty()) Text(details, Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodyMedium)
+                NameField(name) { name = it }
+                ListItem(
+                    headlineContent = { Text(folder?.let(Folders::nameOf) ?: stringResource(R.string.downloads_folder)) },
+                    overlineContent = { Text(stringResource(R.string.folder)) },
+                    leadingContent = { Icon(painterResource(R.drawable.ic_folder), null) },
+                    modifier = Modifier.clickable(role = Role.Button, onClick = pick),
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton({ answer(PromptAnswer.Save(name.trim(), folder)) }, enabled = name.isNotBlank()) {
+                Text(stringResource(R.string.download))
+            }
+        },
+        dismissButton = { TextButton({ answer(PromptAnswer.Dismiss) }) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+/** Android's own picker, which also gives the app the right to write there. */
+@Composable
+fun rememberFolderPicker(engine: BrowserEngine, onPicked: (String) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null && Folders.keep(context, uri)) onPicked(uri.toString())
+    }
+    return {
+        try {
+            picker.launch(null)
+        } catch (_: ActivityNotFoundException) {
+            engine.show(Message.Resource(R.string.no_file_picker))
+        }
+    }
 }

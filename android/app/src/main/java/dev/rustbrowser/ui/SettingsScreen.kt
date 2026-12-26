@@ -42,7 +42,7 @@ import dev.rustbrowser.device.ExternalApps
 import dev.rustbrowser.engine.BrowserEngine
 import dev.rustbrowser.ffi.ClearOptions
 import dev.rustbrowser.ffi.DohMode
-import dev.rustbrowser.ffi.QuickAction
+import dev.rustbrowser.ffi.ToolbarShortcut
 import dev.rustbrowser.ffi.SearchEngine
 import dev.rustbrowser.ffi.Settings
 import dev.rustbrowser.ffi.SitePermission
@@ -64,7 +64,7 @@ fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onShow: (Screen) -
 
     FullScreen(stringResource(R.string.settings), onBack) {
         val settings = current ?: return@FullScreen
-        Column(Modifier.verticalScroll(rememberScrollState())) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(screenEnd())) {
             Section(R.string.appearance)
             ChoiceItem(
                 R.string.toolbar_position, settings.toolbarPosition,
@@ -77,8 +77,8 @@ fun SettingsScreen(engine: BrowserEngine, onBack: () -> Unit, onShow: (Screen) -
                 stringResource(R.string.hide_toolbar), settings.hideToolbar, { change { copy(hideToolbar = it) } },
                 details = stringResource(R.string.hide_toolbar_details),
             )
-            ChoiceItem(R.string.quick_action, settings.quickAction, QuickAction.entries.map { it to stringResource(it.label) }) {
-                change { copy(quickAction = it) }
+            ChoiceItem(R.string.toolbar_shortcut, settings.toolbarShortcut, ToolbarShortcut.entries.map { it to stringResource(it.label) }) {
+                change { copy(toolbarShortcut = it) }
             }
             ChoiceItem(
                 R.string.theme, settings.theme,
@@ -244,7 +244,7 @@ fun SearchEnginesScreen(engine: BrowserEngine, onBack: () -> Unit) {
     FullScreen(stringResource(R.string.search_engine), onBack, actions = {
         ActionButton(Icons.Default.Add, R.string.add_search_engine, { adding = true })
     }) {
-        LazyColumn {
+        LazyColumn(contentPadding = screenEnd()) {
             items(engines.value, key = { it.name }) { known ->
                 val isDefault = known.name == settings?.searchName
                 ListItem(

@@ -1,9 +1,9 @@
 //! What the browser uses from several threads: settings, storage and the network.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use browser_core::{BrowserConfig, CrashReports, Url, site_of};
@@ -31,6 +31,7 @@ const AVERAGE_BLOCKED_MILLIS: u64 = 50;
 /// The sites that show YouTube's player.
 const YOUTUBE: [&str; 4] =
     ["www.youtube.com", "m.youtube.com", "music.youtube.com", "www.youtube-nocookie.com"];
+const MAX_UPGRADED: usize = 1000;
 /// Name of the counter in the database; must never change.
 const BLOCKED: &str = "blocked";
 
@@ -51,6 +52,9 @@ pub(crate) struct Services {
     pub policy: Arc<PolicyEngine>,
     pub resolver: Resolver,
     pub client: HttpClient,
+    /// Hosts of pages that the browser wanted encrypted although the link was not. They may
+    /// not offer that.
+    upgraded: Mutex<HashSet<String>>,
     pub thumbnails: Thumbnails,
     pub filters: FilterStore,
     pub extensions: Extensions,
@@ -89,6 +93,7 @@ impl Services {
         let policy = PolicyEngine::with_blocker(&config, blocker.clone());
         policy.log().set_detailed(config.developer_tools);
         let filters = FilterStore::new(data_dir.join("filters"));
+        filters.choose(&config.disabled_lists, &config.custom_lists);
         let extensions = Extensions::default();
         extensions.set_force_dark(config.force_dark);
         let blocked = storage.counter(BLOCKED).unwrap_or_else(|error| {
@@ -99,6 +104,7 @@ impl Services {
             policy: Arc::new(policy),
             client: HttpClient::with_resolver(resolver.clone(), tls),
             private: PrivateOverlay::new(storage.clone()),
+            upgraded: Mutex::default(),
             thumbnails: Thumbnails::new(data_dir.join("thumbnails")),
             filters,
             extensions,
@@ -143,6 +149,21 @@ impl Services {
             }
         }
         self.extensions.replace(scripts, styles);
+    }
+
+    pub fn note_upgrade(&self, url: &Url) {
+        if let Some(host) = url.host_str() {
+            let mut upgraded = self.upgraded.lock().unwrap_or_else(PoisonError::into_inner);
+            if upgraded.len() >= MAX_UPGRADED {
+                upgraded.clear();
+            }
+            upgraded.insert(host.to_owned());
+        }
+    }
+
+    pub fn was_upgraded(&self, url: &Url) -> bool {
+        let upgraded = self.upgraded.lock().unwrap_or_else(PoisonError::into_inner);
+        url.host_str().is_some_and(|host| upgraded.contains(host))
     }
 
     pub fn count_blocked(&self) {
@@ -258,6 +279,8 @@ impl Services {
         PageRules {
             uncloak: shields.wants_strict_blocking(),
             scriptless: self.sites_where(|site| site.block_scripts && !site.shield_exempt),
+            all_scriptless: config.block_scripts,
+            scripted: self.sites_where(|site| site.allow_scripts || site.shield_exempt),
             youtube_ads: youtube(true, &|site| site.up && site.blocking != Blocking::Off),
             youtube_shorts: youtube(config.hide_shorts, &|site| site.up),
             youtube_promoted: youtube(config.hide_promoted, &|site| site.up),

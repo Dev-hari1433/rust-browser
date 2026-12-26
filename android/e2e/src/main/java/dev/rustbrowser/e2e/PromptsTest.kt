@@ -250,7 +250,9 @@ class PromptsTest : FeatureTest() {
         open("/hold", "Hold")
         app.holdInPage("Hold this link")
         app.tapInList("Open in private tab")
-        app.see(By.desc("Close private tabs and delete their data"))
         app.seeInPage("Held")
+        app.openTabs()
+        app.see("Private (1)")
+        app.see(By.desc("Close private tabs and delete their data"))
     }
 }

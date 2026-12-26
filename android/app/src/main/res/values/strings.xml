@@ -407,14 +407,13 @@
 
     <!-- Bars, start page and tabs -->
     <string name="quick_search">Start a search</string>
-    <string name="quick_action">Button in the middle</string>
     <string name="hide_toolbar">Hide the bars while scrolling</string>
     <string name="hide_toolbar_details">They come back when you scroll up</string>
     <string name="tab_actions">Tab actions</string>
     <string name="tab_closed">Tab closed</string>
     <string name="reopen_tab">Reopen closed tab</string>
     <string name="reload_page">Reload page</string>
-    <string name="shred_site">Delete this site’s data</string>
+    <string name="shred_site">Shred site data</string>
     <string name="shred_private">Burn this private session</string>
     <string name="customize_start_page">Customize the start page</string>
     <string name="show_statistics">Show what was blocked</string>
@@ -439,4 +438,53 @@
     <string name="hide_shorts">Hide YouTube Shorts</string>
     <string name="hide_promoted">Hide promoted videos on YouTube</string>
     <string name="hide_members_only">Hide members-only videos and Playables on YouTube</string>
+
+    <!-- Bars and menu -->
+    <string name="off">Off</string>
+    <string name="toolbar_shortcut">Button next to the address</string>
+    <string name="voice_search">Search by voice</string>
+    <string name="voice_prompt">Say what to search for</string>
+    <string name="no_voice">This phone has no speech recognition.</string>
+    <string name="scan_code">Scan a QR code</string>
+    <string name="scan_hint">Point the camera at a QR code</string>
+    <string name="no_camera">The camera does not work right now.</string>
+    <string name="copy_clean_link">Copy clean link</string>
+    <string name="clean_link_copied">Link copied without tracking</string>
+    <string name="recent_tabs">Recent tabs</string>
+    <string name="recently_closed">Recently closed</string>
+    <string name="archived_tabs">Put away because they were not used</string>
+    <string name="no_recent_tabs">No closed tabs. Those you close show up here, except private ones.</string>
+    <string name="forget_closed_tabs">Forget closed tabs</string>
+    <string name="shred_site_question">Delete everything that %1$s stored on this phone? This also signs you out.</string>
+    <string name="shred">Shred</string>
+    <string name="customize_menu">Customize menu</string>
+    <string name="move_up">Move %1$s up</string>
+    <string name="move_down">Move %1$s down</string>
+    <string name="reset">Reset</string>
+    <string name="exit">Exit</string>
+
+    <!-- Start page: sites and backgrounds -->
+    <string name="top_sites">Sites on the start page</string>
+    <string name="favorites">Favorites</string>
+    <string name="frequently_visited">Frequently visited</string>
+    <string name="show_favorites">Show favorites instead</string>
+    <string name="show_frequent_sites">Show frequently visited instead</string>
+    <string name="pin_to_favorites">Add to favorites</string>
+    <string name="no_frequent_sites">Sites that you visit often will show up here.</string>
+    <string name="wallpaper_random">Changing</string>
+    <string name="wallpaper_own">Your picture</string>
+    <string name="wallpaper_none">Plain</string>
+    <string name="scenery_ember">Ember</string>
+    <string name="scenery_tide">Tide</string>
+    <string name="scenery_aurora">Aurora</string>
+    <string name="scenery_dusk">Dusk</string>
+    <string name="scenery_mist">Mist</string>
+    <string name="scenery_dawn">Dawn</string>
+
+    <!-- Asking where to save -->
+    <string name="save_file">Download file</string>
+    <string name="download">Download</string>
+    <string name="folder">Folder</string>
+    <string name="downloads_folder">Downloads</string>
+    <string name="site_notifications">Messages from websites</string>
 </resources>

@@ -470,6 +470,11 @@ pub fn file_name(disposition: Option<&str>, url: &Url, mime: Option<&str>) -> St
     shorten(&name)
 }
 
+/// The name that the user typed, as far as it can be used.
+pub fn chosen_name(typed: &str) -> Option<String> {
+    sanitise(typed).map(|name| shorten(&name))
+}
+
 /// The parameters of a `Content-Disposition` header, names in lower case.
 fn parameters(header: &str) -> Vec<(String, String)> {
     let mut parts = vec![String::new()];

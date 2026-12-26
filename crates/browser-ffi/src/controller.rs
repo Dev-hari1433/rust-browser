@@ -4,7 +4,7 @@
 //! arrive through the same queue, so they are handled strictly in order and nothing
 //! needs a lock.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::pin::pin;
@@ -12,14 +12,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender as Reply;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use browser_core::{
-    AppFacts, BUILT_IN_ENGINES, BrowserConfig, BrowserEvent, ConfigError, DownloadId,
-    EngineEvent as PageEvent, EventBus, HOME, HistoryEntry, LaunchGuard, LoadError, MemoryPressure,
-    Navigation, NetworkFacts, PageLoad, PageView, Security, SessionError, SessionManager,
-    SessionSnapshot, Tab, TabId, TabIdAllocator, TabInput, TabState, Theme, Url, classify,
-    error_report, resolve_input, site_of,
+    AppFacts, BrowserConfig, BrowserEvent, ConfigError, DownloadId, EngineEvent as PageEvent,
+    EventBus, GroupId, HOME, HistoryEntry, LaunchGuard, LoadError, MemoryPressure, Navigation,
+    NetworkFacts, PageLoad, PageView, Security, SessionError, SessionManager, SessionSnapshot, Tab,
+    TabId, TabIdAllocator, TabInput, TabState, Theme, Url, classify, error_report, resolve_input,
+    site_of,
 };
 use browser_engine::{EngineCommand, EngineEvent, EngineHandle, EngineSettings, PageOptions};
 use browser_reader::ReaderTheme;
@@ -34,8 +34,8 @@ use crate::notify::{Notice, notify};
 use crate::prompts::{Prompts, Resolution};
 use crate::services::Services;
 use crate::types::{
-    BrowserListener, BrowserState, ClearOptions, DownloadInfo, FindState, InternalPage,
-    PromptAnswer, ShieldChoices, TabHistoryEntry, TabInfo, TabSummary,
+    BrowserListener, BrowserState, ClearOptions, ClosedTab, DownloadInfo, FindState, InternalPage,
+    PromptAnswer, ShieldChoices, TabGroup, TabHistoryEntry, TabInfo, TabSummary,
 };
 
 /// How long to collect changes before writing the session to disk.
@@ -43,6 +43,10 @@ const SAVE_DELAY: Duration = Duration::from_secs(2);
 const THUMBNAIL_WIDTH: u32 = 360;
 /// How often to look at pages that are loading, so that no wait goes unnoticed.
 const TICK: Duration = Duration::from_millis(500);
+/// How long the user can still go back to a site before it is forgotten.
+const FORGET_DELAY: Duration = Duration::from_secs(30);
+const MAX_ASKED_DOWNLOADS: usize = 5;
+const NO_OTHER_APPS: &str = "This link belongs to another app. The settings keep it from opening.";
 /// What the user hears after a panic.
 const CONTAINED: &str = "Something inside the browser went wrong. You can go on using it.";
 /// Typed by the user, these show what happens when something goes wrong inside.
@@ -83,7 +87,32 @@ pub(crate) enum Input {
     Close(TabId),
     CloseActiveTab,
     ClosePrivateTabs,
+    CloseNormalTabs,
     UndoClose,
+    ClosedTabs(Reply<Vec<ClosedTab>>),
+    /// Opens a closed or archived tab again.
+    Reopen(TabId),
+    ForgetClosedTabs,
+    CreateGroup {
+        tabs: Vec<TabId>,
+        name: String,
+        color: Option<u8>,
+    },
+    AddToGroup {
+        tab: TabId,
+        group: GroupId,
+    },
+    LeaveGroup(TabId),
+    ChangeGroup {
+        group: GroupId,
+        name: String,
+        color: u8,
+    },
+    NewTabInGroup(GroupId),
+    CloseGroup(GroupId),
+    DissolveGroup(GroupId),
+    /// The user leaves for good. The answer comes when everything is saved.
+    Exit(Reply<()>),
     UpdateThumbnail,
     ThumbnailReady(TabId, Vec<u8>),
     SetVisible(bool),
@@ -101,10 +130,14 @@ pub(crate) enum Input {
     SetDesktopMode(bool),
     SetShield(bool),
     SetShields(ShieldChoices),
+    /// The site in the active tab follows the general settings again.
+    ResetShields,
     /// Whom the page in the active tab wanted to reach, and how often.
     BlockedHosts(Reply<Vec<(String, u32)>>),
     /// Deletes what the site in the active tab stored.
     ClearSite,
+    /// Deletes what these hosts stored, unless a tab shows their site again.
+    ForgetSite(String),
     SiteCleared {
         host: String,
         done: bool,
@@ -142,6 +175,7 @@ pub(crate) enum Input {
     PauseDownload(DownloadId),
     ResumeDownload(DownloadId),
     RemoveDownload(DownloadId),
+    RenameDownload(DownloadId, String),
     DownloadSaved(DownloadId, String),
     /// With the number of the attempt that it is from.
     Download(DownloadId, u64, Report),
@@ -205,7 +239,7 @@ impl Controller {
             data_dir.join("downloads"),
         );
         let (state, state_receiver) = watch::channel(BrowserState::default());
-        let infos = downloads.all().iter().map(DownloadInfo::from).collect();
+        let infos = downloads.infos();
         let (download_list, list_receiver) = watch::channel(infos);
         let (notices, notice_receiver) = tokio::sync::mpsc::unbounded_channel();
         runtime.spawn(notify(
@@ -230,6 +264,10 @@ impl Controller {
             inputs: inputs_sender,
             downloads,
             prompts: Prompts::default(),
+            asked_downloads: HashMap::new(),
+            visited_sites: HashMap::new(),
+            hidden_since: None,
+            fresh_tab: None,
             state,
             download_list,
             notices,
@@ -287,6 +325,16 @@ struct Running {
     inputs: WeakUnboundedSender<Input>,
     downloads: Downloads,
     prompts: Prompts,
+    /// Downloads that wait for a name and a folder, by the number of the question.
+    asked_downloads: HashMap<u64, Request>,
+    /// Every host that normal tabs showed, by the site it belongs to. Only kept while the
+    /// user wants closed sites to be forgotten.
+    visited_sites: HashMap<String, HashSet<String>>,
+    /// When the user left the app. Not an `Instant`, which stands still while the phone
+    /// sleeps.
+    hidden_since: Option<SystemTime>,
+    /// The start page that opened because the user was away for long.
+    fresh_tab: Option<TabId>,
     state: watch::Sender<BrowserState>,
     download_list: watch::Sender<Vec<DownloadInfo>>,
     notices: UnboundedSender<Notice>,
@@ -309,7 +357,14 @@ struct Running {
 impl Running {
     async fn run(mut self, mut inputs: UnboundedReceiver<Input>) {
         self.configure_engine();
+        self.session.set_inherit_groups(self.config.links_stay_in_group);
         self.restore();
+        self.archive_old_tabs();
+        if self.config.forget_sites && self.session.tabs().is_empty() {
+            // Whatever is left belongs to sites that are closed.
+            let reply = Box::new(|_| {});
+            self.send(EngineCommand::ClearBrowsingData { sites: true, cache: false, reply });
+        }
         if self.launch.is_crash_loop()
             && let Some(tab) = self.session.active_id()
         {
@@ -381,6 +436,10 @@ impl Running {
             block_fingerprinting: config.block_fingerprinting,
             exact_sites: self.services.exact_sites(),
             background_playback: config.background_playback,
+            cookies: config.block_cookies,
+            block_popups: config.block_popups,
+            force_zoom: config.force_zoom,
+            protected_media: config.protected_media,
             pages: self.services.page_rules(config),
         };
         if self.configured.as_ref() != Some(&settings) {
@@ -407,7 +466,8 @@ impl Running {
     async fn handle(&mut self, input: Input) {
         match input {
             Input::Open(text) => {
-                if let Some(url) = self.resolve(&text) {
+                let private = self.session.active().is_some_and(Tab::is_private);
+                if let Some(url) = self.resolve(&text, private) {
                     self.navigate(url);
                 }
             }
@@ -454,6 +514,66 @@ impl Running {
                 }
             }
             Input::ClosePrivateTabs => self.close_all(Tab::is_private),
+            Input::CloseNormalTabs => self.close_all(|tab| !tab.is_private()),
+            Input::ClosedTabs(reply) => {
+                let info = |tab: &Tab, archived| {
+                    let url = tab.url()?.to_string();
+                    let title = tab.title().map(str::to_owned);
+                    Some(ClosedTab { id: tab.id().0, title, url, archived })
+                };
+                let closed = self.session.closed_tabs().filter_map(|tab| info(tab, false));
+                let archived = self.session.archived_tabs().filter_map(|tab| info(tab, true));
+                let _ = reply.send(closed.chain(archived).collect());
+            }
+            Input::Reopen(tab) => {
+                self.leave_active_tab();
+                if self.session.reopen(tab).is_some() {
+                    self.show_active_tab();
+                    self.save_soon();
+                }
+            }
+            Input::ForgetClosedTabs => {
+                self.session.forget_closed_tabs();
+                self.save_soon();
+            }
+            Input::CreateGroup { tabs, name, color } => {
+                let created = self.session.create_group(&tabs, &name, color).map(|_| ());
+                self.after_grouping(created);
+            }
+            Input::AddToGroup { tab, group } => {
+                let added = self.session.add_to_group(tab, group);
+                self.after_grouping(added);
+            }
+            Input::LeaveGroup(tab) => {
+                let left = self.session.remove_from_group(tab);
+                self.after_grouping(left);
+            }
+            Input::ChangeGroup { group, name, color } => {
+                let changed = self.session.change_group(group, &name, color);
+                self.after_grouping(changed);
+            }
+            Input::NewTabInGroup(group) => {
+                let Some(private) = self.session.tabs_in(group).next().map(Tab::is_private) else {
+                    return;
+                };
+                self.leave_active_tab();
+                let tab = self.open_tab(private, true);
+                let added = self.session.add_to_group(tab, group);
+                self.after_grouping(added);
+                self.show_active_tab();
+            }
+            Input::CloseGroup(group) => self.close_all(|tab| tab.group() == Some(group)),
+            Input::DissolveGroup(group) => {
+                let tabs: Vec<_> = self.session.tabs_in(group).map(Tab::id).collect();
+                for tab in tabs {
+                    let left = self.session.remove_from_group(tab);
+                    self.after_grouping(left);
+                }
+            }
+            Input::Exit(reply) => {
+                self.exit().await;
+                let _ = reply.send(());
+            }
             Input::UndoClose => {
                 self.leave_active_tab();
                 if self.session.undo_close().is_some() {
@@ -472,6 +592,8 @@ impl Running {
                 self.send(EngineCommand::SetVisible(visible));
                 self.visible = visible;
                 if visible {
+                    self.archive_old_tabs();
+                    self.start_afresh();
                     self.launch.enter();
                     // Android may have ended the page meanwhile.
                     if self.session.active().is_some_and(Tab::is_hibernated) {
@@ -479,6 +601,9 @@ impl Running {
                     }
                 } else {
                     self.launch.leave();
+                    self.hidden_since = Some(SystemTime::now());
+                    // There may be no other chance for the sites that were just closed.
+                    self.forget_closed_sites();
                     // Android may kill a background app without further notice.
                     self.save();
                 }
@@ -493,7 +618,7 @@ impl Running {
             }
             Input::Deleted(message) => self.message(message),
             Input::PageLookChanged => self.reload_if_shown(),
-            Input::ConfigChanged => self.config_changed(),
+            Input::ConfigChanged => self.config_changed().await,
             Input::LibraryChanged => self.page.of = None,
             Input::SetZoom(percent) => {
                 let Some((tab, _)) = self.change_site(|site| site.zoom_percent = Some(percent))
@@ -515,11 +640,19 @@ impl Running {
             Input::SetShields(choices) => {
                 self.change_shields(|site, config| choices.apply_to(site, config));
             }
+            Input::ResetShields => self.change_shields(|site, _| {
+                *site = browser_storage::SiteSettings {
+                    desktop_mode: site.desktop_mode,
+                    zoom_percent: site.zoom_percent,
+                    ..Default::default()
+                };
+            }),
             Input::BlockedHosts(reply) => {
                 let hosts = self.session.active().map(Tab::blocked_hosts);
                 let _ = reply.send(hosts.unwrap_or_default());
             }
             Input::ClearSite => self.clear_site(),
+            Input::ForgetSite(site) => self.forget_site(&site),
             Input::SiteCleared { host, done: true } => {
                 self.message(format!("What {host} stored on this phone is gone."));
                 self.reload();
@@ -571,6 +704,9 @@ impl Running {
                 self.send(EngineCommand::Find(text));
             }
             Input::FindNext { forward } => self.send(EngineCommand::FindNext { forward }),
+            Input::AnswerPrompt(id, answer) if self.asked_downloads.contains_key(&id) => {
+                self.answer_where_to_save(id, answer).await;
+            }
             Input::AnswerPrompt(id, answer) => {
                 if let Some(answer) = self.prompts.answer(id, answer, &self.services) {
                     self.send(EngineCommand::AnswerPrompt { id, answer });
@@ -581,8 +717,7 @@ impl Running {
                     let tab = self.session.active();
                     let page = tab.and_then(Tab::url).cloned();
                     let private = tab.is_some_and(Tab::is_private);
-                    let request =
-                        Request { url, file_name: None, mime: None, page, private, body: None };
+                    let request = Request { page, private, ..Request::new(url) };
                     self.download(request).await;
                 }
                 Err(_) => self.message("This link has no valid address."),
@@ -590,6 +725,7 @@ impl Running {
             Input::PauseDownload(id) => self.downloads.pause(id).await,
             Input::ResumeDownload(id) => self.downloads.resume(id).await,
             Input::RemoveDownload(id) => self.downloads.remove(id).await,
+            Input::RenameDownload(id, name) => self.downloads.rename(id, &name),
             Input::DownloadSaved(id, uri) => {
                 self.downloads.saved(id, uri).await;
                 if !self.session.tabs().iter().any(Tab::is_private) {
@@ -666,7 +802,7 @@ impl Running {
             }
             EngineEvent::Prompt { tab, id, prompt } => {
                 let Some(tab) = find_tab(&self.session, tab) else { return };
-                match self.prompts.ask(tab, id, prompt, &self.services) {
+                match self.prompts.ask(tab, id, prompt, &self.services, &self.config) {
                     Resolution::Ask(prompt) => self.notice(Notice::Prompt(prompt)),
                     Resolution::Known(answer) => {
                         self.send(EngineCommand::AnswerPrompt { id, answer });
@@ -682,6 +818,12 @@ impl Running {
                 Navigation::Refused => self.message("This link cannot be opened."),
                 Navigation::External(link) => {
                     let Some(tab) = find_tab(&self.session, tab) else { return };
+                    if !self.config.open_external_apps {
+                        return match link.fallback {
+                            Some(page) => self.load(tab.id(), page),
+                            None => self.message(NO_OTHER_APPS),
+                        };
+                    }
                     if let Some(prompt) = self.prompts.offer(tab, &link) {
                         self.notice(Notice::Prompt(prompt));
                     }
@@ -698,7 +840,8 @@ impl Running {
                 let file_name = Some(file_name);
                 let body = body.map(|id| Body { id, total, tag });
                 self.page_event(id, PageEvent::Download);
-                self.download(Request { url, file_name, mime, page, private, body }).await;
+                let request = Request { file_name, mime, page, private, body, ..Request::new(url) };
+                self.download(request).await;
             }
             EngineEvent::Received { body, bytes } => self.downloads.received(body, bytes),
             EngineEvent::FindResult { tab, current, total } => {
@@ -715,6 +858,7 @@ impl Running {
     /// Does what follows from the changes that an input made.
     async fn react(&mut self) {
         let (mut downloads_changed, mut private_ended) = (false, false);
+        let mut sites_changed = false;
         loop {
             match self.changes.try_recv() {
                 Ok(BrowserEvent::ActiveTabChanged(_)) => {
@@ -727,6 +871,10 @@ impl Running {
                     if self.session.active_id() == Some(tab) {
                         self.find = None;
                     }
+                    sites_changed = true;
+                }
+                Ok(BrowserEvent::TabClosed(_) | BrowserEvent::TabOpened(_)) => {
+                    sites_changed = true;
                 }
                 Ok(BrowserEvent::PrivateSessionEnded) => private_ended = true,
                 Ok(BrowserEvent::DownloadChanged(_) | BrowserEvent::DownloadRemoved(_)) => {
@@ -743,13 +891,16 @@ impl Running {
         if private_ended && !self.session.tabs().iter().any(Tab::is_private) {
             self.send(EngineCommand::ClearPrivateData);
             self.services.end_private_session();
+            self.drop_questions_about_private_downloads();
             self.services.thumbnails.keep_only(self.session.tabs());
             self.downloads.end_private_session().await;
             downloads_changed = true;
         }
         if downloads_changed {
-            let infos = self.downloads.all().iter().map(DownloadInfo::from).collect();
-            self.download_list.send_replace(infos);
+            self.download_list.send_replace(self.downloads.infos());
+        }
+        if sites_changed && self.config.forget_sites {
+            self.follow_sites();
         }
         let max_live = usize::try_from(self.config.max_live_tabs).unwrap_or(usize::MAX);
         let tabs = self.session.to_hibernate(max_live);
@@ -811,6 +962,12 @@ impl Running {
             }
             PageEvent::Failed { error: LoadError::BadCertificate, .. } => {
                 let _ = self.session.set_security(tab, Security::CertificateError);
+            }
+            // A wrong certificate can also mean that somebody is in between.
+            PageEvent::Failed { error, .. }
+                if error.may_be_encryption() && !self.config.https_strict =>
+            {
+                self.fall_back_to_http(tab);
             }
             _ => {}
         }
@@ -890,6 +1047,23 @@ impl Running {
         self.load(id, url);
     }
 
+    /// The page was only encrypted because the browser wanted that, and its site has nothing
+    /// to offer there.
+    fn fall_back_to_http(&mut self, tab: TabId) {
+        let Some(mut url) = self.tab(tab).and_then(Tab::url).cloned() else { return };
+        if url.scheme() != "https"
+            || !self.online.connected
+            || !self.services.was_upgraded(&url)
+            || url.set_scheme("http").is_err()
+        {
+            return;
+        }
+        if let Some(host) = url.host_str() {
+            self.services.policy.allow_insecure(host);
+        }
+        self.load(tab, url);
+    }
+
     fn error_report(&self, app: &AppFacts) -> String {
         let empty = PageLoad::default();
         let tab = self.session.active().filter(|tab| !tab.shows_home());
@@ -903,7 +1077,7 @@ impl Running {
     }
 
     /// The address for what the user typed, unless something else happens with it.
-    fn resolve(&mut self, text: &str) -> Option<Url> {
+    fn resolve(&mut self, text: &str, private: bool) -> Option<Url> {
         match text.trim() {
             #[expect(clippy::panic, reason = "this is what the test is about")]
             PANIC_TEST => panic!("the user asked for a panic"),
@@ -923,7 +1097,7 @@ impl Running {
             self.go_home();
             return None;
         }
-        let url = match resolve_input(text, &self.config.search_engine) {
+        let url = match resolve_input(text, self.config.search_engine_for(private)) {
             Ok(url) => url,
             Err(error) => {
                 self.message(error.to_string());
@@ -931,7 +1105,20 @@ impl Running {
             }
         };
         match classify(&url) {
-            Navigation::Web => Some(url),
+            Navigation::Web => {
+                // Nobody said that this one offers encryption.
+                let typed = text.trim().to_ascii_lowercase();
+                if url.scheme() == "https"
+                    && url.host_str().is_some_and(|host| typed.starts_with(host))
+                {
+                    self.services.note_upgrade(&url);
+                }
+                Some(url)
+            }
+            Navigation::External(_) if !self.config.open_external_apps => {
+                self.message(NO_OTHER_APPS);
+                None
+            }
             Navigation::External(link) => {
                 let prompt = self.session.active().and_then(|tab| self.prompts.offer(tab, &link));
                 if let Some(prompt) = prompt {
@@ -947,7 +1134,14 @@ impl Running {
     }
 
     fn open_in_tab(&mut self, text: &str, private: bool, background: bool) {
-        let Some(url) = self.resolve(text) else { return };
+        let Some(url) = self.resolve(text, private) else { return };
+        let fresh = self.fresh_tab.take().filter(|_| !private && !background);
+        if fresh.is_some_and(|tab| {
+            self.session.active().is_some_and(|it| it.id() == tab && it.url().is_none())
+        }) {
+            // The user came back for this and not for the start page.
+            return self.navigate(url);
+        }
         if background {
             let tab = self.open_tab(private, false);
             self.load(tab, url);
@@ -959,7 +1153,8 @@ impl Running {
     }
 
     fn open_link(&mut self, url: &str, background: bool) {
-        let Some(url) = self.resolve(url) else { return };
+        let private = self.session.active().is_some_and(Tab::is_private);
+        let Some(url) = self.resolve(url, private) else { return };
         let Some(opener) = self.session.active_id() else { return self.navigate(url) };
         if !background {
             self.leave_active_tab();
@@ -973,9 +1168,7 @@ impl Running {
     }
 
     fn search_with(&mut self, name: &str, text: &str) {
-        let built_in = BUILT_IN_ENGINES.iter().map(|engine| engine.engine());
-        let custom = self.config.custom_search_engines.iter().cloned();
-        let engine = built_in.chain(custom).find(|engine| engine.name == name);
+        let engine = self.config.known_search_engine(name);
         match engine.map(|engine| engine.search_url(text.trim())) {
             Some(Ok(url)) => self.navigate(url),
             _ => self.message("This search engine is not available."),
@@ -1153,7 +1346,7 @@ impl Running {
             .and_then(|tab| Some((site_of(tab.url()?)?, tab.is_private())))
             .map(|(site, private)| self.services.site_settings(&site, private))
             .unwrap_or_default();
-        (settings.zoom_percent.unwrap_or(100), settings.desktop_mode)
+        (settings.zoom_percent.unwrap_or(self.config.default_zoom), settings.desktop_mode)
     }
 
     /// Applies the choices for a site that a page led to.
@@ -1260,10 +1453,11 @@ impl Running {
         self.save_soon();
     }
 
-    fn close_all(&mut self, which: fn(&Tab) -> bool) {
+    fn close_all(&mut self, which: impl Fn(&Tab) -> bool) {
         let tabs = self.session.tabs().iter().filter(|tab| which(tab));
-        for tab in tabs.map(Tab::id).collect::<Vec<_>>() {
-            let _ = self.session.close(tab);
+        let tabs: Vec<_> = tabs.map(Tab::id).collect();
+        self.session.close_all(&tabs);
+        for tab in tabs {
             self.drop_page(tab);
         }
         self.show_active_tab();
@@ -1463,7 +1657,157 @@ impl Running {
         }
     }
 
+    fn after_grouping(&mut self, result: Result<(), SessionError>) {
+        match result {
+            Ok(()) => self.save_soon(),
+            // Normal when the tab was closed meanwhile.
+            Err(error) => tracing::debug!(%error, "could not change a group"),
+        }
+    }
+
+    fn archive_old_tabs(&mut self) {
+        let days = u64::from(self.config.archive_days);
+        if days == 0 {
+            return;
+        }
+        let age = Duration::from_secs(days * 24 * 60 * 60);
+        let limit = SystemTime::now().checked_sub(age).map(|time| time.duration_since(UNIX_EPOCH));
+        let Some(Ok(limit)) = limit else { return };
+        let limit = i64::try_from(limit.as_millis()).unwrap_or(i64::MAX);
+        for tab in self.session.archive_before(limit) {
+            self.drop_page(tab);
+            self.save_soon();
+        }
+    }
+
+    /// Shows the start page if the user was away for long.
+    fn start_afresh(&mut self) {
+        let away = self.hidden_since.take().and_then(|since| since.elapsed().ok());
+        let limit = Duration::from_secs(u64::from(self.config.fresh_start_minutes) * 60);
+        let is_page = self.session.active().is_some_and(|tab| !tab.shows_home());
+        if limit.is_zero() || away.is_none_or(|away| away < limit) || !is_page {
+            return;
+        }
+        let blank = |tab: &&Tab| tab.url().is_none() && !tab.is_live() && !tab.is_private();
+        let blank = self.session.tabs().iter().find(blank).map(Tab::id);
+        let tab = match blank {
+            Some(tab) => tab,
+            None => self.session.open(true),
+        };
+        let _ = self.session.activate(tab);
+        self.fresh_tab = Some(tab);
+        self.activate_in_engine();
+    }
+
+    /// Notes which sites are open, and forgets those that no longer are after a while, in
+    /// which the user can go back.
+    fn follow_sites(&mut self) {
+        let open = self.open_sites();
+        let closed: Vec<_> =
+            self.visited_sites.keys().filter(|site| !open.contains_key(*site)).cloned().collect();
+        for (site, hosts) in open {
+            self.visited_sites.entry(site).or_default().extend(hosts);
+        }
+        for site in closed {
+            let inputs = self.inputs.clone();
+            self.network.spawn(async move {
+                tokio::time::sleep(FORGET_DELAY).await;
+                if let Some(inputs) = inputs.upgrade() {
+                    let _ = inputs.send(Input::ForgetSite(site));
+                }
+            });
+        }
+    }
+
+    /// The hosts that normal tabs show, by site.
+    fn open_sites(&self) -> HashMap<String, HashSet<String>> {
+        let mut open: HashMap<String, HashSet<String>> = HashMap::new();
+        for tab in self.session.tabs().iter().filter(|tab| !tab.is_private()) {
+            let url = tab.url().filter(|url| matches!(url.scheme(), "http" | "https"));
+            if let Some(host) = url.and_then(Url::host_str) {
+                let site = browser_net::registrable_domain(host).to_owned();
+                open.entry(site).or_default().insert(host.to_owned());
+            }
+        }
+        open
+    }
+
+    fn forget_site(&mut self, site: &str) {
+        if !self.config.forget_sites || self.open_sites().contains_key(site) {
+            return;
+        }
+        for host in self.visited_sites.remove(site).unwrap_or_default() {
+            self.send(EngineCommand::ClearSite { host, reply: Box::new(|_| {}) });
+        }
+    }
+
+    fn forget_closed_sites(&mut self) {
+        for site in self.visited_sites.keys().cloned().collect::<Vec<_>>() {
+            self.forget_site(&site);
+        }
+    }
+
+    async fn exit(&mut self) {
+        let closes_all = self.config.close_tabs_on_exit;
+        let tabs = self.session.tabs().iter().filter(|tab| closes_all || tab.is_private());
+        let tabs: Vec<_> = tabs.map(Tab::id).collect();
+        self.session.close_all(&tabs);
+        for tab in tabs {
+            self.drop_page(tab);
+        }
+        if closes_all {
+            self.session.forget_closed_tabs();
+        }
+        self.react().await;
+        self.forget_closed_sites();
+        self.send(EngineCommand::ActivateTab(None));
+        self.launch.leave();
+        self.save();
+    }
+
     async fn download(&mut self, request: Request) {
+        if self.config.ask_where_to_save {
+            return self.ask_where_to_save(request).await;
+        }
+        self.start_download(request).await;
+    }
+
+    async fn ask_where_to_save(&mut self, request: Request) {
+        if self.asked_downloads.len() >= MAX_ASKED_DOWNLOADS {
+            self.downloads.refuse(request);
+            return self.message("Too many downloads are waiting for an answer.");
+        }
+        let name = request.suggested_name();
+        let total = request.body.as_ref().and_then(|body| body.total);
+        let host = request.url.host_str().map(str::to_owned);
+        let prompt = self.prompts.ask_where_to_save(host, request.private, name, total);
+        self.asked_downloads.insert(prompt.id, request);
+        self.notice(Notice::Prompt(prompt));
+    }
+
+    async fn answer_where_to_save(&mut self, id: u64, answer: PromptAnswer) {
+        let Some(mut request) = self.asked_downloads.remove(&id) else { return };
+        let PromptAnswer::Save { file_name, folder } = answer else {
+            return self.downloads.refuse(request);
+        };
+        let name = browser_net::download::chosen_name(&file_name);
+        request.file_name = name.or_else(|| Some(request.suggested_name()));
+        request.named = true;
+        request.folder = folder;
+        self.start_download(request).await;
+    }
+
+    fn drop_questions_about_private_downloads(&mut self) {
+        let private = self.asked_downloads.iter().filter(|(_, request)| request.private);
+        for id in private.map(|(id, _)| *id).collect::<Vec<_>>() {
+            if let Some(request) = self.asked_downloads.remove(&id) {
+                self.downloads.refuse(request);
+            }
+            self.notice(Notice::PromptDismissed(id));
+        }
+    }
+
+    async fn start_download(&mut self, request: Request) {
         match self.downloads.add(request).await {
             Ok(file_name) => self.message(format!("Downloading {file_name}")),
             Err(reason) => self.message(reason),
@@ -1566,12 +1910,31 @@ impl Running {
         self.save();
     }
 
-    fn config_changed(&mut self) {
+    async fn config_changed(&mut self) {
         let before = std::mem::replace(&mut self.config, self.services.config());
         self.configure_engine();
-        if before.force_dark != self.config.force_dark {
+        if before.force_dark != self.config.force_dark
+            || before.block_scripts != self.config.block_scripts
+            || before.block_cookies != self.config.block_cookies
+        {
             self.reload_if_shown();
         }
+        if before.default_zoom != self.config.default_zoom {
+            let live = self.session.tabs().iter().filter(|tab| tab.is_live());
+            for tab in live.map(Tab::id).collect::<Vec<_>>() {
+                self.follow_site(tab);
+            }
+        }
+        if self.config.forget_sites {
+            self.follow_sites();
+        } else {
+            self.visited_sites.clear();
+        }
+        self.session.set_inherit_groups(self.config.links_stay_in_group);
+        if before.archive_days != self.config.archive_days {
+            self.archive_old_tabs();
+        }
+        self.downloads.set_parallel(self.config.parallel_downloads).await;
         match self.config.homepage_url() {
             Ok(homepage) => self.homepage = homepage,
             Err(error) => tracing::error!(%error, "keeping the old homepage"),
@@ -1583,7 +1946,7 @@ impl Running {
         {
             tracing::error!(%error, "could not delete the saved session");
         }
-        self.notice(Notice::Settings((&self.config).into()));
+        self.notice(Notice::Settings(Box::new((&self.config).into())));
     }
 
     fn apply(&mut self, tab: TabId, input: TabInput) {
@@ -1621,6 +1984,7 @@ impl Running {
         let state = BrowserState {
             active_tab: self.session.active().map(|tab| self.info(tab)),
             tabs: self.session.tabs().iter().map(TabSummary::from).collect(),
+            groups: self.session.groups().map(TabGroup::from).collect(),
             can_undo_close: self.session.can_undo_close(),
             blocked_requests: self.services.policy.stats().blocked,
             blocked_total,

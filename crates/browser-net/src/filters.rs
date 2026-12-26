@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adblock::Engine;
@@ -40,7 +40,7 @@ macro_rules! bundled {
 
 const UBLOCK: &str = "https://ublockorigin.github.io/uAssetsCDN/filters/";
 
-const SOURCES: [Source; 9] = [
+const SOURCES: [Source; 10] = [
     Source {
         bundled: bundled!("easylist"),
         ..Source::new("easylist", "https://easylist.to/easylist/easylist.txt")
@@ -65,6 +65,7 @@ const SOURCES: [Source; 9] = [
             "https://filters.adtidy.org/extension/ublock/filters/11.txt",
         )
     },
+    Source::ublock("ubo-annoyances", "annoyances-others.txt"),
     Source {
         annoyances: true,
         ..Source::new("cookie-notices", "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt")
@@ -81,6 +82,8 @@ const MAX_LIST: usize = 20 * 1024 * 1024;
 const MAX_ENGINE: usize = 100 * 1024 * 1024;
 const MAX_STATES: usize = 64 * 1024;
 const MAX_VALIDATOR: usize = 1024;
+/// A list that the user chose can be as short as they like.
+const MIN_CUSTOM_RULES: usize = 1;
 /// The real lists have tens of thousands; anything below this is not one of them.
 const MIN_RULES: usize = 1000;
 const HEADER_LINES: usize = 30;
@@ -121,13 +124,35 @@ struct Source {
     /// Only used if the user also wants cookie notices gone.
     annoyances: bool,
     min_rules: usize,
+    /// Added by the user.
+    custom: bool,
     /// Compressed with gzip.
     bundled: Option<&'static [u8]>,
 }
 
 impl Source {
     const fn new(name: &'static str, url: &'static str) -> Self {
-        Self { name, url, is_ublock: false, annoyances: false, min_rules: MIN_RULES, bundled: None }
+        Self {
+            name,
+            url,
+            is_ublock: false,
+            annoyances: false,
+            min_rules: MIN_RULES,
+            custom: false,
+            bundled: None,
+        }
+    }
+
+    /// The text of the address stays in memory for good, so there may only be one of these
+    /// for each list.
+    fn custom(url: &str) -> Self {
+        let digest = digest(url.as_bytes());
+        let name = format!("custom-{}", digest.get(..16).unwrap_or(&digest));
+        Self {
+            min_rules: MIN_CUSTOM_RULES,
+            custom: true,
+            ..Self::new(String::leak(name), String::leak(url.to_owned()))
+        }
     }
 
     const fn ublock(name: &'static str, file: &'static str) -> Self {
@@ -149,6 +174,9 @@ impl Source {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ListInfo {
     pub name: &'static str,
+    /// Where it comes from, if the user added it.
+    pub custom_url: Option<String>,
+    pub enabled: bool,
     /// As the authors of the list write it, if they do.
     pub version: Option<String>,
     /// When the server last confirmed the list, in seconds since 1970. `None` if it
@@ -181,10 +209,18 @@ impl ListState {
 
 type States = BTreeMap<String, ListState>;
 
+/// Which lists the user wants.
+#[derive(Debug, Default)]
+struct Choices {
+    disabled: Vec<String>,
+    custom: Vec<Source>,
+}
+
 #[derive(Debug)]
 pub struct FilterStore {
     directory: PathBuf,
     sources: Vec<Source>,
+    choices: RwLock<Choices>,
     annoyances: AtomicBool,
     /// Only one update and one load at a time, as each writes files.
     updating: tokio::sync::Mutex<()>,
@@ -196,6 +232,7 @@ impl FilterStore {
         Self {
             directory: directory.into(),
             sources: SOURCES.to_vec(),
+            choices: RwLock::default(),
             annoyances: AtomicBool::new(false),
             updating: tokio::sync::Mutex::default(),
             loading: Mutex::default(),
@@ -208,17 +245,45 @@ impl FilterStore {
         self.annoyances.store(wanted, Ordering::Relaxed);
     }
 
-    fn active(&self) -> Vec<&Source> {
-        let annoyances = self.annoyances.load(Ordering::Relaxed);
-        self.sources.iter().filter(|source| annoyances || !source.annoyances).collect()
+    /// Which lists not to use, by their names, and the addresses of more. The caller should
+    /// then [`load`](Self::load) and install the rules again. Returns whether that is
+    /// necessary.
+    pub fn choose(&self, disabled: &[String], custom: &[String]) -> bool {
+        let mut choices = self.choices.write().unwrap_or_else(PoisonError::into_inner);
+        let same = choices.custom.iter().map(|source| source.url).eq(custom.iter());
+        if same && choices.disabled == disabled {
+            return false;
+        }
+        let find = |url: &String| choices.custom.iter().find(|known| known.url == url).copied();
+        let custom = custom.iter().map(|url| find(url).unwrap_or_else(|| Source::custom(url)));
+        let custom = custom.collect();
+        *choices = Choices { disabled: disabled.to_vec(), custom };
+        true
     }
 
-    /// The lists in use, whether or not they were downloaded yet.
+    /// All lists, and whether each is in use.
+    fn sources(&self) -> Vec<(Source, bool)> {
+        let choices = self.choices.read().unwrap_or_else(PoisonError::into_inner);
+        let annoyances = self.annoyances.load(Ordering::Relaxed);
+        let is_wanted = |source: &Source| {
+            (annoyances || !source.annoyances)
+                && !choices.disabled.iter().any(|name| name == source.name)
+        };
+        let all = self.sources.iter().chain(&choices.custom);
+        all.map(|source| (*source, is_wanted(source))).collect()
+    }
+
+    fn active(&self) -> Vec<Source> {
+        self.sources().into_iter().filter(|(_, wanted)| *wanted).map(|(it, _)| it).collect()
+    }
+
+    /// All lists, whether or not they are in use and were downloaded yet.
     pub fn info(&self) -> Vec<ListInfo> {
         let states = self.read_states();
-        self.active()
+        self.sources()
             .into_iter()
-            .map(|source| {
+            .map(|(source, enabled)| {
+                let source = &source;
                 let state = states.get(source.name).filter(|_| self.list_path(source).is_file());
                 let describe = |text: &str| (list_version(text), rules(text).count() as u64);
                 // Older versions did not note these.
@@ -230,7 +295,8 @@ impl FilterStore {
                 let bundled = || source.bundled_text().map(|text| describe(&text));
                 let (version, rules) = counted.or(known).or_else(bundled).unwrap_or_default();
                 let updated_at = state.map(|state| state.checked_at);
-                ListInfo { name: source.name, version, updated_at, rules }
+                let custom_url = source.custom.then(|| source.url.to_owned());
+                ListInfo { name: source.name, custom_url, enabled, version, updated_at, rules }
             })
             .collect()
     }
@@ -252,7 +318,8 @@ impl FilterStore {
     fn load_rules(&self, annoyances: bool, built_in: &str, cache: &str) -> Engine {
         let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
         let states = self.read_states();
-        let sources = || self.sources.iter().filter(|source| source.annoyances == annoyances);
+        let active = self.active();
+        let sources = || active.iter().filter(|source| source.annoyances == annoyances);
         let expected = engine_key(
             built_in,
             sources().map(|source| {
@@ -304,7 +371,7 @@ impl FilterStore {
         let mut states = self.read_states();
         let mut report = UpdateReport::default();
         let mut succeeded = false;
-        for source in self.active() {
+        for source in &self.active() {
             let previous = states
                 .get(source.name)
                 .filter(|_| self.list_path(source).is_file())
@@ -770,6 +837,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_user_chooses_the_lists() {
+        let (mut store, _directory) =
+            store(|path, _| text(list(&format!("||{}.ads.example^", &path[1..])))).await;
+        let extra = store.sources.pop().unwrap();
+        assert!(!store.choose(&[], &[]), "that is how it starts");
+        assert!(store.choose(&[], &[extra.url.to_owned()]));
+        assert!(!store.choose(&[], &[extra.url.to_owned()]));
+        store.update(&client(), false).await.unwrap();
+        let engine = store.load();
+        assert!(blocks(&engine, "a.ads.example") && blocks(&engine, "b.ads.example"));
+        let info = store.info();
+        assert_eq!(info[1].custom_url.as_deref(), Some(extra.url));
+        assert!(info[1].enabled && info[1].rules > 0);
+
+        assert!(store.choose(&["a".to_owned()], &[extra.url.to_owned()]));
+        let engine = store.load();
+        assert!(!blocks(&engine, "a.ads.example") && blocks(&engine, "b.ads.example"));
+        assert!(!store.info()[0].enabled);
+        store.choose(&[], &[]);
+        let engine = store.load();
+        assert!(blocks(&engine, "a.ads.example") && !blocks(&engine, "b.ads.example"));
+    }
+
+    #[tokio::test]
     async fn one_failing_list_does_not_stop_the_other() {
         let (store, _directory) = store(|path, _| match path {
             "/a" => status(404),
@@ -883,11 +974,21 @@ mod tests {
             store(|path, _| text(list(&format!("! Version: 2024{}\n||{0}.example^", &path[1..]))))
                 .await;
         store.sources[1].annoyances = true;
-        let nothing = ListInfo { name: "a", version: None, updated_at: None, rules: 0 };
-        assert_eq!(store.info(), [nothing]);
+        let used = |store: &FilterStore| {
+            store.info().into_iter().filter(|list| list.enabled).collect::<Vec<_>>()
+        };
+        let nothing = ListInfo {
+            name: "a",
+            custom_url: None,
+            enabled: true,
+            version: None,
+            updated_at: None,
+            rules: 0,
+        };
+        assert_eq!(used(&store), [nothing]);
 
         store.update(&client(), false).await.unwrap();
-        let info = store.info();
+        let info = used(&store);
         assert_eq!(info.len(), 1);
         assert_eq!(info[0].version.as_deref(), Some("2024a"));
         assert_eq!(info[0].rules, MIN_RULES as u64 + 1);
@@ -904,7 +1005,7 @@ mod tests {
         assert!(blocks(&notices(), "b.example") && blocks(&notices(), "cdn.cookielaw.org"));
         assert!(!blocks(&notices(), "a.example"));
         assert!(blocks(&store.load(), "a.example") && !blocks(&store.load(), "b.example"));
-        assert_eq!(store.info().len(), 2);
+        assert_eq!(used(&store).len(), 2);
 
         // As an older version left it.
         let mut states = store.read_states();
@@ -940,12 +1041,15 @@ mod tests {
     /// The lists that a new installation starts with.
     #[test]
     fn bundled_lists_work_without_a_network() {
+        /// Only for those who ask for them, and then they arrive at once.
+        const DOWNLOADED: [&str; 2] = ["cookie-notices", "ubo-annoyances"];
+
         let directory = tempfile::tempdir().unwrap();
         let store = FilterStore::new(directory.path());
         store.set_annoyances(true);
         for source in &store.sources {
             let Some(text) = source.bundled_text() else {
-                assert_eq!(source.name, "cookie-notices", "every other list is bundled");
+                assert!(DOWNLOADED.contains(&source.name), "every other list is bundled");
                 continue;
             };
             check_list(&text, source.min_rules).unwrap();
@@ -953,7 +1057,7 @@ mod tests {
         }
         let info = store.info();
         assert_eq!(info.len(), SOURCES.len());
-        assert!(info.iter().all(|list| list.rules > 0 || list.name == "cookie-notices"));
+        assert!(info.iter().all(|list| list.rules > 0 || DOWNLOADED.contains(&list.name)));
         assert!(info.iter().all(|list| list.updated_at.is_none()));
 
         let blocker = crate::ContentBlocker::new();

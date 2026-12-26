@@ -3,18 +3,12 @@ package dev.rustbrowser.ui
 import android.os.Debug
 import android.text.format.DateUtils
 import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -25,7 +19,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,13 +28,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.rustbrowser.R
@@ -84,7 +74,7 @@ fun PerformanceScreen(engine: BrowserEngine, state: BrowserState, onBack: () -> 
     val figures by live<Figures?>(engine, null) { Figures(performance(), Debug.getPss() / 1024) }
     FullScreen(stringResource(R.string.performance), onBack) {
         val now = figures ?: return@FullScreen
-        Column(Modifier.verticalScroll(rememberScrollState())) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(screenEnd())) {
             Figure(R.string.status_startup, now.performance.startupMillis?.let { "$it ms" } ?: "–")
             Figure(R.string.status_memory, "${now.performance.residentMegabytes} MB")
             Figure(R.string.status_pss, "${now.pssMegabytes} MB")
@@ -103,7 +93,7 @@ fun AdblockScreen(engine: BrowserEngine, state: BrowserState, onBack: () -> Unit
     val updated = stringResource(R.string.filters_updated)
     val info by live(engine, AdblockInfo(topHosts = emptyList(), lists = emptyList())) { adblockInfo() }
     FullScreen(stringResource(R.string.adblock), onBack) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(screenEnd())) {
             Figure(R.string.blocked_total, "%,d".format(state.blockedTotal.toLong()))
             Figure(R.string.status_blocked, "${state.blockedRequests}")
             Button(
@@ -142,7 +132,7 @@ fun AboutScreen(engine: BrowserEngine, onBack: () -> Unit, onShow: (Screen) -> U
     val app = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
     val version = stored(engine, null) { versionInfo() }
     FullScreen(stringResource(R.string.version), onBack) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(screenEnd())) {
             Figure(R.string.app_name, app)
             version.value?.let { info ->
                 Figure(R.string.version_core, info.core)
@@ -202,7 +192,7 @@ fun InspectorScreen(engine: BrowserEngine, onBack: () -> Unit) {
 private fun Network(engine: BrowserEngine, clears: Int) {
     val requests by live(engine, emptyList<LoggedRequest>(), clears) { requestLog(MAX_REQUESTS) }
     if (requests.isEmpty()) return EmptyNotice(stringResource(R.string.no_requests))
-    LazyColumn {
+    LazyColumn(contentPadding = screenEnd()) {
         // Without a key, the list stays at its top when a new request comes in there.
         items(requests) { request ->
             val bad = request.outcome == RequestOutcome.BLOCKED || request.outcome == RequestOutcome.PRIVATE_NETWORK
@@ -238,7 +228,7 @@ private val RequestOutcome.label
 private fun Console(engine: BrowserEngine, clears: Int) {
     val messages by live(engine, emptyList<ConsoleMessage>(), clears) { consoleLog() }
     if (messages.isEmpty()) return EmptyNotice(stringResource(R.string.no_console))
-    LazyColumn {
+    LazyColumn(contentPadding = screenEnd()) {
         items(messages, key = { it.id.toLong() }) { message ->
             val color = when (message.level) {
                 ConsoleLevel.ERROR -> MaterialTheme.colorScheme.error
@@ -274,7 +264,7 @@ fun CrashReportsScreen(engine: BrowserEngine, onBack: () -> Unit) {
         }
     }) {
         if (reports.value.isEmpty()) return@FullScreen EmptyNotice(stringResource(R.string.no_crash_reports))
-        LazyColumn {
+        LazyColumn(contentPadding = screenEnd()) {
             item {
                 Text(stringResource(R.string.crash_reports_details), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }

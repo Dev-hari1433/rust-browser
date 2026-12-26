@@ -2,6 +2,7 @@
 
 use std::ops::RangeInclusive;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
@@ -9,18 +10,25 @@ use thiserror::Error;
 use url::Url;
 
 use crate::events::{BrowserEvent, EventBus};
+use crate::groups::{GroupId, GroupSnapshot, TabGroup};
 use crate::history::NavigationHistory;
 use crate::persist::write_atomically;
 use crate::tab::{Security, Tab, TabDetails, TabId, TabIdAllocator, TabInput, TransitionError};
 
 const SNAPSHOT_VERSION: u32 = 1;
-const MAX_CLOSED_TABS: usize = 10;
+/// Closing a whole group counts once.
+const MAX_CLOSED: usize = 25;
+/// Together, however many there were in one group.
+const MAX_CLOSED_TABS: usize = 200;
+const MAX_ARCHIVED_TABS: usize = 200;
 const ZOOM_PERCENT: RangeInclusive<u32> = 25..=500;
 
 #[derive(Debug, Error)]
 pub enum SessionError {
     #[error("{0} does not exist")]
     UnknownTab(TabId),
+    #[error("this group does not exist")]
+    UnknownGroup,
     #[error(transparent)]
     Transition(#[from] TransitionError),
     #[error("could not read or write the session: {0}")]
@@ -37,6 +45,11 @@ pub struct TabSnapshot {
     /// See [`Tab::engine_state`].
     #[serde(default)]
     pub engine_state: Option<String>,
+    #[serde(default)]
+    pub group: Option<GroupId>,
+    /// When it was last used, in milliseconds since 1970; 0 if that is not known.
+    #[serde(default)]
+    pub used_at: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -44,6 +57,11 @@ pub struct SessionSnapshot {
     pub version: u32,
     pub active: Option<usize>,
     pub tabs: Vec<TabSnapshot>,
+    #[serde(default)]
+    pub groups: Vec<GroupSnapshot>,
+    /// Put away because nobody used them for a long time.
+    #[serde(default)]
+    pub archived: Vec<TabSnapshot>,
 }
 
 impl SessionSnapshot {
@@ -85,18 +103,28 @@ impl MemoryPressure {
 
 /// A closed tab and where it was in the strip.
 #[derive(Debug)]
-struct ClosedTab {
+pub(crate) struct ClosedTab {
     index: usize,
-    tab: Tab,
+    pub(crate) tab: Tab,
+    /// The same for tabs that were closed together.
+    batch: u64,
 }
 
 /// Owns every [`Tab`] and publishes an event for each observable change.
 #[derive(Debug, Default)]
 pub struct SessionManager {
-    tabs: Vec<Tab>,
+    pub(crate) tabs: Vec<Tab>,
     active: Option<TabId>,
     /// The most recent one is last. Never contains a private tab.
-    closed: Vec<ClosedTab>,
+    pub(crate) closed: Vec<ClosedTab>,
+    batches: u64,
+    /// Normal tabs that nobody used for a long time. The most recent one is last.
+    pub(crate) archived: Vec<Tab>,
+    /// In the order in which they were made, including those that only closed tabs are in.
+    pub(crate) groups: Vec<TabGroup>,
+    pub(crate) last_group: u64,
+    /// Whether tabs that a page opens join the group of its tab.
+    inherits_groups: bool,
     /// Private tabs that are gone, but whose last pop-up may still be on its way.
     closed_private: Vec<TabId>,
     /// Counts activations. A counter orders them reliably, unlike the clock.
@@ -126,6 +154,14 @@ impl SessionManager {
         self.tab(self.active?)
     }
 
+    pub fn set_inherit_groups(&mut self, wanted: bool) {
+        self.inherits_groups = wanted;
+    }
+
+    fn group_for_child_of(&self, opener: TabId) -> Option<GroupId> {
+        self.tab(opener).and_then(Tab::group).filter(|_| self.inherits_groups)
+    }
+
     pub fn id_allocator(&self) -> TabIdAllocator {
         self.ids.clone()
     }
@@ -139,6 +175,7 @@ impl SessionManager {
         let mut tab = if private { Tab::new_private(id) } else { Tab::new(id) };
         tab.mark_live();
         tab.opener = Some(opener);
+        tab.group = self.group_for_child_of(opener);
         self.insert(index, tab);
         self.set_active(Some(id));
     }
@@ -162,6 +199,7 @@ impl SessionManager {
         let private = self.tab(opener).is_some_and(Tab::is_private);
         let mut tab = if private { Tab::new_private(id) } else { Tab::new(id) };
         tab.opener = Some(opener);
+        tab.group = self.group_for_child_of(opener);
         self.insert(index, tab);
         if activate {
             self.set_active(Some(id));
@@ -203,16 +241,30 @@ impl SessionManager {
     /// nearest one of the same kind to its left, or to its right; only then a tab of
     /// the other kind. Returns the tab that is active afterwards.
     pub fn close(&mut self, id: TabId) -> Result<Option<TabId>, SessionError> {
+        self.batches += 1;
+        let closed = self.close_in_batch(id);
+        self.prune_groups();
+        closed
+    }
+
+    /// Closes several tabs, which one undo brings back together.
+    pub fn close_all(&mut self, ids: &[TabId]) {
+        self.batches += 1;
+        for id in ids {
+            let _ = self.close_in_batch(*id);
+        }
+        self.prune_groups();
+    }
+
+    fn close_in_batch(&mut self, id: TabId) -> Result<Option<TabId>, SessionError> {
         let index = self.index_of(id)?;
         let tab = self.tabs.remove(index);
         let (private, opener) = (tab.is_private(), tab.opener);
         if private {
             self.closed_private.push(id);
         } else if tab.url().is_some() {
-            if self.closed.len() == MAX_CLOSED_TABS {
-                self.closed.remove(0);
-            }
-            self.closed.push(ClosedTab { index, tab });
+            self.closed.push(ClosedTab { index, tab, batch: self.batches });
+            self.limit_closed_tabs();
         }
         self.bus.publish(BrowserEvent::TabClosed(id));
         if self.active == Some(id) {
@@ -223,6 +275,14 @@ impl SessionManager {
             self.bus.publish(BrowserEvent::PrivateSessionEnded);
         }
         Ok(self.active)
+    }
+
+    fn limit_closed_tabs(&mut self) {
+        let batches = self.closed.chunk_by(|a, b| a.batch == b.batch).map(<[_]>::len);
+        let batches: Vec<_> = batches.collect();
+        let too_old = batches.iter().take(batches.len().saturating_sub(MAX_CLOSED)).sum::<usize>();
+        let too_many = self.closed.len().saturating_sub(MAX_CLOSED_TABS);
+        self.closed.drain(..too_old.max(too_many));
     }
 
     /// The tab that takes over from one that was at `index`.
@@ -238,20 +298,79 @@ impl SessionManager {
         !self.closed.is_empty()
     }
 
-    /// Brings back the normal tab that was closed last, where it was, and activates
-    /// it. It has a new id and is hibernated; the returned URL needs loading.
+    /// Brings back the normal tab that was closed last, or all that were closed together
+    /// with it, where they were, and activates one of them. They have new ids and are
+    /// hibernated; the returned URL needs loading.
     pub fn undo_close(&mut self) -> Option<(TabId, Url)> {
-        let ClosedTab { index, tab } = self.closed.pop()?;
+        let batch = self.closed.last()?.batch;
+        let mut last = None;
+        while let Some(closed) = self.closed.pop_if(|closed| closed.batch == batch) {
+            last = self.bring_back(closed.index, closed.tab).or(last);
+        }
+        self.set_active(last.as_ref().map(|(id, _)| *id).or(self.active));
+        last
+    }
+
+    /// The tabs that can be opened again, the latest first: closed ones, then archived ones.
+    pub fn closed_tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.closed.iter().rev().map(|closed| &closed.tab)
+    }
+
+    pub fn archived_tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.archived.iter().rev()
+    }
+
+    /// Opens one of the closed or archived tabs again and activates it. The URL needs
+    /// loading.
+    pub fn reopen(&mut self, id: TabId) -> Option<(TabId, Url)> {
+        let end = self.tabs.len();
+        let (index, tab) =
+            if let Some(at) = self.closed.iter().position(|closed| closed.tab.id() == id) {
+                let ClosedTab { index, tab, .. } = self.closed.remove(at);
+                (index, tab)
+            } else {
+                let at = self.archived.iter().position(|tab| tab.id() == id)?;
+                (end, self.archived.remove(at))
+            };
+        let reopened = self.bring_back(index, tab)?;
+        self.set_active(Some(reopened.0));
+        Some(reopened)
+    }
+
+    fn bring_back(&mut self, index: usize, tab: Tab) -> Option<(TabId, Url)> {
         let url = tab.url()?.clone();
         let id = self.ids.next_id();
         self.insert(index.min(self.tabs.len()), tab.reopened(id));
-        self.set_active(Some(id));
         Some((id, url))
     }
 
     /// Makes closed tabs unrecoverable, for when the user clears browsing data.
     pub fn forget_closed_tabs(&mut self) {
         self.closed.clear();
+        self.archived.clear();
+        self.prune_groups();
+    }
+
+    /// Puts away the normal tabs that were last used before this time, except the active
+    /// one and those in groups, which somebody sorted on purpose. Returns what was put away.
+    pub fn archive_before(&mut self, time: i64) -> Vec<TabId> {
+        let active = self.active;
+        let is_old = |tab: &mut Tab| {
+            tab.used_at < time
+                && Some(tab.id()) != active
+                && !tab.is_private()
+                && tab.group.is_none()
+                && tab.url().is_some()
+        };
+        let old: Vec<Tab> = self.tabs.extract_if(.., is_old).collect();
+        let ids: Vec<_> = old.iter().map(Tab::id).collect();
+        self.archived.extend(old);
+        let excess = self.archived.len().saturating_sub(MAX_ARCHIVED_TABS);
+        self.archived.drain(..excess);
+        for id in &ids {
+            self.bus.publish(BrowserEvent::TabClosed(*id));
+        }
+        ids
     }
 
     /// Empties a tab, as if it had just been opened.
@@ -407,16 +526,18 @@ impl SessionManager {
             .enumerate()
             .max_by_key(|(_, tab)| (Some(tab.id()) == self.active, tab.last_used))
             .map(|(index, _)| index);
+        let snapshot = |tab: &Tab| TabSnapshot {
+            history: tab.history().clone(),
+            engine_state: tab.engine_state.clone(),
+            group: tab.group,
+            used_at: tab.used_at,
+        };
         SessionSnapshot {
             version: SNAPSHOT_VERSION,
             active,
-            tabs: saved
-                .into_iter()
-                .map(|tab| TabSnapshot {
-                    history: tab.history().clone(),
-                    engine_state: tab.engine_state.clone(),
-                })
-                .collect(),
+            groups: self.saved_groups(&saved),
+            tabs: saved.into_iter().map(snapshot).collect(),
+            archived: self.archived.iter().map(snapshot).collect(),
         }
     }
 
@@ -425,13 +546,29 @@ impl SessionManager {
     pub fn restore(&mut self, snapshot: SessionSnapshot) -> Vec<(TabId, Url)> {
         let mut restored = Vec::new();
         let mut active = None;
+        self.restore_groups(snapshot.groups);
+        for saved in snapshot.archived {
+            let history = saved.history.sanitized();
+            if history.current().is_some() {
+                let mut tab = Tab::restored(self.ids.next_id(), history, saved.engine_state);
+                tab.used_at = saved.used_at;
+                self.archived.push(tab);
+            }
+        }
         for (index, saved) in snapshot.tabs.into_iter().enumerate() {
             let history = saved.history.sanitized();
             let Some(url) = history.current().map(|entry| entry.url.clone()) else {
                 continue;
             };
             let id = self.ids.next_id();
-            self.insert(self.tabs.len(), Tab::restored(id, history, saved.engine_state));
+            let mut tab = Tab::restored(id, history, saved.engine_state);
+            tab.group = saved.group.filter(|group| self.group(*group).is_some());
+            self.insert(self.tabs.len(), tab);
+            if saved.used_at > 0
+                && let Ok(tab) = self.tab_mut(id)
+            {
+                tab.used_at = saved.used_at;
+            }
             if snapshot.active == Some(index) {
                 active = Some(id);
             }
@@ -440,6 +577,7 @@ impl SessionManager {
         if let Some(id) = active.or_else(|| restored.first().map(|(id, _)| *id)) {
             self.set_active(Some(id));
         }
+        self.prune_groups();
         restored
     }
 
@@ -447,17 +585,20 @@ impl SessionManager {
         let id = tab.id();
         // A tab opened in the background is wanted soon, so it counts as used.
         tab.last_used = self.next_activation();
+        tab.used_at = now();
         self.tabs.insert(index, tab);
         self.bus.publish(BrowserEvent::TabOpened(id));
     }
 
     fn set_active(&mut self, id: Option<TabId>) {
         if self.active != id {
+            let time = now();
             // The tab being left was in use until now.
             for used in [self.active, id].into_iter().flatten() {
                 let now = self.next_activation();
                 if let Ok(tab) = self.tab_mut(used) {
                     tab.last_used = now;
+                    tab.used_at = time;
                 }
             }
             self.active = id;
@@ -517,6 +658,12 @@ impl EventKind {
             },
         }
     }
+}
+
+/// In milliseconds since 1970.
+fn now() -> i64 {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]
@@ -752,9 +899,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_last_ten_closed_tabs_are_remembered() {
+    fn only_the_last_closed_tabs_are_remembered() {
         let mut session = SessionManager::default();
-        for index in 0..12 {
+        for index in 0..MAX_CLOSED + 2 {
             let tab = open_loaded(&mut session, &index.to_string());
             session.close(tab).unwrap();
         }
@@ -762,13 +909,53 @@ mod tests {
         session.close(blank).unwrap();
         let reopened: Vec<_> =
             std::iter::from_fn(|| session.undo_close()).map(|(_, url)| url).collect();
-        let expected: Vec<_> = (2..12).rev().map(|index| url(&index.to_string())).collect();
+        let expected: Vec<_> =
+            (2..MAX_CLOSED + 2).rev().map(|index| url(&index.to_string())).collect();
         assert_eq!(reopened, expected);
 
         let tab = session.active_id().unwrap();
         session.close(tab).unwrap();
         session.forget_closed_tabs();
         assert!(!session.can_undo_close());
+    }
+
+    #[test]
+    fn tabs_closed_together_return_together() {
+        let mut session = SessionManager::default();
+        let tabs = ["a", "b", "c", "d"].map(|path| open_loaded(&mut session, path));
+        session.close(tabs[1]).unwrap();
+        session.close_all(&[tabs[0], tabs[2]]);
+        let left: Vec<_> = session.closed_tabs().map(|tab| tab.url().unwrap().clone()).collect();
+        assert_eq!(left, [url("c"), url("a"), url("b")]);
+        session.undo_close().unwrap();
+        let order = |session: &SessionManager| -> Vec<_> {
+            session.tabs().iter().map(|tab| tab.url().unwrap().clone()).collect()
+        };
+        assert_eq!(order(&session), [url("a"), url("c"), url("d")]);
+        let closed = session.closed_tabs().next().unwrap().id();
+        let (reopened, address) = session.reopen(closed).unwrap();
+        assert_eq!((address, session.active_id()), (url("b"), Some(reopened)));
+        assert_eq!(order(&session), ["a", "b", "c", "d"].map(url));
+        assert!(session.reopen(closed).is_none() && !session.can_undo_close());
+    }
+
+    #[test]
+    fn unused_tabs_are_put_away_and_survive_a_restart() {
+        let mut session = SessionManager::default();
+        let (old, shown) = (open_loaded(&mut session, "old"), open_loaded(&mut session, "shown"));
+        let private = session.open_private(false);
+        session.activate(shown).unwrap();
+        assert!(session.archive_before(1).is_empty());
+        assert_eq!(session.archive_before(i64::MAX), [old]);
+        assert!(session.tab(old).is_none() && session.tab(private).is_some());
+        assert!(!session.can_undo_close(), "nobody closed it");
+
+        let mut later = SessionManager::default();
+        assert_eq!(later.restore(session.snapshot()).len(), 1);
+        assert!(later.tabs()[0].used_at > 0);
+        let archived = later.archived_tabs().next().unwrap().id();
+        assert_eq!(later.reopen(archived).unwrap().1, url("old"));
+        assert_eq!((later.tabs().len(), later.archived_tabs().count()), (2, 0));
     }
 
     #[test]

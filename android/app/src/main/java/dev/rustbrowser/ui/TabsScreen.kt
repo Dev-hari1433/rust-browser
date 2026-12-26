@@ -118,7 +118,7 @@ fun TabsScreen(
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         KindSwitch(state.tabs.count { !it.private }, state.tabs.count { it.private }, private, onPrivate)
                     }
-                    TabsMenu(engine, state, private, tabs.isNotEmpty(), list) { list = it }
+                    TabsMenu(engine, state, private, tabs.isNotEmpty(), list, { list = it }, onBack)
                 }
                 TabGrid(engine, state, tabs, list, private, close, onBack)
             }
@@ -173,6 +173,7 @@ private fun TabsMenu(
     hasTabs: Boolean,
     list: Boolean,
     onList: (Boolean) -> Unit,
+    onBurnt: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
 
@@ -185,6 +186,12 @@ private fun TabsMenu(
         },
     )
     ActionButton(Icons.AutoMirrored.Filled.List, if (list) R.string.show_as_grid else R.string.show_as_list, { onList(!list) })
+    if (private && hasTabs) {
+        ActionButton(painterResource(R.drawable.ic_burn), R.string.burn_private, {
+            engine.send { burn(privateOnly = true) }
+            onBurnt()
+        })
+    }
     if (!state.canUndoClose && !(private && hasTabs)) return
     Box {
         ActionButton(Icons.Default.MoreVert, R.string.tab_actions, { open = true })

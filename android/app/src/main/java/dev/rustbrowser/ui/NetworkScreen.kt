@@ -71,7 +71,7 @@ fun NetworkScreen(engine: BrowserEngine, tab: TabInfo?, onBack: () -> Unit) {
             }
         })
     }) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(screenEnd())) {
             Text(stringResource(R.string.network_check_details), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 OutlinedTextField(

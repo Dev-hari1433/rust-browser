@@ -206,8 +206,13 @@ class App {
         tap(text)
     }
 
-    /** Opens the menu and picks something in it. */
+    /** Opens the menu and picks something in it, in its row of icons or below. */
     fun menu(item: String) {
+        openMenu()
+        if (item in STRIP) tap(By.desc(item)) else tapInList(item)
+    }
+
+    fun openMenu() {
         tap(By.desc("Menu"))
         // A busy phone can lose a touch, and people tap again.
         if (find(By.text("New private tab"), 15_000) == null) {
@@ -215,8 +220,17 @@ class App {
             tap(By.desc("Menu"))
             see("New private tab")
         }
-        tapInList(item)
     }
+
+    /** The page has everything, and nothing loads any more. */
+    fun loaded(timeout: Long = 40_000) {
+        see(address, timeout)
+        seeNoMore(By.res("progress"), timeout)
+    }
+
+    fun goHome() = tap(By.desc("Home page"))
+
+    fun openTabs() = tap(By.res("tabs-button"))
 
     /** Opens what the shield in the address bar is for, and turns its large switch. */
     fun turnShield() {
@@ -662,6 +676,11 @@ class App {
 
         private val ADDRESS_FIELD: BySelector = By.res("address-bar").clazz("android.widget.EditText")
         val address: BySelector = By.res("address-bar")
+
+        /** What the menu shows as icons, whose names only screen readers say. */
+        private val STRIP = setOf(
+            "Forward", "Add bookmark", "Edit bookmark", "Save page offline", "About this site", "Reload", "Stop loading",
+        )
         private val PAGE: BySelector = By.pkg(APP).clazz("android.webkit.WebView")
 
         private const val KEYBOARD = "com.google.android.inputmethod.latin"

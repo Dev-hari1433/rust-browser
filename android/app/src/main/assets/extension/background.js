@@ -111,7 +111,7 @@ async function receive(message) {
 // --- Requests ---
 
 /** What the app said about single sites, see PageRules in Rust. */
-let rules = { uncloak: false, scriptless: [], ads: [], shorts: [], promoted: [], members: [] };
+let rules = { uncloak: false, scriptless: [], allScriptless: false, scripted: [], ads: [], shorts: [], promoted: [], members: [] };
 
 let unanswered = 0;
 
@@ -174,11 +174,12 @@ browser.webRequest.onHeadersReceived.addListener(async (details) => {
   const isFrame = details.type === "sub_frame";
   if (!isFrame && details.type !== "main_frame") return {};
   // A whole page belongs to its own site, a frame to that of the page around it.
-  if (!isOn(rules.scriptless, hostOf((isFrame && topOf(details)) || details.url))) return {};
+  if (!isScriptless(hostOf((isFrame && topOf(details)) || details.url))) return {};
   const header = { name: "Content-Security-Policy", value: "script-src 'none'; worker-src 'none'" };
   return { responseHeaders: [...details.responseHeaders, header] };
 }, { urls: WEB }, ["blocking", "responseHeaders"]);
 
+const isScriptless = (host) => rules.allScriptless ? !isOn(rules.scripted, host) : isOn(rules.scriptless, host);
 const isOn = (sites, host) => sites.some((site) => host === site || host.endsWith(`.${site}`));
 
 // --- Trackers behind a name of the page's own site ---
@@ -234,7 +235,7 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
   if (tab === undefined) return null;
   if (message.type === "hello") {
     addTo(tab, frameId, sender.url).catch(() => {});
-    return { tab, scriptless: isOn(rules.scriptless, hostOf((frameId !== 0 && sender.tab.url) || sender.url)) };
+    return { tab, scriptless: isScriptless(hostOf((frameId !== 0 && sender.tab.url) || sender.url)) };
   }
   if (message.type === "names") {
     const css = await ask({ type: "hiding", url: sender.url, classes: message.classes, ids: message.ids });

@@ -1,8 +1,10 @@
 package dev.rustbrowser.engine
 
+import android.Manifest.permission.POST_NOTIFICATIONS
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import dev.rustbrowser.R
 import dev.rustbrowser.device.ExternalApps
 import dev.rustbrowser.ffi.DateKind
@@ -34,6 +36,10 @@ class PagePrompts(
     private val onLeft: (ContentPermission) -> Unit,
 ) {
     private class Open(val page: Page, val answer: (EngineAnswer) -> Unit)
+
+    /** What the user chose for all pages. */
+    var blockPopups = true
+    var protectedMedia = true
 
     private val open = HashMap<ULong, Open>()
     private var nextId = 0uL
@@ -124,12 +130,14 @@ class PagePrompts(
         override fun onRepostConfirmPrompt(session: GeckoSession, prompt: PromptDelegate.RepostConfirmPrompt) =
             prompt.askToGoOn(EnginePrompt.Confirm(context.getString(R.string.send_again))) { confirm(it) }
 
-        /** Pages may open tabs when the user taps something, and not otherwise. */
+        private val popups get() = if (blockPopups) AllowOrDeny.DENY else AllowOrDeny.ALLOW
+
+        /** Pages may open tabs when the user taps something, and otherwise only if the user wants that. */
         override fun onPopupPrompt(session: GeckoSession, prompt: PromptDelegate.PopupPrompt): GeckoResult<PromptResponse> =
-            GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY))
+            GeckoResult.fromValue(prompt.confirm(popups))
 
         override fun onRedirectPrompt(session: GeckoSession, prompt: PromptDelegate.RedirectPrompt): GeckoResult<PromptResponse> =
-            GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY))
+            GeckoResult.fromValue(prompt.confirm(popups))
 
         override fun onChoicePrompt(session: GeckoSession, prompt: ChoicePrompt): GeckoResult<PromptResponse> {
             val choices = mutableListOf<ChoicePrompt.Choice>()
@@ -204,27 +212,39 @@ class PagePrompts(
     private inner class Permissions(private val page: Page) : PermissionDelegate {
         override fun onContentPermissionRequest(session: GeckoSession, perm: ContentPermission): GeckoResult<Int>? {
             val allowed = when (perm.permission) {
-                PermissionDelegate.PERMISSION_GEOLOCATION -> return askLocation(perm)
+                PermissionDelegate.PERMISSION_GEOLOCATION -> return askFor(perm, Permission.GEOLOCATION)
+                // What a private tab says would stay behind on the screen.
+                PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> if (!page.private) return askFor(perm, Permission.NOTIFICATIONS) else false
                 PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE,
                 PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
-                PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS,
                 -> true
-                // Sound starts with a tap, and there are no notifications from pages.
+                PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS -> protectedMedia
+                // Sound starts with a tap.
                 else -> false
             }
             return GeckoResult.fromValue(if (allowed) ContentPermission.VALUE_ALLOW else ContentPermission.VALUE_DENY)
         }
 
-        private fun askLocation(permission: ContentPermission): GeckoResult<Int> {
+        private fun askFor(content: ContentPermission, permission: Permission): GeckoResult<Int> {
             val result = GeckoResult<Int>()
-            ask(page, EnginePrompt.Permission(Permission.GEOLOCATION)) { answer ->
-                val allowed = (answer as? EngineAnswer.Allow)?.allow == true
+            fun complete(allowed: Boolean) {
                 // Gecko would keep the answer for good. Rust does, if the user wants that.
-                page.granted += permission
+                page.granted += content
                 result.complete(if (allowed) ContentPermission.VALUE_ALLOW else ContentPermission.VALUE_DENY)
+            }
+            ask(page, EnginePrompt.Permission(permission)) { answer ->
+                val allowed = (answer as? EngineAnswer.Allow)?.allow == true
+                if (allowed && permission == Permission.NOTIFICATIONS && !mayNotify()) {
+                    host.onAndroidPermissions(PermissionRequest(listOf(POST_NOTIFICATIONS), ::complete))
+                } else {
+                    complete(allowed)
+                }
             }
             return result
         }
+
+        private fun mayNotify() = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            context.checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
         override fun onMediaPermissionRequest(
             session: GeckoSession,

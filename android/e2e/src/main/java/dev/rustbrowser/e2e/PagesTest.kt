@@ -26,22 +26,22 @@ class PagesTest : FeatureTest() {
         app.seeInPage("Page three")
         app.waitForColor(BLUE, y = 0.8f)
 
-        app.tap(By.desc("Back"))
+        app.back()
         app.seeInPage("Page two")
-        // Android's own Back does the same.
         app.back()
         app.seeInPage("Page one")
-        app.tap(By.desc("Forward"))
+        app.menu("Forward")
         app.seeInPage("Page two")
 
         // Holding a button lists where the tab has been.
+        app.openMenu()
         app.see(By.desc("Forward")).longClick()
         app.see("Page three")
         app.screenshot("tab-history")
         app.tap("Page three")
         app.seeInPage("Page three")
 
-        app.menu("Home page")
+        app.goHome()
         app.see(By.res("start-page"))
     }
 
@@ -67,13 +67,13 @@ class PagesTest : FeatureTest() {
         app.waitForColor(GREEN, y = 0.75f)
 
         // Sending an order twice must not happen by accident.
-        app.tap(By.desc("Reload"))
+        app.menu("Reload")
         app.see(By.textContains("send your entries once more"))
         app.tap("Cancel")
         // The page is as it was, not waiting for an answer that never comes.
-        app.see(By.desc("Reload"))
+        app.loaded()
         assertEquals(1, site.hits("/sent"))
-        app.tap(By.desc("Reload"))
+        app.menu("Reload")
         app.see(By.textContains("send your entries once more"))
         app.tap("OK")
         app.waitUntil("it is sent again") { site.hits("/sent") == 2 }
@@ -177,7 +177,7 @@ class PagesTest : FeatureTest() {
         app.see("Leave this page?")
         app.tap("Stay")
         app.seeInPage("Draft")
-        app.see(By.desc("Reload"))
+        app.loaded()
         app.see(By.desc(site.url("/draft")))
         assertEquals(0, site.hits("/next"))
         app.type(site.url("/next"))
@@ -270,7 +270,7 @@ class PagesTest : FeatureTest() {
         assertEquals(1, site.hits("/long"))
         repeat(3) { app.swipeDown() }
         app.waitUntil("the page is asked for again") { site.hits("/long") >= 2 }
-        app.see(By.desc("Reload"))
+        app.loaded()
         app.seeInPage("Long page")
 
         // Those who do not like it turn it off.

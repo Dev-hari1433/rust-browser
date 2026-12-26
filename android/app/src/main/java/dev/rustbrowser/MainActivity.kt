@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
 
     /** Other apps can send anything to an exported activity. */
     private fun receive(intent: Intent) {
+        if (engine.onIntent(intent)) return
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val link = intent.data ?: return

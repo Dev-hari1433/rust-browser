@@ -25,8 +25,6 @@ class TabsTest : FeatureTest() {
         site.measuredPage("/blue", "Blue", "#00f")
     }
 
-    private fun openTabs() = app.tap(By.res("tabs-button"))
-
     private fun openRedAndGreen() {
         open("/red", "Red")
         app.waitForColor(RED)
@@ -39,7 +37,7 @@ class TabsTest : FeatureTest() {
     @Test
     fun switchingClosingAndUndo() {
         openRedAndGreen()
-        openTabs()
+        app.openTabs()
         app.see("Normal (2)")
         // The pictures show the pages.
         app.waitUntil("both pictures are there") {
@@ -65,7 +63,7 @@ class TabsTest : FeatureTest() {
         swipeBar(left = false)
         app.waitForColor(RED)
 
-        openTabs()
+        app.openTabs()
         app.tap(By.desc("Show as list"))
         app.see(By.desc("Show as grid"))
         app.screenshot("tabs-as-list")
@@ -99,9 +97,8 @@ class TabsTest : FeatureTest() {
         app.type(site.url("/traces"))
         site.waitForWords("traces:secret=1:1")
 
-        openTabs()
+        app.openTabs()
         app.see("Private (1)")
-        app.back()
         app.tap(By.desc("Close private tabs and delete their data"))
         app.see(By.res("start-page"))
         app.type(site.url("/traces"))
@@ -137,7 +134,7 @@ class TabsTest : FeatureTest() {
         tabCount(2)
         app.seeInPage("Green")
         app.waitForColor(GREEN)
-        openTabs()
+        app.openTabs()
         app.tap(By.res("tab-0"))
         app.seeInPage("Red")
 
@@ -173,13 +170,13 @@ class TabsTest : FeatureTest() {
         app.back()
         app.screenshot("after-about-perf")
         site.forget()
-        openTabs()
+        app.openTabs()
         app.tap(By.res("tab-0"))
         app.seeInPage("Red")
         app.waitForColor(RED)
         assertEquals("loaded again", 1, site.hits("/red"))
         // It still knows where it has been.
-        app.tap(By.desc("Back"))
+        app.back()
         app.seeInPage("Blue")
         assertTrue(site.hits("/blue") >= 1)
     }
@@ -195,7 +192,7 @@ class TabsTest : FeatureTest() {
         tabCount(2)
         site.waitForWords("loaded")
         SystemClock.sleep(2_000)
-        openTabs()
+        app.openTabs()
         app.tap(By.res("tab-1"))
         app.waitForColor(GREEN)
         app.seeInPage("Loaded")
