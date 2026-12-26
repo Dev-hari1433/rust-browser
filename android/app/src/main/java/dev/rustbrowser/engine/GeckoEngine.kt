@@ -292,6 +292,9 @@ class GeckoEngine(private val context: Context, private val host: EngineHost) : 
         page.zoom = options.zoom
         setDesktop(page, options.desktop)
         if (!page.session.isOpen) {
+            // After a crash it has lost the surface of the view, and only asks for one when it
+            // comes into a view. Without that, the next page would stay white.
+            if (view?.session === page.session) view?.releaseSession()
             page.session.open(runtime)
             page.active = null
             setActive(page, visible && active == tab)

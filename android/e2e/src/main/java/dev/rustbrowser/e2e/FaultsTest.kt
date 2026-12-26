@@ -143,7 +143,7 @@ class FaultsTest : FeatureTest() {
         assertShown("The browser stopped")
         // Leaving and coming back must not lead into a dead end either.
         app.device.pressHome()
-        app.shell("am start -W -n $APP/.MainActivity")
+        app.shell("am start -n $APP/.MainActivity")
         assertShown("The browser stopped")
         app.screenshot("browser-stopped")
         app.tap("Restart the browser")

@@ -50,7 +50,8 @@ class App {
         shellInTime("am force-stop $APP")
         startedAt = "${System.currentTimeMillis() / 1000}.000"
         closeCrashDialog(0)
-        shellInTime("am start -W -n $APP/.MainActivity")
+        // Not `-W`: on Android 14 that sometimes never comes back. The address bar tells it as well.
+        shellInTime("am start -n $APP/.MainActivity")
         check(find(address, 60_000) != null) { "The app does not show its address bar" }
     }
 
@@ -260,7 +261,8 @@ class App {
     fun closeFullScreenHint() {
         SystemClock.sleep(2_000)
         waitUntil("the app is in front") {
-            if (find(By.text("Got it"), 0) != null) tap("Got it")
+            val hint = By.text(Pattern.compile("(?i)got it"))
+            if (find(hint, 0) != null) tap(hint)
             shell("dumpsys window").lineSequence().any { "mCurrentFocus=" in it && "$APP.MainActivity" in it }
         }
     }
@@ -310,11 +312,14 @@ class App {
 
     /** Types into the address bar and presses Go on the keyboard. */
     fun type(text: String) {
-        tap(address)
-        SystemClock.sleep(500)
-        see(ADDRESS_FIELD)
         waitUntil("the address is typed") {
             try {
+                if (find(ADDRESS_FIELD, 0) == null) {
+                    // A slow phone can lose a touch, or the page before asks for something.
+                    refuseRequests()
+                    tap(address)
+                    find(ADDRESS_FIELD, 3_000)
+                }
                 find(ADDRESS_FIELD, 0)?.takeIf { textOf(it) != text }?.text = text
                 find(ADDRESS_FIELD, 0)?.let(::textOf) == text
             } catch (error: StaleObjectException) {

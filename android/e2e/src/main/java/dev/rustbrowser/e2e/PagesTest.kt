@@ -205,7 +205,7 @@ class PagesTest : FeatureTest() {
 
         app.device.pressHome()
         SystemClock.sleep(3_000)
-        app.shell("am start -W -n $APP/.MainActivity")
+        app.shell("am start -n $APP/.MainActivity")
         app.tapInPage("Tap here")
         site.waitForWords("taps: 3")
         assertEquals("never loaded again", 1, site.hits("/count"))
@@ -215,9 +215,9 @@ class PagesTest : FeatureTest() {
     fun otherAppsOpenLinks() {
         site.page("/from-outside", "From outside")
         site.page("/shared", "Shared")
-        app.shell("am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d ${site.url("/from-outside")} $APP")
+        app.shell("am start -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d ${site.url("/from-outside")} $APP")
         app.seeInPage("From outside")
-        app.shell("am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT ${site.url("/shared")} -n $APP/.MainActivity")
+        app.shell("am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT ${site.url("/shared")} -n $APP/.MainActivity")
         app.seeInPage("Shared")
         assertTrue(site.hits("/from-outside") == 1)
     }

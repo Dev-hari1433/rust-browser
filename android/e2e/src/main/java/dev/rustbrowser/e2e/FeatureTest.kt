@@ -1,5 +1,6 @@
 package dev.rustbrowser.e2e
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -44,6 +45,9 @@ abstract class FeatureTest {
     protected fun open(path: String, heading: String) {
         app.type(site.url(path))
         app.seeInPage(heading)
+        // Touches that come before it is drawn are lost.
+        app.find(By.desc("Reload"), 10_000)
+        SystemClock.sleep(500)
     }
 
     protected fun tabCount(count: Int) = app.see(By.desc("Show $count tabs"))
