@@ -3,9 +3,9 @@ name: Android
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "docs/**", ".github/ISSUE_TEMPLATE/**"]
   pull_request:
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "docs/**", ".github/ISSUE_TEMPLATE/**"]
   # Used by release.yml.
   workflow_call:
     inputs:
@@ -229,11 +229,14 @@ jobs:
           script: bash .github/release-test.sh $ABI
       - name: Print the screenshots
         if: ${{ !cancelled() && inputs.print_screenshots }}
+        env:
+          # Those of the README stay large.
+          LOOK: ${{ inputs.tests == 'Showcase' && '-quality 92' || '-resize 360x -quality 60' }}
         run: |
           sudo apt-get update > /dev/null
           sudo apt-get install -y imagemagick > /dev/null
           find results -name '*.png' | sort | while read -r file; do
-            echo "SHOT $(basename "$file") $(convert "$file" -resize 360x -quality 60 jpg:- | base64 -w0)"
+            echo "SHOT $(basename "$file") $(convert "$file" $LOOK jpg:- | base64 -w0)"
           done
       - uses: actions/upload-artifact@v7
         if: always()
