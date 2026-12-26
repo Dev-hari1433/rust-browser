@@ -376,13 +376,36 @@ class App {
 
     /** Taps the keys of the keyboard on the screen, and the one that sends the form at the end. */
     fun typeOnTheScreen(word: String) {
-        for (letter in word) tapKey(By.pkg(KEYBOARD).desc(Pattern.compile("(?i)$letter")), placeOf(letter))
-        waitUntil("the word is in the field") {
-            val field = find(By.pkg(APP).clazz("android.widget.EditText"), 0)
-            field?.let(::textOf).equals(word, ignoreCase = true)
+        for (length in 1..word.length) {
+            val letter = word[length - 1]
+            tapKey(By.pkg(KEYBOARD).desc(Pattern.compile("(?i)$letter")), placeOf(letter))
+            if (waitForWord(word.take(length), 4_000)) continue
+            // A busy phone can lose a touch, and people tap again. Anything else is a fault.
+            check(waitForWord(word.take(length - 1), 0)) {
+                "The field does not show \"${word.take(length)}\"\nOn screen: ${visibleTexts()}"
+            }
+            Log.w(TAG, "LOST the touch of \"$letter\"")
+            tapKey(By.pkg(KEYBOARD).desc(Pattern.compile("(?i)$letter")), placeOf(letter))
+            check(waitForWord(word.take(length), 10_000)) {
+                "The field does not show \"${word.take(length)}\"\nOn screen: ${visibleTexts()}"
+            }
         }
         screenshot("keyboard")
         tapKey(By.res(Pattern.compile(".*:id/key_pos_ime_action")), 0.92f to 0.908f)
+    }
+
+    private fun waitForWord(word: String, timeout: Long): Boolean {
+        val end = SystemClock.uptimeMillis() + timeout
+        while (true) {
+            val text = try {
+                find(By.pkg(APP).clazz("android.widget.EditText"), 0)?.let(::textOf)
+            } catch (error: StaleObjectException) {
+                null
+            }
+            if (text.orEmpty().equals(word, ignoreCase = true)) return true
+            if (SystemClock.uptimeMillis() > end) return false
+            SystemClock.sleep(200)
+        }
     }
 
     private fun tapKey(key: BySelector, place: Pair<Float, Float>) {
