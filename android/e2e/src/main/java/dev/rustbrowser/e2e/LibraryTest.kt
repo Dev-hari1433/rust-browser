@@ -76,8 +76,10 @@ class LibraryTest : FeatureTest() {
         val small = ByteArray(300_000) { (it * 7).toByte() }
         val large = ByteArray(3_000_000) { (it * 31 + it / 1000).toByte() }
         fun headers(name: String) = listOf("Content-Disposition: attachment; filename=\"$name\"", "ETag: \"$name\"")
+        // Not done before the test has seen it on its way, however busy the phone is.
+        var speed = 20_000
         site.on("/tides.bin") { Answer(small, "application/octet-stream", headers = headers("e2e-tides.bin")) }
-        site.on("/waves.bin") { Answer(large, "application/octet-stream", headers = headers("e2e-waves.bin"), bytesPerSecond = 150_000) }
+        site.on("/waves.bin") { Answer(large, "application/octet-stream", headers = headers("e2e-waves.bin"), speed = { speed }) }
         site.page(
             "/files", "Files", "#fff",
             "<h1>Files</h1><a class=big href='/tides.bin'>Get tides</a><a class=big href='/waves.bin'>Get waves</a>",
@@ -112,6 +114,7 @@ class LibraryTest : FeatureTest() {
         val asked = site.hits("/waves.bin")
         SystemClock.sleep(3_000)
         assertEquals("it rests", asked, site.hits("/waves.bin"))
+        speed = 500_000
         app.tap(By.desc("Continue"))
         app.waitUntil("the large file is whole", 90_000) { sha256Of("e2e-waves.bin") == sha256(large) }
         val ranges = site.requests.filter { it.path == "/waves.bin" }.map { it.headers["range"] }
@@ -123,9 +126,10 @@ class LibraryTest : FeatureTest() {
     @Test
     fun aDownloadGoesOnAfterTheAppHasEnded() {
         val content = ByteArray(1_500_000) { (it * 13 + it / 700).toByte() }
+        var speed = 10_000
         site.on("/night.bin") {
             Answer(
-                content, "application/octet-stream", bytesPerSecond = 100_000,
+                content, "application/octet-stream", speed = { speed },
                 headers = listOf("Content-Disposition: attachment; filename=\"e2e-night.bin\"", "ETag: \"night\""),
             )
         }
@@ -137,6 +141,7 @@ class LibraryTest : FeatureTest() {
         app.menu("Downloads")
         app.tap(By.desc("Pause"))
         app.see(By.textContains("paused"))
+        speed = 500_000
         app.device.pressHome()
         app.waitUntil("Android has ended the app") {
             app.shell("am kill $APP")
