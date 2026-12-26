@@ -36,6 +36,8 @@ class SettingsTest : FeatureTest() {
         app.see("Add search engine")
         app.fill(site.url("/find?q=%s"), 1)
         app.tap("Save")
+        // The name is also in the field, until that is gone.
+        app.seeNoMore(By.text("Save"))
         app.tapInList("Harbor")
         app.back()
         app.see("Harbor")
@@ -74,7 +76,7 @@ class SettingsTest : FeatureTest() {
         val screens = listOf(
             "Shields and privacy" to "Trackers and ads", "Search engines" to "Search engine in private tabs",
             "Tabs and tab groups" to "Tab groups", "Home page" to "Home button", "Notifications" to "Media controls",
-            "Appearance" to "Theme", "New tab page" to "Background", "Videos" to "Small window for videos",
+            "Appearance" to "Theme", "New tab page" to "Choose a background picture", "Videos" to "Small window for videos",
             "Accessibility" to "Zoom for all sites", "Site settings" to "Pop-up windows", "Downloads" to "Ask where to save",
             "Scripts and styles" to "New script", "Diagnostics and about" to "Crash reports",
         )
@@ -162,16 +164,22 @@ class SettingsTest : FeatureTest() {
         app.withLongMessages {
             app.setting("Lock private tabs")
             app.see("Set a screen lock for this phone first.")
+            // It may lie in front of the switch.
+            app.seeNoMore(By.text("Set a screen lock for this phone first."), 60_000)
         }
         app.shell("locksettings set-pin 1234")
         try {
             app.tapInList("Lock private tabs")
+            SystemClock.sleep(1_000)
+            app.screenshot("private-tabs-lock-on")
             app.leaveSettings()
             app.menu("New private tab")
             app.see("Private tab")
             open("/secret", "Secret")
             app.device.pressHome()
             app.waitUntil("the app is left") { app.appOnTop() != APP }
+            // A busy phone tells the app about that later.
+            app.waitUntil("the app knows") { "mStopped=true" in app.shell("dumpsys activity $APP/.MainActivity") }
             app.shell("am start -n $APP/.MainActivity")
             app.see("Private tabs are locked")
             assertFalse("Secret" in app.visibleTexts())

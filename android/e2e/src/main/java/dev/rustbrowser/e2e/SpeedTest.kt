@@ -18,8 +18,13 @@ class SpeedTest : FeatureTest() {
         val times = List(5) {
             val before = System.currentTimeMillis() / 1000
             app.start()
-            val line = app.shell("logcat -d -T $before.000 -s ActivityTaskManager:I").lineSequence().lastOrNull { "Displayed $APP/" in it }
-            millis(checkNotNull(line) { "Android did not say when the browser was there" })
+            var line: String? = null
+            // The address bar can be read before it is drawn.
+            app.waitUntil("Android says when the browser was there") {
+                line = app.shell("logcat -d -T $before.000 -s ActivityTaskManager:I").lineSequence().lastOrNull { "Displayed $APP/" in it }
+                line != null
+            }
+            millis(checkNotNull(line))
         }
         Log.i("E2E", "RESULT speed cold start: median ${times.sorted()[2]} ms of $times")
     }
