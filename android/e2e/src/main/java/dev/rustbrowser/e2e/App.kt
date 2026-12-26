@@ -395,6 +395,19 @@ class App {
         }
     }
 
+    /** The row moves with the keyboard and the suggestions, and a busy phone can lose a tap meanwhile. */
+    fun pasteAndGo() {
+        val button = By.text("Paste and go")
+        tap(button)
+        waitUntil("the copied address is opened") {
+            device.wait(Until.gone(button), 5_000) || run {
+                Log.i(TAG, "The tap on \"Paste and go\" was lost")
+                tap(button)
+                false
+            }
+        }
+    }
+
     /** Pastes into the field with the cursor, like Ctrl+V on a keyboard. */
     fun paste() {
         device.pressKeyCode(KeyEvent.KEYCODE_V, KeyEvent.META_CTRL_ON)

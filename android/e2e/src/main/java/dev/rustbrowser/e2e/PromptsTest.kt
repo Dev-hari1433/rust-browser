@@ -245,7 +245,7 @@ class PromptsTest : FeatureTest() {
         }
         app.waitForClipboardPreview()
         app.tap(App.address)
-        app.tap("Paste and go")
+        app.pasteAndGo()
         app.seeInPage("Held")
         assertTrue(site.hits("/held") >= 1)
         open("/hold", "Hold")

@@ -123,7 +123,7 @@ class BarsTest : FeatureTest() {
         }
         app.waitForClipboardPreview()
         app.tap(App.address)
-        app.tap("Paste and go")
+        app.pasteAndGo()
         app.seeInPage("Item")
         assertEquals("/item?id=7", site.requests.last { it.path == "/item" }.target)
     }

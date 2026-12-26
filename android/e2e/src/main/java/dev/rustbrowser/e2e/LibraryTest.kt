@@ -286,10 +286,11 @@ class LibraryTest : FeatureTest() {
     @Test
     fun downloadsSurviveRapidTaps() {
         val files = (1..5).associateWith { file -> ByteArray(4_000_000) { (it * file + it / 1000).toByte() } }
-        // Slow, so that none of them is done before the tapping is.
+        // Slow, so that none of them is done before the tapping is, however long a busy phone needs for it.
+        var speed = 5_000
         for ((number, content) in files) {
             val headers = listOf("Content-Disposition: attachment; filename=\"e2e-rapid-$number.bin\"", "ETag: \"$number\"")
-            site.on("/rapid-$number.bin") { Answer(content, "application/octet-stream", headers = headers, bytesPerSecond = 25_000) }
+            site.on("/rapid-$number.bin") { Answer(content, "application/octet-stream", headers = headers, speed = { speed }) }
         }
         site.page(
             "/rapid", "Several files", "#fff",
@@ -339,6 +340,7 @@ class LibraryTest : FeatureTest() {
         }
         val left = files.keys.filter { app.find(By.text("e2e-rapid-$it.bin"), 0) != null }
         assertEquals("three are left", 3, left.size)
+        speed = 100_000
         app.waitUntil("they are whole", 480_000) {
             touch("Continue", 0)
             left.all { sha256Of("e2e-rapid-$it.bin") == sha256(files.getValue(it)) }
