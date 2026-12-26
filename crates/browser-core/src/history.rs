@@ -98,7 +98,11 @@ impl NavigationHistory {
     }
 
     pub fn set_current_title(&mut self, title: Option<String>) {
-        if let Some(entry) = self.entries.get_mut(self.current) {
+        self.set_title(self.current, title);
+    }
+
+    pub(crate) fn set_title(&mut self, index: usize, title: Option<String>) {
+        if let Some(entry) = self.entries.get_mut(index) {
             entry.title = title;
         }
     }

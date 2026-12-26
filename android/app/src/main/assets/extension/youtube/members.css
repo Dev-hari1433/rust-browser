@@ -1,0 +1,14 @@
+/* Videos that only members of a channel can watch, and games. */
+ytd-rich-item-renderer:has(.badge-style-type-members-only),
+ytd-video-renderer:has(.badge-style-type-members-only),
+ytd-compact-video-renderer:has(.badge-style-type-members-only),
+ytm-rich-item-renderer:has([data-style="BADGE_STYLE_TYPE_MEMBERS_ONLY"], .badge-style-type-members-only),
+ytm-video-with-context-renderer:has([data-style="BADGE_STYLE_TYPE_MEMBERS_ONLY"], .badge-style-type-members-only),
+ytd-rich-section-renderer:has(a[href^="/playables"]),
+ytd-rich-shelf-renderer:has(a[href^="/playables"]),
+ytm-rich-section-renderer:has(a[href^="/playables"]),
+ytd-guide-entry-renderer:has(a[href^="/playables"]),
+ytd-mini-game-card-view-model,
+mini-game-card-view-model {
+  display: none !important;
+}

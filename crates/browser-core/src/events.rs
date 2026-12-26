@@ -3,6 +3,7 @@
 use tokio::sync::broadcast;
 use url::Url;
 
+use crate::downloads::DownloadId;
 use crate::tab::{TabId, TabState};
 
 /// Events a slow subscriber may fall behind by before it misses some and
@@ -34,19 +35,19 @@ pub enum BrowserEvent {
         can_go_back: bool,
         can_go_forward: bool,
     },
+    /// Something without an event of its own changed: whether the tab has a live
+    /// page, or its [`TabDetails`](crate::tab::TabDetails).
+    TabChanged(TabId),
+    /// The last private tab closed, so everything private must be forgotten.
+    PrivateSessionEnded,
+    /// A download was added or any part of it changed.
+    DownloadChanged(DownloadId),
+    DownloadRemoved(DownloadId),
     /// The request policy stopped a request.
     RequestBlocked {
         tab: Option<TabId>,
         url: Url,
         reason: String,
-    },
-    /// A text field gained focus and wants the soft keyboard.
-    KeyboardRequested {
-        tab: TabId,
-        multiline: bool,
-    },
-    KeyboardDismissed {
-        tab: TabId,
     },
     /// The rendering engine is gone; nothing will load until the app restarts.
     EngineFailed {
@@ -71,8 +72,8 @@ impl EventBus {
     }
 
     /// Delivers to all current subscribers. Having none is not an error.
+    /// Events are not logged, because they contain addresses and titles.
     pub fn publish(&self, event: BrowserEvent) {
-        tracing::trace!(?event, "publish");
         let _ = self.sender.send(event);
     }
 }

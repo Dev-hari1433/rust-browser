@@ -6,18 +6,46 @@ on:
     paths-ignore: ["**.md"]
   pull_request:
     paths-ignore: ["**.md"]
+  # Used by release.yml.
+  workflow_call:
+    inputs:
+      sign:
+        description: Sign with the key in the repository's secrets
+        type: boolean
+      apis:
+        description: Only these Android API levels, as a JSON list
+        type: string
   workflow_dispatch:
+    inputs:
+      print_screenshots:
+        description: Print the emulator's screenshots into its log, as base64
+        type: boolean
+      tests:
+        description: Only these release tests, such as "TabsTest LibraryTest#downloads"
+        type: string
+      apis:
+        description: Only these Android API levels, as a JSON list
+        type: string
+        default: "[34]"
+      gpus:
+        description: How the emulator draws, as a JSON list, to compare its renderers
+        type: string
+      apk_run:
+        description: Test the APKs of this earlier run instead of building them again (only for changed tests)
+        type: string
 
 concurrency:
-  group: android-${{ github.ref }}
+  # Tests of an older APK may run beside those of the new one.
+  group: android-${{ github.ref }}-${{ inputs.apk_run }}
   cancel-in-progress: true
 
 permissions:
   contents: read
+  # For the APKs of an earlier run.
+  actions: read
 
 env:
   CARGO_TERM_COLOR: never
-  NDK_VERSION: 28.2.13676358
 
 jobs:
   rust:
@@ -25,112 +53,162 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      # The other crates need a full Servo build; see README.md for running them.
-      - run: cargo clippy -p browser-core -p browser-net --all-targets --locked -- -D warnings
-      - run: cargo test -p browser-core -p browser-net --locked
-
-  native:
-    name: Native library (${{ matrix.abi }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 330
-    strategy:
-      fail-fast: false
-      matrix:
-        abi: [x86_64, arm64-v8a]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Free disk space
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Test the extension's scripts
+        run: node --test android/extension-tests/*.mjs
+      - name: Look for secrets
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
-      - name: Install the NDK
-        run: |
-          set +o pipefail
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.abi }}
-          cache-on-failure: true
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk@4.1.2
-      - name: Build
-        working-directory: android
-        run: ./gradlew --no-daemon -PrustAbis=${{ matrix.abi }} :app:cargoNdkBuild
-      - run: ls -lhR android/app/build/rust/jniLibs
-      - uses: actions/upload-artifact@v4
-        with:
-          name: jniLibs-${{ matrix.abi }}
-          path: android/app/build/rust/jniLibs
-          if-no-files-found: error
-          retention-days: 7
+          # Keys belong into the repository's secrets, see RELEASE.md.
+          if git ls-files | grep -iE '\.(keystore|jks|p12|pfx|pem|key)$|(^|/)\.env' ||
+             git grep -nIE -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' -e 'gh[pousr]_[A-Za-z0-9]{36}'; then
+            echo "::error::This looks like a secret"
+            exit 1
+          fi
 
   apk:
-    name: APK
-    needs: native
+    name: Release APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - uses: Swatinem/rust-cache@v2
         with:
-          key: bindings
-      - uses: actions/download-artifact@v4
+          key: apk
+        if: ${{ !inputs.apk_run }}
+      - uses: taiki-e/install-action@v2
+        if: ${{ !inputs.apk_run }}
         with:
-          pattern: jniLibs-*
-          path: jniLibs
-          merge-multiple: true
-      - name: Build, unit test and lint
+          tool: cargo-ndk@4.1.2
+      # Without it, every build would be signed with a new key, and Android would not
+      # install it over the one before.
+      - uses: actions/cache@v5
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-1
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.apk_run }}
+        with:
+          name: apks
+          path: ${{ runner.temp }}/apk
+          run-id: ${{ inputs.apk_run }}
+          github-token: ${{ github.token }}
+      - name: Build only the release tests
+        if: ${{ inputs.apk_run }}
         working-directory: android
-        run: >
-          ./gradlew --no-daemon -PprebuiltJniLibs="$GITHUB_WORKSPACE/jniLibs"
-          assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
-      - run: ls -lh android/app/build/outputs/apk/debug
-      - uses: actions/upload-artifact@v4
+        run: |
+          (cd "$RUNNER_TEMP/apk" && grep rust-browser sha256.txt | sha256sum -c)
+          ./gradlew --no-daemon :e2e:assembleDebug
+          cp e2e/build/outputs/apk/debug/e2e-debug.apk "$RUNNER_TEMP/apk/e2e.apk"
+      - name: Unit tests, lint and release tests
+        if: ${{ !inputs.apk_run }}
+        working-directory: android
+        run: ./gradlew --no-daemon -Pcommit=${GITHUB_SHA::7} :app:testDebugUnitTest :app:lintRelease :e2e:assembleDebug
+      - name: Unpack the key
+        if: ${{ inputs.sign }}
+        env:
+          KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
+        run: |
+          [ -n "$KEYSTORE" ] || { echo "::error::There is no key. RELEASE.md says how to make one."; exit 1; }
+          umask 077
+          base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.keystore"
+          echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+      - name: Build the release for phones and for emulators
+        if: ${{ !inputs.apk_run }}
+        working-directory: android
+        env:
+          RELEASE_STORE_PASSWORD: ${{ inputs.sign && secrets.RELEASE_STORE_PASSWORD || '' }}
+          RELEASE_KEY_ALIAS: ${{ inputs.sign && secrets.RELEASE_KEY_ALIAS || '' }}
+          RELEASE_KEY_PASSWORD: ${{ inputs.sign && secrets.RELEASE_KEY_PASSWORD || '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/apk"
+          for abi in x86_64 arm64-v8a; do
+            ./gradlew --no-daemon -Pabi=$abi -Pcommit=${GITHUB_SHA::7} :app:assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/apk/rust-browser-$abi.apk"
+          done
+          ./gradlew --no-daemon -Pabi=arm64-v8a -Pcommit=${GITHUB_SHA::7} :app:bundleRelease
+          cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/apk/rust-browser.aab"
+          cp e2e/build/outputs/apk/debug/e2e-debug.apk "$RUNNER_TEMP/apk/e2e.apk"
+      - name: Check it
+        if: ${{ !inputs.apk_run }}
+        run: |
+          apk=$RUNNER_TEMP/apk/rust-browser-arm64-v8a.apk
+          bash .github/check-alignment.sh "$apk"
+          bash .github/check-alignment.sh "$RUNNER_TEMP/apk/rust-browser.aab"
+          # The names that native code and reflection look for must have survived R8.
+          mapping=android/app/build/outputs/mapping/release/mapping.txt
+          for name in dev.rustbrowser.ffi.UniffiLib com.sun.jna.Native dev.rustbrowser.ffi.UniffiCallbackInterfaceEnginePortMethod0 org.mozilla.geckoview.GeckoSession org.mozilla.geckoview.GeckoInputStream org.mozilla.gecko.GeckoThread; do
+            grep -q "^$name -> $name:" "$mapping" || { echo "::error::R8 renamed or removed $name"; exit 1; }
+          done
+          # And R8 must really have run.
+          grep -qE "^dev\.rustbrowser\.engine\.BrowserEngine -> [a-zA-Z0-9.]{1,12}:" "$mapping" || { echo "::error::The release is not minified"; exit 1; }
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner" verify --print-certs "$apk" | grep 'certificate SHA-256'
+          cd "$RUNNER_TEMP/apk" && ls -l && sha256sum -- * | tee /tmp/sha256.txt && mv /tmp/sha256.txt .
+          { echo '### SHA-256'; echo '```'; cat sha256.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
         with:
-          name: apk
-          path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          path: ${{ runner.temp }}/apk/rust-browser-arm64-v8a.apk
+          archive: false
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apks
+          path: ${{ runner.temp }}/apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() && !inputs.apk_run }}
         with:
           name: gradle-reports
-          path: android/app/build/reports
+          # The library has the names that a native crash report needs.
+          path: |
+            android/app/build/rust/jniLibs
+            android/app/build/reports
+            android/app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: ignore
 
   emulator:
-    name: Emulator test (API ${{ matrix.api }})
+    name: Release test (Android API ${{ matrix.api }}, ${{ matrix.api == 34 && 'arm64-v8a' || 'x86_64' }}, ${{ matrix.tests }}, ${{ matrix.gpu }})
     needs: apk
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 110
+    env:
+      CLASSES: ${{ matrix.tests }}
+      # Android 14 translates ARM64 code, so it runs the very file that phones get. That
+      # is still no phone: neither its processor nor its graphics driver.
+      ABI: ${{ matrix.api == 34 && 'arm64-v8a' || 'x86_64' }}
     strategy:
       fail-fast: false
       matrix:
-        # The oldest supported version and a recent one.
-        api: [26, 34]
+        # Android 14 runs the file for phones. Releases and new engine versions also run 16 (36).
+        api: ${{ fromJSON(inputs.apis || '[34]') }}
+        # Not swiftshader_indirect: it is deprecated, and it hangs on YouTube.
+        gpu: ${{ fromJSON(inputs.gpus || '["swangle_indirect"]') }}
+        # Side by side, so that nobody waits two hours for the results.
+        tests: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["PagesTest TabsTest PrivacyTest", "PromptsTest LibraryTest MicrophoneTest", "SettingsTest VideoTest", "FaultsTest LiveSitesTest YouTubeTest"]') }}
     steps:
-      - uses: actions/checkout@v4
+      # Now and then one of GitHub's machines has no way out for some minutes.
+      - uses: actions/checkout@v6
+        id: checkout
+        continue-on-error: true
         with:
           sparse-checkout: .github
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
+        if: steps.checkout.outcome == 'failure'
         with:
-          name: apk
+          sparse-checkout: .github
+      - uses: actions/download-artifact@v8
+        with:
+          name: apks
           path: apk
       - name: Allow KVM
         run: |
@@ -140,16 +218,26 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
+          target: google_apis
           arch: x86_64
           profile: pixel_5
+          cores: 4
           ram-size: 4096M
           disk-size: 6000M
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash .github/emulator-test.sh
-      - uses: actions/upload-artifact@v4
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -camera-back none
+          script: bash .github/release-test.sh $ABI
+      - name: Print the screenshots
+        if: ${{ !cancelled() && inputs.print_screenshots }}
+        run: |
+          sudo apt-get update > /dev/null
+          sudo apt-get install -y imagemagick > /dev/null
+          find results -name '*.png' | sort | while read -r file; do
+            echo "SHOT $(basename "$file") $(convert "$file" -resize 360x -quality 60 jpg:- | base64 -w0)"
+          done
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: emulator-${{ matrix.api }}
+          name: emulator-${{ matrix.api }}-${{ strategy.job-index }}
           path: results
           if-no-files-found: ignore

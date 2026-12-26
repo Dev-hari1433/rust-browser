@@ -1,0 +1,42 @@
+# Proposes the newest stable GeckoView. The browser is only as safe as its engine, and
+# Mozilla closes security holes in it every month.
+name: GeckoView update
+
+on:
+  schedule:
+    - cron: "20 4 8 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  # To start the tests: GitHub does not do that for branches that a workflow pushes.
+  actions: write
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Look for a new version
+        id: version
+        run: bash .github/update-geckoview.sh
+      - name: Propose it
+        if: steps.version.outputs.new
+        env:
+          NEW: ${{ steps.version.outputs.new }}
+        run: |
+          branch=geckoview-$NEW
+          if git ls-remote --exit-code origin "refs/heads/$branch" > /dev/null; then echo "Already proposed"; exit; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "Update GeckoView to $NEW"
+          git push origin "$branch"
+          gh workflow run android.yml --ref "$branch" -f apis="[34, 36]"
+          gh pr create --head "$branch" --title "Update GeckoView to $NEW" \
+            --body "Merge it when the Android workflow of this branch is green and the APK works on a phone." \
+            || echo "::error::The branch $branch is ready, but this repository does not let workflows open pull requests (Settings > Actions > General)."

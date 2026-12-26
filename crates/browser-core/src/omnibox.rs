@@ -5,7 +5,8 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use thiserror::Error;
 use url::{Host, Url};
 
-use crate::config::{ConfigError, SearchEngine};
+use crate::config::ConfigError;
+use crate::search::SearchEngine;
 
 #[derive(Debug, Error)]
 pub enum OmniboxError {
@@ -141,7 +142,7 @@ mod tests {
             "https://",
         ] {
             assert!(
-                resolve(input).starts_with("https://duckduckgo.com/html/?q="),
+                resolve(input).starts_with("https://duckduckgo.com/?q="),
                 "{input:?} resolved to {}",
                 resolve(input)
             );

@@ -3,40 +3,63 @@ import org.gradle.process.ExecOperations
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
-/** Android ABI name to Rust target. Build fewer with `-PrustAbis=x86_64`. */
-val rustTargets = mapOf(
-    "arm64-v8a" to "aarch64-linux-android",
-    "x86_64" to "x86_64-linux-android",
-)
-val rustAbis = providers.gradleProperty("rustAbis").orNull
-    ?.split(',')?.map(String::trim)
-    ?: rustTargets.keys.toList()
-require(rustAbis.isNotEmpty() && rustTargets.keys.containsAll(rustAbis)) {
-    "rustAbis must be a comma-separated subset of ${rustTargets.keys}"
+/**
+ * The one processor type of a build, as `-Pabi=x86_64` for emulators. GeckoView is large
+ * and published for each type separately, so an APK for all of them would help nobody.
+ */
+val abi = providers.gradleProperty("abi").getOrElse("arm64-v8a")
+val rustTarget = when (abi) {
+    "arm64-v8a" -> "aarch64-linux-android"
+    "x86_64" -> "x86_64-linux-android"
+    else -> error("abi must be arm64-v8a or x86_64")
 }
+
+/**
+ * How to sign a release. Never in a file of this repository: pass them as Gradle
+ * properties (`~/.gradle/gradle.properties`) or environment variables of the same name.
+ */
+fun secret(name: String): String? =
+    providers.gradleProperty(name).orElse(providers.environmentVariable(name)).orNull?.takeIf(String::isNotBlank)
 
 android {
     namespace = "dev.rustbrowser"
-    compileSdk = 35
-    ndkVersion = "28.2.13676358"
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "dev.rustbrowser"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += rustAbis }
+        targetSdk = 36
+        versionCode = 6
+        versionName = "0.6.0"
+        ndk { abiFilters += abi }
+        buildConfigField("String", "GECKOVIEW_VERSION", "\"${libs.versions.geckoview.get()}\"")
+        // Error reports name it, so that they lead to the exact source.
+        buildConfigField("String", "COMMIT", "\"${providers.gradleProperty("commit").getOrElse("unknown")}\"")
+    }
+
+    signingConfigs {
+        secret("RELEASE_STORE_FILE")?.let { store ->
+            create("release") {
+                storeFile = file(store)
+                storePassword = secret("RELEASE_STORE_PASSWORD")
+                keyAlias = secret("RELEASE_KEY_ALIAS")
+                keyPassword = secret("RELEASE_KEY_PASSWORD") ?: storePassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
+            // Until there is a key, the debug key makes it possible to install a release.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -48,43 +71,51 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        buildConfig = true
+        compose = true
+    }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // Compressed, because the engine's library alone would make the APK 200 MB to
+        // download. Android unpacks it when installing.
+        jniLibs.useLegacyPackaging = true
     }
-}
-
-kotlin {
-    jvmToolchain(17)
+    lint {
+        // Into the log of the build, because nobody downloads a report.
+        textReport = true
+        // Versions change on purpose, and all together.
+        disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi")
+    }
+    testOptions {
+        // Unit tests may log.
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.annotation.experimental)
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.lifecycle.process)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.compose.material.icons)
     implementation(libs.compose.material3)
     implementation(libs.compose.ui)
     implementation(libs.coroutines.android)
+    implementation(if (abi == "arm64-v8a") libs.geckoview.arm64 else libs.geckoview.x64)
     implementation(libs.jna) { artifact { type = "aar" } }
 
+    testImplementation(libs.coroutines.test)
     testImplementation(libs.junit)
-
-    androidTestImplementation(platform(libs.compose.bom))
-    androidTestImplementation(libs.androidx.test.core)
-    androidTestImplementation(libs.androidx.test.ext.junit)
-    androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.compose.ui.test.junit4)
-    debugImplementation(libs.compose.ui.test.manifest)
 }
 
 // --- Rust -------------------------------------------------------------------
 
-/** Compiles `libbrowser_ffi.so` for every ABI with cargo-ndk. */
+/** Compiles `libbrowser_ffi.so` with cargo-ndk. */
 abstract class CargoNdkBuild @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
-    /** ABI name to Rust target. */
-    @get:Input abstract val targets: MapProperty<String, String>
+    @get:Input abstract val target: Property<String>
     @get:Input abstract val minSdk: Property<Int>
     @get:Internal abstract val workspace: DirectoryProperty
     @get:Internal abstract val ndk: DirectoryProperty
@@ -93,30 +124,15 @@ abstract class CargoNdkBuild @Inject constructor(private val exec: ExecOperation
     @TaskAction
     fun build() {
         val output = jniLibs.get().asFile
-        // Drop libraries of ABIs that are no longer being built.
+        // Drop the library of another processor type.
         output.deleteRecursively()
-        val ndkHome = ndk.get().asFile
-        val sysroot = ndkHome.resolve("toolchains/llvm/prebuilt").listFiles().orEmpty()
-            .single(File::isDirectory).resolve("sysroot").invariantSeparatorsPath
         exec.exec {
             workingDir = workspace.get().asFile
-            environment("ANDROID_NDK_HOME", ndkHome.path)
-            // cargo-ndk does not tell bindgen the API level, and without it the C++
-            // headers use functions that Android 8 does not have. bindgen prefers
-            // this spelling of the variable to the one that cargo-ndk sets.
-            targets.get().values.forEach { target ->
-                environment(
-                    "BINDGEN_EXTRA_CLANG_ARGS_$target",
-                    "--target=$target${minSdk.get()} --sysroot=$sysroot -I$sysroot/usr/include/$target",
-                )
-            }
+            environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
             commandLine(
-                buildList {
-                    addAll(listOf("cargo", "ndk", "--platform", minSdk.get().toString()))
-                    targets.get().keys.forEach { addAll(listOf("--target", it)) }
-                    addAll(listOf("--output-dir", output.path, "--link-libcxx-shared"))
-                    addAll(listOf("build", "--package", "browser-ffi", "--profile", "mobile", "--locked"))
-                },
+                "cargo", "ndk", "--platform", minSdk.get().toString(), "--target", target.get(),
+                "--output-dir", output.path,
+                "build", "--package", "browser-ffi", "--profile", "mobile", "--locked",
             )
         }
     }
@@ -147,13 +163,10 @@ abstract class GenerateBindings @Inject constructor(private val exec: ExecOperat
 
 val rustWorkspace = rootProject.layout.projectDirectory.dir("..")
 
-// CI builds the libraries in separate jobs and passes them in.
-val prebuiltJniLibs = providers.gradleProperty("prebuiltJniLibs")
-
 val cargoNdkBuild = tasks.register<CargoNdkBuild>("cargoNdkBuild") {
     group = "rust"
     description = "Builds the native library with cargo-ndk."
-    targets = rustTargets.filterKeys(rustAbis::contains)
+    target = rustTarget
     minSdk = android.defaultConfig.minSdk
     workspace = rustWorkspace
     ndk = androidComponents.sdkComponents.ndkDirectory
@@ -162,18 +175,11 @@ val cargoNdkBuild = tasks.register<CargoNdkBuild>("cargoNdkBuild") {
     outputs.upToDateWhen { false }
 }
 
-val nativeLibraries: Provider<Directory> =
-    if (prebuiltJniLibs.isPresent) {
-        layout.dir(prebuiltJniLibs.map { file(it) })
-    } else {
-        cargoNdkBuild.flatMap { it.jniLibs }
-    }
-
 val generateBindings = tasks.register<GenerateBindings>("generateBindings") {
     group = "rust"
     description = "Generates the Kotlin bindings with UniFFI."
-    jniLibs = nativeLibraries
-    abi = rustAbis.first()
+    jniLibs = cargoNdkBuild.flatMap { it.jniLibs }
+    abi = project.providers.gradleProperty("abi").orElse("arm64-v8a")
     workspace = rustWorkspace
     kotlin = layout.buildDirectory.dir("generated/uniffi")
 }
@@ -197,8 +203,10 @@ abstract class CopyLibraries @Inject constructor(private val files: FileSystemOp
 androidComponents {
     onVariants { variant ->
         val name = variant.name.replaceFirstChar(Char::uppercase)
-        val copy = tasks.register<CopyLibraries>("copyRustLibraries$name") { from = nativeLibraries }
+        val copy = tasks.register<CopyLibraries>("copyRustLibraries$name") {
+            from = cargoNdkBuild.flatMap { it.jniLibs }
+        }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(copy, CopyLibraries::into)
-        variant.sources.java?.addGeneratedSourceDirectory(generateBindings, GenerateBindings::kotlin)
+        variant.sources.kotlin?.addGeneratedSourceDirectory(generateBindings, GenerateBindings::kotlin)
     }
 }

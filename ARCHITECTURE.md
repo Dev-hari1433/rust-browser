@@ -1,123 +1,112 @@
 # Architecture
 
+Why it is built like this is in [PRODUCTION_PLAN.md](PRODUCTION_PLAN.md).
+
 ```
- Kotlin      BrowserScreen (Compose)      BrowserSurfaceView
-                    |  ^                     |        |
-                    |  | StateFlow     touch |        | Surface
-             BrowserEngine <-----------------+        |
- ===================|==^==============================|=========== FFI
- browser-ffi   Browser (UniFFI)              NativeSurface.attach (JNI)
-                    |  ^ BrowserListener              |
-               controller: commands in, state out     |
-                 |            |                       |
- browser-core  sessions    browser-net  policy        |
-                 |            ^                       |
- browser-engine  EngineHandle | asks before each load |
-                 |            |                       v
-               ServoBackend: Servo ---- EGL / GLES ---- ANativeWindow
+ Compose UI     BrowserScreen and the screens, sheets and prompts around it
+                    |  ^ StateFlow of BrowserState, settings, downloads, prompts
+                BrowserEngine ---------------- Engine ------ GeckoEngine, Page, PageEvents,
+                    |  ^                    (interface)      PagePrompts, PageExtension
+ ===================|==|============ FFI                           |   ^
+ browser-ffi    Browser, controller                         GeckoSession, GeckoView
+                    |                                              |
+ browser-core, -engine, -net, -storage, -reader, -ext       Gecko's own processes
 ```
 
-`browser-core` and `browser-net` know nothing about Servo or Android, so their tests run
-in seconds. `browser-engine` hides Servo behind the `RenderBackend` trait. `browser-ffi`
-is the only crate Kotlin sees.
+- The user's wishes go to `BrowserEngine`, and from there to the controller in Rust. It knows the
+  tabs, decides, and tells the engine what to do in the form of an `EngineCall`.
+- The engine's events go to Rust. `PageLoad` turns them into the state of a tab, which is all the
+  interface knows.
+- Only the `engine` package knows GeckoView.
+
+## Between pages and rules
+
+GeckoView leaves requests, cookies and changes to pages to extensions. The built-in one in
+`assets/extension` decides nothing itself. For each request it asks the app, and Rust answers from
+the block lists: allow, cancel, or another address, for HTTPS and cleaned links. It also puts
+styles and scripts into pages, and reports HTTP status, Gecko's names for errors and the console.
+
+A request waits 50 ms at most and then goes on as if there were no rules. The answer still counts
+when it comes later: the answer of the server waits up to a second for it, so what had to be stopped is cancelled before
+its data reaches the page. Whole
+pages wait longer, because their answer can be to use HTTPS instead. After five requests in a row
+without an answer, nothing is asked for 30 seconds, and the user is told.
+
+## Ads
+
+| Layer | Where | What |
+|---|---|---|
+| Network | `browser-net`, asked by `background.js` | Nine lists that come with the app and are updated. Standard spares what is needed by pages; Aggressive also blocks first-party ads and hides more |
+| Scripts | `extension/youtube/ads.js`, in YouTube's own world before its scripts | Takes the ads out of the answers that describe a video, passes what still gets through, removes the complaint about ad blockers |
+| Looks | Rules of the lists, `extension/youtube/*.css` | Hides empty places, and on request Shorts, promoted videos, members-only videos and Playables |
+
+YouTube sends ads and video in the same answers from the same servers, so its requests are never
+blocked for their address alone. What is chosen in the Shields panel is kept per site in
+`browser-storage`; the numbers are counted in Rust, those of private tabs only in memory. Data and
+time saved are estimates from the number of requests.
+
+## Bars, videos and touches
+
+- The page always has the full height and lies behind the bars. GeckoView is told how much of it they
+  cover (`setDynamicToolbarMaxHeight`, `setVerticalClipping`), so nothing is laid out while they
+  move. `PageTouches` asks GeckoView what a touch meant to the page before it scrolls the bars,
+  reloads or turns the page.
+- `PageMedia` follows what a page plays. `MediaControls` shows it to Android as a media session, and
+  `MediaService` keeps it alive in the background. `VideoWindow` makes the small window.
+
+## Every load ends
+
+`PageLoad` (`crates/browser-core/src/load.rs`) guarantees it, with time passed in from outside:
+
+| Situation | What the user sees |
+|---|---|
+| Nothing shown after 15 s | "Still waiting for …" with Stop and Details; the load goes on |
+| Nothing shown after 60 s | The engine is stopped, "The site takes too long to answer" |
+| Shown, but something never finishes | The bar goes away after 15 s without progress |
+| The engine ends a load without a reason | An error after 1 s, or the page before it |
 
 ## Threads
 
-| Thread | Runs | Waits on |
-| --- | --- | --- |
-| Android main | Compose, input, lifecycle | the system |
-| `browser-core` | a tokio runtime with one worker: the controller, which owns the tabs, and the notifier, which calls Kotlin | channels |
-| `browser-engine` | Servo's event loop, layout results, compositing, GL. Owns every Servo object. 8 MB stack | one `mpsc` channel |
-| `browser-vsync` | an `ALooper` with `AChoreographer`: one tick per display frame while something animates | the display |
-| Servo's own | script, layout, network, fonts, WebRender | |
+GeckoView is used on Android's main thread, as it requires. The controller in Rust has a thread
+of its own, and so have the database, the block lists and downloads. Kotlin asks them from
+background threads and gets news through flows. Networking, layout and drawing are in Gecko's own threads and processes.
 
-**The UI thread never waits.** Each call from Kotlin puts a message in a queue and
-returns. The exception is the `Browser` constructor, which reads files and starts
-threads, so `BrowserEngine` calls it on `Dispatchers.IO` and replays, in order, whatever
-the UI asked for in the meantime.
+Android creates `BrowserApplication` in each of Gecko's processes, so it must not start anything
+by itself.
 
-**Waking the engine.** Servo calls `EventLoopWaker` from its own threads. The waker posts
-one message to the engine's channel, and posts no second one until the first is handled,
-so a burst of events costs one wake-up. The engine then spins Servo's event loop and
-paints if a new frame is ready. When nothing happens, the thread sleeps.
+## What fails, and what happens then
 
-**Frames.** Servo asks a `RefreshDriver` when to produce the next frame. On Android that
-is `browser-vsync`, so animation and scrolling run at the display's own rate, be it 60 or
-120 Hz. Servo draws with WebRender through OpenGL ES directly into the `EGLSurface` of
-the `SurfaceView`. Pixels are never copied to the CPU.
+| What | Handling |
+|---|---|
+| Rust panics | UniFFI throws `InternalException`; `BrowserEngine` catches it, shows a message and goes on. A report is written |
+| The engine throws | `BrowserEngine` does the same |
+| A page's process crashes or is ended by Android | An error page; Try again opens the session anew. After a kill in the background, the page comes back with the app |
+| The native library or the engine cannot start, or the engine shuts down | A full screen with Restart. `RestartActivity` runs in a process of its own, ends all others and starts the app again, because Gecko starts only once per process |
+| No file picker, or the home screen refuses a shortcut | A message |
 
-**Touch** skips the controller: `Browser.touch` posts straight to the engine. Servo
-recognises taps, scrolling, pinching and flings from the raw touches, after the page has
-had the chance to cancel them. Kotlin must therefore not detect flings as well, or the
-page would scroll twice.
+Native crashes are read from Android at the next start, with their stack from Android 12 on
+(`tombstone.rs`).
 
-## State
+## Services
 
-The controller is the only owner of the tabs. Commands and engine events arrive in its
-queue and are handled one at a time. After each it publishes a complete `BrowserState`
-in a `tokio::sync::watch` channel, so a slow UI skips intermediate states but always ends
-up with the latest. One-off events, such as "show the keyboard", travel over the typed
-`EventBus` (`tokio::sync::broadcast`).
+Android ends the whole app for small mistakes with foreground services, so both services go
+through `ForegroundWork`, which says what the rules are. A service ends itself, and only with the
+number of the latest start. Each attempt of a download has a number, too: what an earlier one
+still reports is ignored.
 
-## The FFI boundary
+## Error reports
 
-| Object | Owner | Notes |
-| --- | --- | --- |
-| `Browser` | an `Arc`, held by the Kotlin wrapper | One per process, kept in `BrowserApplication`. Servo cannot be started twice |
-| `BrowserListener` | Kotlin object, referenced by Rust | Called on `browser-core`; only updates flows |
-| Records, strings | copied | Nothing is shared |
-| `Surface` | the Android system | Used only during `NativeSurface.attach` |
-| `ANativeWindow` | the engine, with its own reference | Released after the `EGLSurface` that uses it |
+`error_report` lists host, `LoadError`, the engine's error, HTTP status, TLS, times and the state
+of the network, but never the whole address. The HTTP status and
+Gecko's own error name come from the extension; pages load without it too.
 
-UniFFI generates everything except `NativeSurface.attach`, because UniFFI cannot pass a
-Java object. That function receives a `Surface` and a *token*: a number that is looked up
-in a table of live engines. A stale or invented token finds nothing. No pointer ever
-reaches Java.
+## Choices
 
-**Panics do not cross.** UniFFI wraps its functions in `catch_unwind`; the JNI function
-does so itself. Panics inside the engine are caught on its thread and reported as a
-crashed tab or, if Servo cannot go on, through `onEngineFailed`. `browser-ffi` is linted
-against `unwrap`, `expect`, `panic!` and indexing. An abort or a memory error in native
-code cannot be caught this way and ends the process.
-
-## Surface lifecycle
-
-Android destroys the window surface whenever the app is hidden, and it may do so in the
-middle of a frame.
-
-1. `surfaceChanged`, first time: Kotlin calls `NativeSurface.attach`. Rust takes its own
-   reference to the `ANativeWindow` and queues it. The engine creates the EGL display,
-   context and surface, starts Servo's painting, and loads what was waiting.
-2. `surfaceChanged`, later: `resizeSurface`. Servo lays out again.
-3. `surfaceDestroyed`: `detachSurface` is queued and the callback returns at once. A frame
-   that is being drawn at that moment stays valid memory thanks to the reference; its
-   buffers go nowhere. The engine then drops the `EGLSurface` and after it the window.
-   **The GL context stays**, and with it textures and glyphs.
-4. `surfaceChanged` after returning: the new window is bound to the old context, and the
-   page appears without loading again.
-
-`setVisible` follows the whole process, not one activity. It pauses pages in the
-background and saves the session.
-
-## Requests
-
-Servo asks the engine before each request, through `WebResourceLoad`. The engine turns it
-into a `RequestInfo` and asks `PolicyEngine`, which runs its policies in order:
-
-- `HostBlocklist`: hosts from the settings, with their subdomains.
-- `PrivateNetworkGuard`: a public page may not reach into the local network.
-- `HttpsUpgrade`: pages move to HTTPS, and insecure subresources are blocked. Loopback and
-  private addresses are exempt.
-
-This is where the ad blocker of Phase 2 plugs in: implement `RequestPolicy`.
-
-## Decisions worth knowing
-
-- **HTTPS upgrades use a small page** that calls `location.replace`. Servo does not follow
-  a redirect made up by the embedder.
-- **DNS over HTTPS is not enforced.** Servo 0.9.0 offers no way to replace its resolver.
-  The settings and the RFC 8484 messages exist and are tested, and switching the setting
-  on logs a warning. PROGRESS.md has the plan.
-- **`TMPDIR` is set in Kotlin** before the native library loads, because Rust's default is
-  not writable for Android apps.
-- **Logs.** Servo logs at `warn` and above, so that addresses do not end up in logcat.
+- **DNS:** the phone's own (`TRR_MODE_OFF`). Never "only encrypted" by default, because networks
+  that block the server would then block every page. "Always, or load nothing" is a choice.
+- **Private tabs** are Gecko's private sessions in one context that is deleted with the last of
+  them, and their window is kept out of screenshots.
+- **GeckoView** is pinned to an exact stable release. It needs `compileSdk` 37.2.
+- **Panics unwind** in release builds, because containing them depends on it.
+- **Native libraries are compressed** in the APK, which halves the download. All of them are laid
+  out for memory pages of 16 KB; `.github/check-alignment.sh` checks every build.

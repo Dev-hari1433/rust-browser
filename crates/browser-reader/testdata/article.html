@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>The lighthouse that measured the sea | Harbour Times</title>
+<meta property="og:site_name" content="Harbour Times">
+<meta property="og:title" content="The lighthouse that measured the sea">
+<meta name="author" content="Marta Lindqvist">
+<link rel="stylesheet" href="/static/site.css">
+<style>.sidebar{float:right}</style>
+<script>trackPageview("/science/tides")</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"NewsArticle","headline":"The lighthouse that measured the sea","author":{"@type":"Person","name":"Marta Lindqvist"}}</script>
+</head>
+<body class="article-page">
+<div class="cookie-banner" role="dialog"><p>We value your privacy.</p><button>Accept all cookies</button></div>
+<header class="site-header"><a href="/"><img src="/logo.svg" alt="Harbour Times"></a>
+<nav><ul><li><a href="/news">News</a></li><li><a href="/science">Science</a></li><li><a href="/sport">Sport</a></li><li><a href="/weather">Weather</a></li></ul></nav>
+<form action="/search"><input name="q" placeholder="Search"><button>Search</button></form></header>
+<div class="ad-banner"><a href="https://ads.example/click?id=1">Buy cheap flights today</a></div>
+<div class="layout">
+<main>
+<article class="post">
+<h1>The lighthouse that measured the sea</h1>
+<p class="byline">By <a rel="author" href="/people/lindqvist">Marta Lindqvist</a></p>
+<div class="social-share"><a href="#">Share</a> <a href="#">Tweet</a> <a href="#">Pin</a></div>
+<div class="entry-content">
+<p>For a hundred and forty years, someone at the Skarholm light has written down the height of the water. The first entries are in brown ink, the last in a spreadsheet, and together they form one of the longest unbroken records of the sea on this coast, longer than most countries have kept count of anything at all.</p>
+<p>The habit began by accident. The light needed a harbour, the harbour needed a gauge, and the gauge needed somebody who was awake at night. The <a href="../archive/1911.html">notebooks from 1911</a> show an entry every hour, including the hour in which the keeper's daughter was born, which is recorded in the margin, after the tide.<sup><a href="#note-1">1</a></sup></p>
+<figure><img class="lazyload" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="img/gauge-room.jpg" alt="A small room with a brass instrument" width="1600" height="900"><figcaption>The gauge room in 1911, with the original float. Photo: Skarholm Museum</figcaption></figure>
+<h2>Three keepers, one notebook</h2>
+<p>Three keepers shared the work, and they did not always agree. One rounded up, one rounded down, and the third, it turns out, was the only one who cleaned the pipe. Historians who compared the hands found that the readings differ by up to two centimetres, depending on who was on duty, and that the difference vanishes in the summer, when all three were outside.</p>
+<blockquote><p>You could tell the keeper from the number before you could tell him from the handwriting, and we had to learn both before the record made any sense to us.</p></blockquote>
+<div class="ad-slot"><a href="https://ads.example/click?id=2">Buy cheap flights today</a></div>
+<p>Correcting for this took the team four winters. They published the corrected record, <a href="https://tides.example/data">all of it</a>, along with the program that produced it. Its heart is short enough to print here:</p>
+<pre><code>def mean_level(readings):
+    """Average by keeper first, so that the busiest hand does not decide the result."""
+    by_keeper = group_by(readings, key=lambda reading: reading.keeper)
+    return mean(mean(r.level_cm for r in group) for group in by_keeper.values())
+</code></pre>
+<p>The result is a curve that is flat for sixty years and then is not. What happened after 1950 is familiar from every other harbour, but here it can be seen against a longer and quieter past, and that is what makes the notebooks worth more than the instruments that replaced them:</p>
+<table><thead><tr><th>Period</th><th>Mean level (cm)</th><th>Highest tide (cm)</th><th>Hours missing</th><th>Keepers on duty</th><th>Instrument used</th></tr></thead><tbody>
+<tr><td>1884–1910</td><td>101.2</td><td>243</td><td>19</td><td>3</td><td>Float and drum</td></tr>
+<tr><td>1911–1950</td><td>101.9</td><td>251</td><td>204</td><td>3</td><td>Float and drum</td></tr>
+<tr><td>1951–1990</td><td>108.4</td><td>262</td><td>77</td><td>2</td><td>Pressure gauge</td></tr>
+<tr><td>1991–2024</td><td>117.0</td><td>281</td><td>3</td><td>0</td><td>Radar</td></tr></tbody></table>
+<h2>What the pipe remembers</h2>
+<p>The old pipe is still there, bolted to the rock below the tower, and twice a year a volunteer climbs down to clean it. The readings it gives are no longer needed for anything. They are taken anyway, compared with the radar, and written in the notebook, in ink, because the people who look after the light have come to think that the point was never only the number.</p>
+<img srcset="https://cdn.example/chart-400.png 400w, https://cdn.example/chart-1200.png 1200w" alt="Chart of the yearly mean level">
+<ul><li>The full record is open to anyone who wants to check it.</li><li>The gauge room can be visited on Sundays, weather permitting.</li><li>The next cleaning is in April, and volunteers are welcome.</li></ul>
+<p>On the day we visited, the difference between the two was four millimetres. The volunteer wrote both down, looked at the pipe for a while, and rounded neither.</p>
+<p id="note-1">1. She became the first woman to keep the light, and held the post for thirty-one years, in which she missed eleven hours.</p>
+</div>
+</article>
+<section class="comments" id="comments"><h3>Leave a comment</h3><form><textarea name="c"></textarea><button>Post</button></form></section>
+</main>
+<aside class="sidebar"><h3>Most read</h3><ul><li><a href="/a">Ferry timetable changes again</a></li><li><a href="/b">Ten best harbour cafés</a></li><li><a href="/c">Mayor opens bridge</a></li></ul>
+<div class="newsletter"><p>Subscribe now for the weekly letter</p><input type="email"></div></aside>
+</div>
+<footer class="site-footer"><p>© Harbour Times. All rights reserved.</p><ul><li><a href="/privacy">Privacy</a></li><li><a href="/terms">Terms</a></li></ul></footer>
+</body>
+</html>

@@ -1,52 +1,51 @@
 # Progress
 
-## Phase 1
+The plan and its gates are in [PRODUCTION_PLAN.md](PRODUCTION_PLAN.md). The first attempt, on
+Servo, is in the history of `main` and in pull request 3.
 
-- [x] `browser-core`: tab state machine, history, sessions, configuration, event bus
-- [x] `browser-net`: policy engine, DNS-over-HTTPS messages, cache rules
-- [x] `browser-engine`: Servo behind `RenderBackend`, request interception, vsync, surfaces
-- [x] `browser-ffi`: UniFFI API, JNI surface handoff, panic containment
-- [x] `android/`: address bar, progress, back, forward, reload, stop, touch, keyboard, links
-      from other apps
-- [x] Emulator tests on Android 8 and 14 for every push: address bar, back, forward, reload,
-      scrolling, tapping, typing, going to the background, links from other apps, text in
-      Indian and other non-Latin scripts, and real sites over HTTPS
-- [ ] Try it on real phones. So far it has only run on emulators, which draw in software, so
-      nothing is known yet about speed, battery use or graphics drivers
+All four milestones and the stage after them are built. The gates are decided on real phones only, and are still open.
 
-## Known limits
+## Built
 
-Limits of Servo 0.9.0 that the embedder cannot fix:
+- [x] **Milestone 1:** pages by GeckoView 162 in a minified ARM64 app, ready for 16 KB pages; error
+      pages with technical details and "Copy error report"; the 15-second notice; a page, Rust or
+      the engine can fail without taking the browser along
+- [x] **Milestone 2:** seven search engines and own ones, start page with shortcuts, tabs that come
+      back, private tabs, bookmarks, history, suggestions, questions and permissions of pages
+- [x] **Milestone 3:** ad and tracker blocker, secure connections only, link cleaning, encrypted
+      DNS, reader mode, find, zoom, desktop sites, downloads, saved pages, burning the session, dark
+      websites, own scripts and styles
+- [x] **Milestone 4:** `about:net` and the other pages for testing, crash reports, signed releases
+      from a tag, a monthly proposal of the new engine
 
-- No sound or video on Android; media elements do nothing.
-- Certificates installed by the user or an administrator are ignored. Only the public web
-  authorities count.
-- `navigator.globalPrivacyControl` is set, but the `Sec-GPC` header is not sent.
-- A restored tab reopens its last page, without its back list.
-- The progress bar is an estimate: Servo reports stages, not bytes.
-- Servo is young. Expect some sites to look or work wrong.
+- [x] **Flagship stage:** new icon, start screen and interface with bars that make room; Shields per
+      site; three layers against ads, also on YouTube; media controls, videos in the background and
+      in a small window; the download fixes. See
+      [PRODUCTION_REVIEW_REPORT.md](PRODUCTION_REVIEW_REPORT.md)
 
-Not built yet (requests for these are declined, so pages do not hang):
+## Tested
 
-- `<select>` menus, file and colour pickers, `alert`/`confirm`/`prompt`, context menus
-- permission prompts, downloads, `tel:`, `mailto:` and `intent:` links
+67 tests use the finished release APK from outside, on an emulator with Android 14. It is the
+ARM64 file for phones itself, run by translation. Releases and new versions of the engine are
+also tested on Android 16. The results of every run are under
+[Actions](https://github.com/Dev-hari1433/rust-browser/actions/workflows/android.yml).
 
-## Phase 2
+## Not tested
 
-- [ ] **Enforce DNS over HTTPS.** Run a `CONNECT` proxy inside the process that resolves
-      names with `browser-net::doh`, and point Servo's proxy preferences at it. It also lets
-      `PrivateNetworkGuard` see resolved addresses, which stops DNS rebinding.
-- [ ] **Ad and tracker blocking.** A `RequestPolicy` on top of filter lists (`adblock`
-      crate), with updates, cosmetic filters through `UserContentManager`, and a per-site
-      switch.
-- [ ] Dialogs, menus, pickers and permission prompts in Compose
-- [ ] Tab switcher; the session manager already handles many tabs
-- [ ] Private tabs, with storage that is never written to disk
-- [ ] Settings screen for what is in `config.json`
-- [ ] Bookmarks, history screen, address suggestions
-- [ ] Downloads and links to other apps
-- [ ] Find in page, page zoom, desktop site
-- [ ] Accessibility: expose the page to TalkBack
-- [ ] Certificate details and an explicit way past certificate errors
-- [ ] Release build: signing, size, start-up time, crash reports that ask first
-- [ ] Measure frame times on real phones at 60 and 120 Hz
+- [ ] **Gates 1 to 4 on a phone.** An early version of Milestone 1 opened and searched on Hari's
+      phone; nothing later has been tried there.
+- YouTube with sound: the site loads, but asks GitHub's emulators for a robot check instead of
+  playing. Sound and full screen are tested with a video of our own.
+- Speed, smooth scrolling, battery, mobile data, and changing from Wi-Fi to mobile data.
+- The Android 14 and 16 emulators show the colours of videos wrongly. Android 8 shows them right, so
+  the emulators' own video decoder is suspected; a phone has to show it.
+- Android 8 to 13. The app can be installed there, and was tested on Android 8 until
+  26 December 2026.
+- A single crash of the browser during a download, once on the Android 14 emulator. It did not come
+  back in 54 more downloads, and its cause is unknown.
+- Two crashes in the memory of Gecko's JavaScript compiler, on one Android 14 emulator on
+  26 December 2026, not repeated since. The translation of ARM64 code is suspected.
+- Fast typing into pages with a hardware keyboard while suggestions are on: letters changed places
+  twice on slow emulators. The keyboard on the screen takes another way into the page.
+- Signing with a real key, and Google Play. Without the key, APKs carry a debug key, and Android
+  may ask to uninstall the old one first.

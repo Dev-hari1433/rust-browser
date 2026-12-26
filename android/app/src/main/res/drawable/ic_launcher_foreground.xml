@@ -1,0 +1,41 @@
+<!-- A folded shield with an arrow in it. All of it is in the middle 66 of the 108 units. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M54,24L30,33V55C30,68 41,78.5 54,84z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="30"
+                android:startY="28"
+                android:endX="54"
+                android:endY="84"
+                android:startColor="#FFFF6A33"
+                android:endColor="#FFD8380A" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M54,24L78,33V55C78,68 67,78.5 54,84z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="78"
+                android:startY="28"
+                android:endX="54"
+                android:endY="84"
+                android:startColor="#FFFF9F1C"
+                android:endColor="#FFFF5722" />
+        </aapt:attr>
+    </path>
+    <!-- Light on the upper edges. -->
+    <path
+        android:pathData="M31.6,54V34.1L54,25.7L76.4,34.1V54"
+        android:strokeWidth="1.4"
+        android:strokeColor="#73FFFFFF"
+        android:strokeLineJoin="round" />
+    <!-- The arrow, folded in the middle like the shield. -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M54,36L41,65L54,59z" />
+    <path android:fillColor="#FFFFDCC2" android:pathData="M54,36L67,65L54,59z" />
+</vector>

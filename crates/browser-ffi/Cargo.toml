@@ -12,27 +12,25 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 browser-core = { workspace = true }
 browser-engine = { workspace = true }
+browser-ext = { workspace = true }
 browser-net = { workspace = true }
+browser-reader = { workspace = true }
+browser-storage = { workspace = true }
+http = "1"
 log = "0.4"
+serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
-# With no tracing subscriber installed, events go to the `log` crate, and from
-# there to logcat together with Servo's own messages.
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+# With no tracing subscriber installed, events go to the `log` crate, and from there
+# to logcat.
 tracing = { workspace = true, features = ["log"] }
 uniffi = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-android_logger = { version = "0.15", default-features = false, features = ["regex"] }
-jni-sys = "0.3"
+android_logger = { version = "0.15", default-features = false }
 
 [dev-dependencies]
-libc = "0.2"
 tempfile = { workspace = true }
-
-# Has its own `main`, see there.
-[[test]]
-name = "stack"
-harness = false
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

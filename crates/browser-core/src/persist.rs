@@ -1,4 +1,4 @@
-//! Crash-safe file replacement shared by the config and session stores.
+//! Crash-safe file replacement for everything the browser keeps in plain files.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// Replaces `path` with `bytes` so that a reader (or a crash) sees either the
 /// old contents or the new ones, never a truncated file.
-pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

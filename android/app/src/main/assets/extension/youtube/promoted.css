@@ -1,0 +1,18 @@
+/* What YouTube advertises itself, and goods for sale. */
+ytd-merch-shelf-renderer,
+ytm-merch-shelf-renderer,
+ytd-statement-banner-renderer,
+ytm-statement-banner-renderer,
+ytd-brand-video-shelf-renderer,
+ytd-brand-video-singleton-renderer,
+ytm-brand-video-shelf-renderer,
+ytm-brand-video-singleton-renderer,
+ytd-primetime-promo-renderer,
+ytd-mealbar-promo-renderer,
+ytm-mealbar-promo-renderer,
+ytd-popup-container > yt-mealbar-promo-renderer,
+yt-overlay-product-sticker,
+#shopping-timely-shelf,
+.ytp-timely-shelf-overlay {
+  display: none !important;
+}

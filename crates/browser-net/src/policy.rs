@@ -4,12 +4,17 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use browser_core::BrowserConfig;
 use url::Url;
 
+use crate::blocker::{AdblockPolicy, ContentBlocker};
+use crate::log::RequestLog;
 use crate::request::{RequestInfo, ResourceKind, is_loopback, is_private_network};
+use crate::shields::Shields;
 use crate::stats::{Counters, PolicyStats};
+use crate::tracking::TrackingParamPolicy;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BlockReason {
@@ -19,7 +24,7 @@ pub enum BlockReason {
     PrivateNetwork,
     /// The request is unencrypted and cannot be upgraded.
     Insecure,
-    /// A filter-list rule matched (used by Phase 2 content blocking).
+    /// An ad or tracker rule matched.
     Filter(String),
 }
 
@@ -40,8 +45,10 @@ impl fmt::Display for BlockReason {
 pub enum Decision {
     Allow,
     Block(BlockReason),
-    /// Load this URL instead.
+    /// Load this URL instead, which is the same over HTTPS.
     Upgrade(Url),
+    /// Load this URL instead, which is the same without tracking parameters.
+    Clean(Url),
     /// Answer locally, for example with an inert stand-in for a tracking script.
     Respond {
         content_type: Cow<'static, str>,
@@ -62,7 +69,11 @@ pub trait RequestPolicy: Send + Sync {
 #[derive(Default)]
 pub struct PolicyEngine {
     policies: Vec<Box<dyn RequestPolicy>>,
+    /// Sites that the user opened without encryption, until the app ends.
+    insecure: Arc<RwLock<HashSet<String>>>,
+    tracking: Option<TrackingParamPolicy>,
     counters: Counters,
+    log: RequestLog,
 }
 
 impl fmt::Debug for PolicyEngine {
@@ -79,13 +90,49 @@ impl fmt::Debug for PolicyEngine {
 impl PolicyEngine {
     /// The built-in policies, as configured by the user.
     pub fn from_config(config: &BrowserConfig) -> Self {
+        Self::build(config, None)
+    }
+
+    /// Like [`from_config`](Self::from_config), and also blocks ads and trackers.
+    pub fn with_blocker(config: &BrowserConfig, blocker: ContentBlocker) -> Self {
+        Self::build(config, Some(blocker))
+    }
+
+    fn build(config: &BrowserConfig, blocker: Option<ContentBlocker>) -> Self {
         let mut engine = Self::default();
+        let shields = match &blocker {
+            Some(blocker) => blocker.shields().clone(),
+            None => Shields::from_config(config),
+        };
         engine.push(HostBlocklist::new(&config.blocked_hosts));
         engine.push(PrivateNetworkGuard);
-        if config.https_only {
-            engine.push(HttpsUpgrade);
+        let tracking = TrackingParamPolicy::new(config.strip_tracking);
+        engine.push(tracking.clone());
+        engine.tracking = Some(tracking);
+        // Before the upgrade, which would otherwise let plain-HTTP ads through.
+        if let Some(blocker) = blocker {
+            engine.push(AdblockPolicy(blocker));
         }
+        engine.push(HttpsUpgrade { shields, allowed: engine.insecure.clone() });
         engine
+    }
+
+    /// Loads this host as it is from now on, encrypted or not.
+    pub fn allow_insecure(&self, host: &str) {
+        self.insecure.write().unwrap_or_else(PoisonError::into_inner).insert(host.to_owned());
+    }
+
+    /// Whether to remove tracking parameters from the addresses of pages. Only for
+    /// engines made from a configuration.
+    pub fn set_strip_tracking(&self, enabled: bool) {
+        if let Some(tracking) = &self.tracking {
+            tracking.set_enabled(enabled);
+        }
+    }
+
+    /// What was decided recently.
+    pub fn log(&self) -> &RequestLog {
+        &self.log
     }
 
     /// Adds a policy that runs after the existing ones.
@@ -114,8 +161,10 @@ impl PolicyEngine {
             Decision::Allow => &self.counters.allowed,
             Decision::Block(_) | Decision::Respond { .. } => &self.counters.blocked,
             Decision::Upgrade(_) => &self.counters.upgraded,
+            Decision::Clean(_) => &self.counters.cleaned,
         };
         counter.fetch_add(1, Ordering::Relaxed);
+        self.log.record(request, &decision);
         decision
     }
 
@@ -174,9 +223,13 @@ impl RequestPolicy for HostBlocklist {
 }
 
 /// Upgrades plain-HTTP requests to HTTPS. Local addresses are exempt because
-/// routers and development servers usually have no certificate.
-#[derive(Debug)]
-pub struct HttpsUpgrade;
+/// routers and development servers usually have no certificate, and so are the hosts that
+/// are listed here.
+#[derive(Debug, Default)]
+pub struct HttpsUpgrade {
+    shields: Shields,
+    allowed: Arc<RwLock<HashSet<String>>>,
+}
 
 impl RequestPolicy for HttpsUpgrade {
     fn name(&self) -> &'static str {
@@ -187,6 +240,14 @@ impl RequestPolicy for HttpsUpgrade {
         if request.url.scheme() != "http" || is_private_network(&request.url) {
             return None;
         }
+        // The page decides about what belongs to it.
+        if !self.shields.upgrades(request.page.as_ref().unwrap_or(&request.url)) {
+            return None;
+        }
+        let allowed = self.allowed.read().unwrap_or_else(PoisonError::into_inner);
+        if request.url.host_str().is_some_and(|host| allowed.contains(host)) {
+            return None;
+        }
         let mut upgraded = request.url.clone();
         upgraded.set_scheme("https").ok()?;
         Some(Decision::Upgrade(upgraded))
@@ -195,8 +256,8 @@ impl RequestPolicy for HttpsUpgrade {
 
 /// Stops public pages from probing routers, printers and services on this phone.
 ///
-/// Only literal addresses and `localhost`/`.local` names are recognised. A public
-/// name that resolves to a private address (DNS rebinding) needs a resolver hook.
+/// Recognises literal addresses and local names. Public names that resolve to a
+/// private address (DNS rebinding) are refused by the [`Resolver`](crate::Resolver).
 #[derive(Debug)]
 pub struct PrivateNetworkGuard;
 
@@ -222,6 +283,7 @@ impl RequestPolicy for PrivateNetworkGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shields::SiteRules;
 
     fn request(url: &str) -> RequestInfo {
         RequestInfo::document(Url::parse(url).unwrap())
@@ -257,13 +319,13 @@ mod tests {
     #[test]
     fn https_upgrade_keeps_everything_but_the_scheme() {
         assert_eq!(
-            HttpsUpgrade.evaluate(&request("http://example.com/a?b=c#d")),
+            HttpsUpgrade::default().evaluate(&request("http://example.com/a?b=c#d")),
             Some(Decision::Upgrade(Url::parse("https://example.com/a?b=c#d").unwrap()))
         );
         for exempt in
             ["https://example.com/", "http://localhost:8080/", "http://192.168.0.1/", "about:blank"]
         {
-            assert_eq!(HttpsUpgrade.evaluate(&request(exempt)), None, "{exempt}");
+            assert_eq!(HttpsUpgrade::default().evaluate(&request(exempt)), None, "{exempt}");
         }
     }
 
@@ -310,7 +372,24 @@ mod tests {
             ..subresource("https://ok.example/", "https://ok.example/x.js")
         };
         assert!(matches!(engine.decide(&script), Decision::Respond { .. }));
-        assert_eq!(engine.stats(), PolicyStats { allowed: 1, blocked: 2, upgraded: 1 });
+        assert_eq!(engine.stats(), PolicyStats { allowed: 1, blocked: 2, upgraded: 1, cleaned: 0 });
+    }
+
+    #[test]
+    fn ads_are_blocked_rather_than_upgraded() {
+        let engine = PolicyEngine::with_blocker(&BrowserConfig::default(), ContentBlocker::new());
+        let ad = subresource("https://news.example/", "http://ad.doubleclick.net/x");
+        assert!(matches!(engine.decide(&ad), Decision::Block(BlockReason::Filter(_))));
+        let other = subresource("https://news.example/", "http://cdn.example/x");
+        assert!(matches!(engine.decide(&other), Decision::Upgrade(_)));
+    }
+
+    #[test]
+    fn a_site_can_be_opened_without_encryption() {
+        let engine = PolicyEngine::from_config(&BrowserConfig::default());
+        engine.allow_insecure("old.example");
+        assert_eq!(engine.evaluate(&request("http://old.example/a")), Decision::Allow);
+        assert!(matches!(engine.evaluate(&request("http://new.example/")), Decision::Upgrade(_)));
     }
 
     #[test]
@@ -318,5 +397,18 @@ mod tests {
         let engine =
             PolicyEngine::from_config(&BrowserConfig { https_only: false, ..Default::default() });
         assert_eq!(engine.decide(&request("http://example.com/")), Decision::Allow);
+    }
+
+    #[test]
+    fn one_site_can_stay_unencrypted_with_all_that_belongs_to_it() {
+        let blocker = ContentBlocker::new();
+        let rules = SiteRules { https_upgrade: Some(false), ..Default::default() };
+        blocker.shields().set_site("old.example", rules);
+        let engine = PolicyEngine::with_blocker(&BrowserConfig::default(), blocker);
+        assert_eq!(engine.evaluate(&request("http://www.old.example/")), Decision::Allow);
+        let page = Some(Url::parse("http://old.example/").unwrap());
+        let picture = |page| RequestInfo { page, ..request("http://cdn.example/x.png") };
+        assert_eq!(engine.evaluate(&picture(page)), Decision::Allow);
+        assert!(matches!(engine.evaluate(&picture(None)), Decision::Upgrade(_)));
     }
 }
