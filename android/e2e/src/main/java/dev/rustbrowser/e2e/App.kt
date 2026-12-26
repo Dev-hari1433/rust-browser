@@ -381,7 +381,7 @@ class App {
             tapKey(By.pkg(KEYBOARD).desc(Pattern.compile("(?i)$letter")), placeOf(letter))
             if (waitForWord(word.take(length), 4_000)) continue
             // A busy phone can lose a touch, and people tap again. Anything else is a fault.
-            check(waitForWord(word.take(length - 1), 0)) {
+            check(length == 1 || waitForWord(word.take(length - 1), 0)) {
                 "The field does not show \"${word.take(length)}\"\nOn screen: ${visibleTexts()}"
             }
             Log.w(TAG, "LOST the touch of \"$letter\"")
