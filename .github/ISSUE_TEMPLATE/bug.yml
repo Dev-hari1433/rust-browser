@@ -1,0 +1,32 @@
+name: Something does not work
+description: A crash, a page that does not load, or a button that does nothing
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: The steps, one by one, and the address of the page if it is not private.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of the browser
+      description: Type about:version into the address bar.
+      placeholder: 0.6.0
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and Android version
+      placeholder: Pixel 8, Android 16
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Error or crash report
+      description: From "Copy error report", or Settings > Crash reports. Read it before you post it.
+      render: text

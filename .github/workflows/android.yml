@@ -62,7 +62,7 @@ jobs:
         run: node --test android/extension-tests/*.mjs
       - name: Look for secrets
         run: |
-          # Keys belong into the repository's secrets, see RELEASE.md.
+          # Keys belong into the repository's secrets, see docs/RELEASE.md.
           if git ls-files | grep -iE '\.(keystore|jks|p12|pfx|pem|key)$|(^|/)\.env' ||
              git grep -nIE -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'AKIA[0-9A-Z]{16}' -e 'gh[pousr]_[A-Za-z0-9]{36}'; then
             echo "::error::This looks like a secret"
@@ -117,7 +117,7 @@ jobs:
         env:
           KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
         run: |
-          [ -n "$KEYSTORE" ] || { echo "::error::There is no key. RELEASE.md says how to make one."; exit 1; }
+          [ -n "$KEYSTORE" ] || { echo "::error::There is no key. docs/RELEASE.md says how to make one."; exit 1; }
           umask 077
           base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.keystore"
           echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"

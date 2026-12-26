@@ -29,10 +29,17 @@ Android does not accept a new key for an installed app.
 
 ## Each time
 
-1. Raise `versionCode` and `versionName` in `android/app/build.gradle.kts`, and merge that.
+1. Raise `versionCode` and `versionName` in `android/app/build.gradle.kts`, write down what is new in `CHANGELOG.md`, and merge that.
 2. `git tag v1.0.0 && git push origin v1.0.0`
 3. Install the APK of the draft on a phone and go through the gates in PRODUCTION_PLAN.md.
 4. Publish the draft, or upload the `.aab` to the internal test track of Google Play.
+
+## A preview without a key
+
+The workflow "Release", started by hand with the number of a green run of "Android" and a version,
+publishes the APK of that run as a pre-release. The text comes from `docs/releases/<version>.md`.
+Such an APK carries a debug key. That key proves nothing about who made the file, so compare the
+SHA-256, and expect to uninstall the preview before the first signed release.
 
 ## The engine
 

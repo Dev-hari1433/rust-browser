@@ -32,7 +32,7 @@ also tested on Android 16. The results of every run are under
 
 ## Not tested
 
-- [ ] **Gates 1 to 4 on a phone.** An early version of Milestone 1 opened and searched on Hari's
+- [ ] **Gates 1 to 4 on a phone.** An early version of Milestone 1 opened and searched on the owner's
       phone; nothing later has been tried there.
 - YouTube with sound: the site loads, but asks GitHub's emulators for a robot check instead of
   playing. Sound and full screen are tested with a video of our own.
