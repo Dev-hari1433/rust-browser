@@ -90,10 +90,14 @@ class SettingsTest : FeatureTest() {
         }
         app.findSetting("uBlock Quick Fixes")
         app.see("Content filtering")
-        app.see("EasyPrivacy")
+        // The search scrolls to the list that was looked for, and there are more than fit.
+        app.see("uBlock Quick Fixes")
         app.screenshot("settings-content-filtering")
-        app.findSetting("AdGuard Mobile Ads")
-        app.see("Add a list by its address")
+        repeat(3) { app.swipeDown() }
+        app.reach(By.text("EasyPrivacy"))
+        app.findSetting("AdGuard Popups")
+        app.see("AdGuard Popups")
+        app.reach(By.text("Add a list by its address"))
         app.leaveSettings()
         app.openSettings()
         app.fill("no such setting")
